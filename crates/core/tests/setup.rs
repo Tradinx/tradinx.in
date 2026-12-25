@@ -199,3 +199,17 @@ fn only_finished_orders_are_final() {
         assert!(!state.is_final(), "{state:?}");
     }
 }
+
+#[test]
+fn delivery_and_mtf_are_the_unsupported_products() {
+    let products = [
+        Product::Mis,
+        Product::Carryforward,
+        Product::Delivery,
+        Product::Mtf,
+    ];
+    assert_eq!(
+        products.map(Product::is_supported),
+        [true, true, false, false]
+    );
+}

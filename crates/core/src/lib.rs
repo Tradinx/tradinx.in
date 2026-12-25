@@ -12,6 +12,6 @@ mod types;
 pub use book::{Book, Held, LeadOrder, LeadProgress, Planned};
 pub use entry::{check_entry, entry_lots, limit_price, Conditions, SkipReason};
 pub use fills::{late_price, see, Fill, Seen};
-pub use pnl::day_pnl;
+pub use pnl::{day_pnl, start_day};
 pub use setup::{validate, Follower, FollowerState, Setup, SetupError, SetupState, Size};
 pub use types::{AccountId, InstrumentId, OrderState, PositionKey, Product, Segment, Side};

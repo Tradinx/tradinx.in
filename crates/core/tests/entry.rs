@@ -4,9 +4,9 @@ use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    check_entry, day_pnl, entry_lots, limit_price, AccountId, Conditions, Fill, Follower,
-    FollowerState, Held, InstrumentId, PositionKey, Product, Segment, Setup, SetupState, Side,
-    Size, SkipReason,
+    check_entry, day_pnl, entry_lots, limit_price, start_day, AccountId, Conditions, Fill,
+    Follower, FollowerState, Held, InstrumentId, PositionKey, Product, Segment, Setup, SetupState,
+    Side, Size, SkipReason,
 };
 use Side::{Buy, Sell};
 
@@ -107,7 +107,7 @@ impl Case {
         self
     }
 
-    fn seconds_old(self, millis: i64) -> Case {
+    fn millis_old(self, millis: i64) -> Case {
         self.filled_at(Some(now() - TimeDelta::milliseconds(millis)))
     }
 }
@@ -157,18 +157,32 @@ fn fixed_lots_go_once_per_lead_order() {
 fn limit_never_passes_the_gap() {
     assert_eq!(
         limit_price(Buy, dec!(102.33), dec!(1), dec!(0.05)),
-        dec!(103.35)
+        Some(dec!(103.35))
     );
     assert_eq!(
         limit_price(Sell, dec!(102.33), dec!(1), dec!(0.05)),
-        dec!(101.35)
+        Some(dec!(101.35))
+    );
+}
+
+#[test]
+fn a_gap_smaller_than_a_tick_stays_inside_it() {
+    assert_eq!(
+        limit_price(Buy, dec!(102.33), dec!(0.01), dec!(0.05)),
+        Some(dec!(102.30))
     );
 }
 
 #[test]
 fn a_limit_already_on_a_tick_stays() {
-    assert_eq!(limit_price(Buy, dec!(100), dec!(1), dec!(0.05)), dec!(101));
-    assert_eq!(limit_price(Sell, dec!(100), dec!(1), dec!(0.05)), dec!(99));
+    assert_eq!(
+        limit_price(Buy, dec!(100), dec!(1), dec!(0.05)),
+        Some(dec!(101))
+    );
+    assert_eq!(
+        limit_price(Sell, dec!(100), dec!(1), dec!(0.05)),
+        Some(dec!(99))
+    );
 }
 
 #[test]
@@ -176,22 +190,33 @@ fn without_a_tick_the_limit_is_not_rounded() {
     for tick in [dec!(0), dec!(-0.05)] {
         assert_eq!(
             limit_price(Buy, dec!(102.33), dec!(1), tick),
-            dec!(103.3533)
+            Some(dec!(103.3533))
         );
         assert_eq!(
             limit_price(Sell, dec!(102.33), dec!(1), tick),
-            dec!(101.3067)
+            Some(dec!(101.3067))
         );
     }
 }
 
 #[test]
 fn a_sell_limit_is_at_least_one_tick() {
-    assert_eq!(limit_price(Sell, dec!(0), dec!(1), dec!(0.05)), dec!(0.05));
+    assert_eq!(
+        limit_price(Sell, dec!(0), dec!(1), dec!(0.05)),
+        Some(dec!(0.05))
+    );
     assert_eq!(
         limit_price(Sell, dec!(1), dec!(200), dec!(0.05)),
-        dec!(0.05)
+        Some(dec!(0.05))
     );
+}
+
+#[test]
+fn a_limit_of_zero_or_less_is_no_limit() {
+    assert_eq!(limit_price(Buy, dec!(0.04), dec!(1), dec!(0.05)), None);
+    assert_eq!(limit_price(Buy, dec!(0), dec!(1), dec!(0)), None);
+    assert_eq!(limit_price(Sell, dec!(1), dec!(100), dec!(0)), None);
+    assert_eq!(limit_price(Sell, dec!(1), dec!(200), dec!(0)), None);
 }
 
 #[test]
@@ -204,7 +229,7 @@ type Fix = (SkipReason, fn(&mut Case));
 
 #[test]
 fn checks_run_in_the_design_order() {
-    let mut case = Case::passing().seconds_old(60_000).with_pnl(dec!(-20000));
+    let mut case = Case::passing().millis_old(60_000).with_pnl(dec!(-20000));
     case.setup.state = SetupState::Paused;
     case.follower.state = FollowerState::Paused { until: None };
     case.conditions.logged_in.clear();
@@ -293,16 +318,16 @@ fn unknown_fill_time_is_too_late() {
 
 #[test]
 fn exactly_10_seconds_is_allowed() {
-    assert_eq!(Case::passing().seconds_old(10_000).check(), Ok(()));
+    assert_eq!(Case::passing().millis_old(10_000).check(), Ok(()));
     assert_eq!(
-        Case::passing().seconds_old(10_001).check(),
+        Case::passing().millis_old(10_001).check(),
         Err(SkipReason::TooLate)
     );
 }
 
 #[test]
 fn a_fill_time_after_now_is_not_late() {
-    assert_eq!(Case::passing().seconds_old(-60_000).check(), Ok(()));
+    assert_eq!(Case::passing().millis_old(-60_000).check(), Ok(()));
 }
 
 #[test]
@@ -343,38 +368,129 @@ fn held(instrument_id: &str, units: i64, average: Decimal, booked: Decimal) -> H
         units,
         lot_size: 75,
         average_price: average,
+        multiplier: dec!(1),
+        day_base_price: average,
         realised_today: booked,
         day: date(1, 15),
     }
 }
 
-fn prices(rows: &[(&str, Decimal, Decimal)]) -> BTreeMap<InstrumentId, (Decimal, Decimal)> {
+fn prices(rows: &[(&str, Decimal)]) -> BTreeMap<InstrumentId, Decimal> {
     rows.iter()
-        .map(|(id, last, multiplier)| (instrument(id), (*last, *multiplier)))
+        .map(|(id, price)| (instrument(id), *price))
         .collect()
+}
+
+fn pnl_of(rows: &[Held], last: &[(&str, Decimal)], today: NaiveDate) -> Decimal {
+    day_pnl(rows, &account(), &prices(last), today)
+}
+
+/// 100 units bought at 100 and carried from the 15th into the 16th.
+fn carried_over(previous_close: Decimal) -> Held {
+    let rows = [held("I1", 100, dec!(100), dec!(500))];
+    start_day(&rows, &prices(&[("I1", previous_close)]), date(1, 16)).remove(0)
 }
 
 #[test]
 fn day_pnl_adds_booked_and_open() {
     let rows = [held("I1", 75, dec!(100), dec!(-50))];
-    let last = prices(&[("I1", dec!(98), dec!(1))]);
-    assert_eq!(day_pnl(&rows, &last, date(1, 15)), dec!(-200));
+    let last = [("I1", dec!(98))];
+    assert_eq!(pnl_of(&rows, &last, date(1, 15)), dec!(-200));
     // Booked money from an earlier day no longer counts.
-    assert_eq!(day_pnl(&rows, &last, date(1, 16)), dec!(-150));
+    assert_eq!(pnl_of(&rows, &last, date(1, 16)), dec!(-150));
 }
 
 #[test]
 fn day_pnl_adds_up_rows_with_shorts_and_multipliers() {
     let rows = [
         held("I1", -75, dec!(100), dec!(20)),
-        held("I2", 2, dec!(50), dec!(0)),
+        Held {
+            multiplier: dec!(10),
+            ..held("I2", 2, dec!(50), dec!(0))
+        },
     ];
-    let last = prices(&[("I1", dec!(98), dec!(1)), ("I2", dec!(49), dec!(10))]);
-    assert_eq!(day_pnl(&rows, &last, date(1, 15)), dec!(150));
+    let last = [("I1", dec!(98)), ("I2", dec!(49))];
+    assert_eq!(pnl_of(&rows, &last, date(1, 15)), dec!(150));
+}
+
+#[test]
+fn day_pnl_does_not_add_accounts_together() {
+    let other = AccountId("G".to_string());
+    let rows = [
+        held("I1", 75, dec!(100), dec!(-50)),
+        Held {
+            account: other.clone(),
+            ..held("I1", 10, dec!(100), dec!(7000))
+        },
+    ];
+    let last = prices(&[("I1", dec!(98))]);
+    assert_eq!(day_pnl(&rows, &account(), &last, date(1, 15)), dec!(-200));
+    assert_eq!(day_pnl(&rows, &other, &last, date(1, 15)), dec!(6980));
 }
 
 #[test]
 fn a_row_without_a_price_adds_only_what_is_booked() {
     let rows = [held("I9", 75, dec!(100), dec!(-50))];
-    assert_eq!(day_pnl(&rows, &prices(&[]), date(1, 15)), dec!(-50));
+    assert_eq!(pnl_of(&rows, &[], date(1, 15)), dec!(-50));
+}
+
+#[test]
+fn an_earlier_days_gain_does_not_hide_todays_loss() {
+    // 12,000 up at the previous close, flat since, then 10,000 lost today.
+    let row = Held {
+        realised_today: dec!(-10000),
+        ..carried_over(dec!(220))
+    };
+    let pnl = pnl_of(&[row], &[("I1", dec!(220))], date(1, 16));
+    assert_eq!(pnl, dec!(-10000));
+}
+
+#[test]
+fn an_earlier_days_loss_does_not_count_today() {
+    let rows = [carried_over(dec!(40))];
+    assert_eq!(pnl_of(&rows, &[("I1", dec!(40))], date(1, 16)), dec!(0));
+}
+
+#[test]
+fn start_day_counts_carried_units_from_the_previous_close() {
+    assert_eq!(
+        carried_over(dec!(220)),
+        Held {
+            day_base_price: dec!(220),
+            day: date(1, 16),
+            ..held("I1", 100, dec!(100), dec!(0))
+        }
+    );
+}
+
+#[test]
+fn start_day_twice_is_the_same_as_once() {
+    let rows = [held("I1", 100, dec!(100), dec!(500))];
+    let once = start_day(&rows, &prices(&[("I1", dec!(220))]), date(1, 16));
+    let twice = start_day(&once, &prices(&[("I1", dec!(300))]), date(1, 16));
+    assert_eq!(twice, once);
+}
+
+#[test]
+fn start_day_leaves_todays_rows_alone() {
+    let rows = [held("I1", 100, dec!(100), dec!(500))];
+    let last = prices(&[("I1", dec!(220))]);
+    assert_eq!(start_day(&rows, &last, date(1, 15)), rows);
+}
+
+#[test]
+fn start_day_keeps_the_old_base_without_a_real_close() {
+    let rows = [Held {
+        day_base_price: dec!(130),
+        ..held("I1", 100, dec!(100), dec!(500))
+    }];
+    for closes in [vec![], vec![("I1", dec!(0))], vec![("I1", dec!(-1))]] {
+        let started = start_day(&rows, &prices(&closes), date(1, 16));
+        assert_eq!(
+            (started[0].day_base_price, started[0].realised_today),
+            (dec!(130), dec!(0)),
+            "{closes:?}"
+        );
+        assert_eq!(started[0].day, date(1, 16));
+    }
 }

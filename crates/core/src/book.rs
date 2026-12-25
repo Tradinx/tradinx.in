@@ -111,7 +111,12 @@ pub struct Held {
     pub units: i64,
     pub lot_size: i64,
     pub average_price: Decimal,
-    /// Profit or loss booked on `day`.
+    /// Price-unit factor of the contract: value = units x price x multiplier.
+    pub multiplier: Decimal,
+    /// The price today's open profit or loss counts from: the average for units
+    /// opened today, the previous close for carried ones.
+    pub day_base_price: Decimal,
+    /// Money booked on `day`, multiplier included.
     pub realised_today: Decimal,
     pub day: NaiveDate,
 }

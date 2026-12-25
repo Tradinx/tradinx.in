@@ -182,7 +182,7 @@ fn check_follower(follower: &Follower) -> Result<(), SetupError> {
     let unsupported = follower
         .products
         .iter()
-        .find(|product| matches!(product, Product::Delivery | Product::Mtf));
+        .find(|product| !product.is_supported());
     match unsupported {
         Some(product) => Err(SetupError::ProductNotSupported(*product)),
         None => Ok(()),

@@ -43,6 +43,7 @@ pub struct Conditions {
 
 /// Lots to enter now. `opened_lots_so_far` is what the lead's order has opened
 /// and `planned` is what has already been planned for that order.
+/// `opened_lots_so_far` is expected in whole lots.
 pub fn entry_lots(size: &Size, opened_lots_so_far: Decimal, planned: u32) -> u32 {
     if opened_lots_so_far <= Decimal::ZERO {
         return 0;
@@ -63,20 +64,20 @@ pub fn entry_lots(size: &Size, opened_lots_so_far: Decimal, planned: u32) -> u32
 
 /// The worst price the entry may fill at: `gap_pct` percent from the lead's
 /// fill, rounded to a tick inside that gap. A tick of 0 or less means no
-/// rounding. A sell limit is never below one tick.
-pub fn limit_price(side: Side, fill: Decimal, gap_pct: Decimal, tick: Decimal) -> Decimal {
+/// rounding. A sell limit is never below one tick. None when the result is 0
+/// or below, which the caller shows as `NoPrice`.
+pub fn limit_price(side: Side, fill: Decimal, gap_pct: Decimal, tick: Decimal) -> Option<Decimal> {
     let gap = fill * gap_pct / Decimal::ONE_HUNDRED;
     let limit = match side {
         Side::Buy => fill + gap,
         Side::Sell => fill - gap,
     };
-    if tick <= Decimal::ZERO {
-        return limit;
-    }
-    match side {
+    let rounded = match side {
+        _ if tick <= Decimal::ZERO => limit,
         Side::Buy => (limit / tick).floor() * tick,
         Side::Sell => ((limit / tick).ceil() * tick).max(tick),
-    }
+    };
+    (rounded > Decimal::ZERO).then_some(rounded)
 }
 
 /// Whether the follower may enter `lots` more. `open_lots` is what counts
@@ -123,7 +124,7 @@ fn check_allowed(
     if !segment.is_some_and(|segment| follower.segments.contains(&segment)) {
         return Err(SkipReason::SegmentOff);
     }
-    if matches!(product, Product::Delivery | Product::Mtf) {
+    if !product.is_supported() {
         return Err(SkipReason::ProductNotSupported);
     }
     if !follower.products.contains(&product) {

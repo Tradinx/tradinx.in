@@ -30,6 +30,13 @@ pub enum Product {
     Mtf,
 }
 
+impl Product {
+    /// False for the products that are never copied.
+    pub fn is_supported(self) -> bool {
+        !matches!(self, Product::Delivery | Product::Mtf)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Segment {
     IntradayStocks,
