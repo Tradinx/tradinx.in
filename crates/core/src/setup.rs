@@ -1,0 +1,190 @@
+use std::collections::BTreeSet;
+use std::fmt;
+
+use chrono::NaiveDate;
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::types::{AccountId, Product, Segment};
+
+const MAX_FOLLOWERS: usize = 20;
+const STARTING_MAX_LOTS: u32 = 20;
+const STARTING_DAILY_LOSS: i64 = 10_000;
+const STARTING_MAX_DELAY_SECS: u32 = 10;
+const STARTING_MAX_GAP_PCT: i64 = 1;
+const HIGHEST_GAP_PCT: i64 = 10;
+
+/// How a follower's order size is worked out from the lead's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Size {
+    Multiplier(Decimal),
+    FixedLots(u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum FollowerState {
+    On,
+    Paused { until: Option<NaiveDate> },
+    Stopped,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SetupState {
+    Off,
+    On,
+    Paused,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Follower {
+    pub account: AccountId,
+    pub size: Size,
+    pub segments: BTreeSet<Segment>,
+    pub products: BTreeSet<Product>,
+    pub max_lots: u32,
+    pub daily_loss: Decimal,
+    pub max_delay_secs: u32,
+    pub max_gap_pct: Decimal,
+    pub state: FollowerState,
+}
+
+impl Follower {
+    pub fn with_starting_limits(account: AccountId, size: Size) -> Self {
+        Follower {
+            account,
+            size,
+            segments: BTreeSet::from([Segment::IntradayStocks, Segment::Futures, Segment::Options]),
+            products: BTreeSet::from([Product::Mis, Product::Carryforward]),
+            max_lots: STARTING_MAX_LOTS,
+            daily_loss: Decimal::from(STARTING_DAILY_LOSS),
+            max_delay_secs: STARTING_MAX_DELAY_SECS,
+            max_gap_pct: Decimal::from(STARTING_MAX_GAP_PCT),
+            state: FollowerState::On,
+        }
+    }
+}
+
+/// One lead account and the accounts that copy it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Setup {
+    pub id: String,
+    pub user: String,
+    pub lead: AccountId,
+    pub followers: Vec<Follower>,
+    pub state: SetupState,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SetupError {
+    NoFollowers,
+    TooManyFollowers,
+    LeadIsFollower(AccountId),
+    AlreadyFollows(AccountId),
+    LeadInUse(AccountId),
+    BadSize,
+    BadLimit,
+    ProductNotSupported(Product),
+}
+
+impl fmt::Display for SetupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SetupError::NoFollowers => write!(f, "Add at least one follower."),
+            SetupError::TooManyFollowers => {
+                write!(f, "A setup can have at most {MAX_FOLLOWERS} followers.")
+            }
+            SetupError::LeadIsFollower(account) => {
+                write!(
+                    f,
+                    "Account {} cannot be both a lead and a follower.",
+                    account.0
+                )
+            }
+            SetupError::AlreadyFollows(account) => {
+                write!(f, "Account {} already follows a lead.", account.0)
+            }
+            SetupError::LeadInUse(account) => {
+                write!(f, "Account {} already leads another setup.", account.0)
+            }
+            SetupError::BadSize => write!(f, "The size must be above 0."),
+            SetupError::BadLimit => write!(
+                f,
+                "Limits must be above 0, and the price gap at most {HIGHEST_GAP_PCT} percent."
+            ),
+            SetupError::ProductNotSupported(product) => {
+                write!(f, "The {product:?} product is not supported.")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SetupError {}
+
+/// Checks a setup against the rules. `others` is the same user's other setups.
+/// An entry with the same id is the saved copy of this one and is skipped.
+pub fn validate(setup: &Setup, others: &[Setup]) -> Result<(), SetupError> {
+    if setup.followers.is_empty() {
+        return Err(SetupError::NoFollowers);
+    }
+    if setup.followers.len() > MAX_FOLLOWERS {
+        return Err(SetupError::TooManyFollowers);
+    }
+    let others: Vec<&Setup> = others.iter().filter(|other| other.id != setup.id).collect();
+    check_lead(&setup.lead, &others)?;
+    check_follower_accounts(setup, &others)?;
+    setup.followers.iter().try_for_each(check_follower)
+}
+
+fn check_lead(lead: &AccountId, others: &[&Setup]) -> Result<(), SetupError> {
+    if others.iter().any(|other| other.lead == *lead) {
+        return Err(SetupError::LeadInUse(lead.clone()));
+    }
+    if others.iter().any(|other| has_follower(other, lead)) {
+        return Err(SetupError::LeadIsFollower(lead.clone()));
+    }
+    Ok(())
+}
+
+fn check_follower_accounts(setup: &Setup, others: &[&Setup]) -> Result<(), SetupError> {
+    let mut listed = BTreeSet::new();
+    for account in setup.followers.iter().map(|follower| &follower.account) {
+        if *account == setup.lead || others.iter().any(|other| other.lead == *account) {
+            return Err(SetupError::LeadIsFollower(account.clone()));
+        }
+        if !listed.insert(account) || others.iter().any(|other| has_follower(other, account)) {
+            return Err(SetupError::AlreadyFollows(account.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn has_follower(setup: &Setup, account: &AccountId) -> bool {
+    setup.followers.iter().any(|f| f.account == *account)
+}
+
+fn check_follower(follower: &Follower) -> Result<(), SetupError> {
+    let is_size_valid = match &follower.size {
+        Size::Multiplier(multiplier) => *multiplier > Decimal::ZERO,
+        Size::FixedLots(lots) => *lots > 0,
+    };
+    if !is_size_valid {
+        return Err(SetupError::BadSize);
+    }
+    let is_gap_valid = follower.max_gap_pct > Decimal::ZERO
+        && follower.max_gap_pct <= Decimal::from(HIGHEST_GAP_PCT);
+    if !is_gap_valid
+        || follower.max_lots == 0
+        || follower.daily_loss <= Decimal::ZERO
+        || follower.max_delay_secs == 0
+    {
+        return Err(SetupError::BadLimit);
+    }
+    let unsupported = follower
+        .products
+        .iter()
+        .find(|product| matches!(product, Product::Delivery | Product::Mtf));
+    match unsupported {
+        Some(product) => Err(SetupError::ProductNotSupported(*product)),
+        None => Ok(()),
+    }
+}
