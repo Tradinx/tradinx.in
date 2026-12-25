@@ -1,0 +1,153 @@
+//! What is remembered about one setup between order updates.
+
+use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::types::{OrderState, PositionKey, Segment, Side};
+
+/// An order of the lead as its broker reports it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LeadOrder {
+    pub order_id: Option<String>,
+    pub key: PositionKey,
+    pub side: Side,
+    pub state: OrderState,
+    /// Total filled so far, not only the latest part.
+    pub filled_units: i64,
+    /// Average over all filled units.
+    pub average_price: Option<Decimal>,
+    pub broker_updated_at: Option<DateTime<Utc>>,
+    pub lot_size: i64,
+    pub segment: Option<Segment>,
+    pub client_tag: Option<String>,
+    pub partner_client_id: Option<String>,
+}
+
+impl LeadOrder {
+    /// The average price, if the broker gave a real one. 0 means not known.
+    pub(crate) fn known_average(&self) -> Option<Decimal> {
+        self.average_price.filter(|price| *price > Decimal::ZERO)
+    }
+}
+
+/// How far one lead order has been counted.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LeadProgress {
+    pub filled_units: i64,
+    /// Money value of the first `priced_units` filled units.
+    pub value: Decimal,
+    pub priced_units: i64,
+    /// The lead's position when this order started filling.
+    pub net_at_start: i64,
+    pub opened_units: i64,
+    pub closed_units: i64,
+    pub is_done: bool,
+}
+
+impl LeadProgress {
+    pub(crate) fn unfilled(net_at_start: i64) -> Self {
+        LeadProgress {
+            filled_units: 0,
+            value: Decimal::ZERO,
+            priced_units: 0,
+            net_at_start,
+            opened_units: 0,
+            closed_units: 0,
+            is_done: false,
+        }
+    }
+
+    /// An order as it stood before copying started.
+    fn before_start(order: &LeadOrder, net: i64) -> Self {
+        let filled_units = order.filled_units.max(0);
+        let (value, priced_units) = match order.known_average() {
+            Some(average) => (Decimal::from(filled_units) * average, filled_units),
+            None => (Decimal::ZERO, 0),
+        };
+        LeadProgress {
+            filled_units,
+            value,
+            priced_units,
+            is_done: order.state.is_final(),
+            ..LeadProgress::unfilled(net)
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Held {}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Planned {}
+
+/// The saved state of one setup. Lists, not maps, so any database can store it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Book {
+    pub setup_id: String,
+    /// Owned by the database layer. The rules never change it.
+    pub version: u64,
+    pub lead_net: Vec<(PositionKey, i64)>,
+    pub lead_orders: Vec<(String, LeadProgress)>,
+    pub held: Vec<Held>,
+    pub planned: Vec<Planned>,
+}
+
+impl Book {
+    /// The book at the moment copying starts. Nothing in it is copied.
+    pub fn begin(setup_id: &str, orders: &[LeadOrder], positions: &[(PositionKey, i64)]) -> Book {
+        let empty = Book {
+            setup_id: setup_id.to_string(),
+            version: 0,
+            lead_net: positions.to_vec(),
+            lead_orders: Vec::new(),
+            held: Vec::new(),
+            planned: Vec::new(),
+        };
+        // An order without an ID cannot be saved. If it was already filled and
+        // gets an ID later, it will look like a new fill.
+        orders
+            .iter()
+            .fold(empty, |book, order| match &order.order_id {
+                Some(id) => {
+                    let progress = LeadProgress::before_start(order, book.net(&order.key));
+                    book.with_order(id, progress)
+                }
+                None => book,
+            })
+    }
+
+    pub(crate) fn net(&self, key: &PositionKey) -> i64 {
+        let found = self.lead_net.iter().find(|(saved, _)| saved == key);
+        found.map_or(0, |(_, net)| *net)
+    }
+
+    pub(crate) fn progress(&self, order_id: &str) -> Option<&LeadProgress> {
+        let found = self.lead_orders.iter().find(|(id, _)| id == order_id);
+        found.map(|(_, progress)| progress)
+    }
+
+    pub(crate) fn with_net(&self, key: &PositionKey, net: i64) -> Book {
+        Book {
+            lead_net: with_entry(&self.lead_net, key.clone(), net),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_order(&self, order_id: &str, progress: LeadProgress) -> Book {
+        Book {
+            lead_orders: with_entry(&self.lead_orders, order_id.to_string(), progress),
+            ..self.clone()
+        }
+    }
+}
+
+/// A copy of the list with `key` set to `value`, in place or at the end.
+fn with_entry<K: Clone + PartialEq, V: Clone>(list: &[(K, V)], key: K, value: V) -> Vec<(K, V)> {
+    let mut entries = list.to_vec();
+    match entries.iter_mut().find(|(saved, _)| *saved == key) {
+        Some(entry) => entry.1 = value,
+        None => entries.push((key, value)),
+    }
+    entries
+}

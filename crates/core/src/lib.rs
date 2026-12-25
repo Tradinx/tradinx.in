@@ -2,8 +2,12 @@
 //!
 //! No network, clock or database here. Time is always passed in.
 
+mod book;
+mod fills;
 mod setup;
 mod types;
 
+pub use book::{Book, Held, LeadOrder, LeadProgress, Planned};
+pub use fills::{see, Fill, Seen};
 pub use setup::{validate, Follower, FollowerState, Setup, SetupError, SetupState, Size};
 pub use types::{AccountId, InstrumentId, OrderState, PositionKey, Product, Segment, Side};

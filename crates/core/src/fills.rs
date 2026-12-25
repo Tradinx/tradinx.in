@@ -1,0 +1,150 @@
+//! Turns order updates of the lead into fills.
+
+use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::book::{Book, LeadOrder, LeadProgress};
+use crate::types::{AccountId, PositionKey, Side};
+
+/// Start of the client tag on orders that TradinX places.
+const OWN_TAG_PREFIX: &str = "tdx-";
+
+/// How an update reached us.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Seen {
+    Live,
+    AfterReconnect,
+}
+
+/// Units of a lead order that filled since the last update.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fill {
+    pub id: String,
+    pub order_id: String,
+    pub key: PositionKey,
+    pub side: Side,
+    pub units: i64,
+    pub price: Option<Decimal>,
+    pub at: Option<DateTime<Utc>>,
+    /// Units that reduce the lead's position.
+    pub closes: i64,
+    /// Units that add to it.
+    pub opens: i64,
+    pub net_before: i64,
+    pub net_after: i64,
+}
+
+/// Takes one order update and returns the new book and the fill in it, if any.
+pub fn see(
+    book: &Book,
+    lead: &AccountId,
+    order: &LeadOrder,
+    own_app: &str,
+    seen: Seen,
+    now: DateTime<Utc>,
+) -> (Book, Option<Fill>) {
+    let order_id = match &order.order_id {
+        Some(id) if !is_own(order, own_app) => id,
+        _ => return (book.clone(), None),
+    };
+    let net = book.net(&order.key);
+    let saved = saved_progress(book, order_id, net);
+    let progress = LeadProgress {
+        is_done: saved.is_done || order.state.is_final(),
+        ..saved
+    };
+    let units = order.filled_units - progress.filled_units;
+    if units <= 0 {
+        return (book.with_order(order_id, progress), None);
+    }
+
+    let (closes, opens) = split(net, order.side, units);
+    let (progress, price) = count_fill(&progress, order, closes, opens);
+    let fill = Fill {
+        id: format!("{}:{}:{}", lead.0, order_id, order.filled_units),
+        order_id: order_id.clone(),
+        key: order.key.clone(),
+        side: order.side,
+        units,
+        price,
+        at: fill_time(order.broker_updated_at, seen, now),
+        closes,
+        opens,
+        net_before: net,
+        net_after: net + order.side.sign() * units,
+    };
+    let book = book
+        .with_order(order_id, progress)
+        .with_net(&order.key, fill.net_after);
+    (book, Some(fill))
+}
+
+fn is_own(order: &LeadOrder, own_app: &str) -> bool {
+    let has_own_tag = order
+        .client_tag
+        .as_deref()
+        .is_some_and(|tag| tag.starts_with(OWN_TAG_PREFIX));
+    let is_from_own_app =
+        !own_app.is_empty() && order.partner_client_id.as_deref() == Some(own_app);
+    has_own_tag || is_from_own_app
+}
+
+/// The order's saved progress. Until it fills, it starts at the current net.
+fn saved_progress(book: &Book, order_id: &str, net: i64) -> LeadProgress {
+    match book.progress(order_id) {
+        Some(saved) if saved.filled_units > 0 => saved.clone(),
+        Some(saved) => LeadProgress {
+            net_at_start: net,
+            ..saved.clone()
+        },
+        None => LeadProgress::unfilled(net),
+    }
+}
+
+/// The progress after the new units, and their price. Without an average
+/// there is no price and the last known value is kept.
+fn count_fill(
+    saved: &LeadProgress,
+    order: &LeadOrder,
+    closes: i64,
+    opens: i64,
+) -> (LeadProgress, Option<Decimal>) {
+    let counted = LeadProgress {
+        filled_units: order.filled_units,
+        opened_units: saved.opened_units + opens,
+        closed_units: saved.closed_units + closes,
+        ..saved.clone()
+    };
+    let Some(average) = order.known_average() else {
+        return (counted, None);
+    };
+    let value = Decimal::from(order.filled_units) * average;
+    let new_units = Decimal::from(order.filled_units - saved.priced_units);
+    let price = (value - saved.value) / new_units;
+    let priced = LeadProgress {
+        value,
+        priced_units: order.filled_units,
+        ..counted
+    };
+    (priced, Some(price))
+}
+
+/// Splits a fill into the units that close the position and those that open.
+fn split(net: i64, side: Side, units: i64) -> (i64, i64) {
+    let is_against = net.signum() == -side.sign();
+    let closes = if is_against { units.min(net.abs()) } else { 0 };
+    (closes, units - closes)
+}
+
+fn fill_time(
+    broker: Option<DateTime<Utc>>,
+    seen: Seen,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let capped = broker.map(|at| at.min(now));
+    match seen {
+        Seen::Live => Some(capped.unwrap_or(now)),
+        Seen::AfterReconnect => capped,
+    }
+}
