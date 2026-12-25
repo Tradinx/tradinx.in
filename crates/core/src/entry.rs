@@ -1,0 +1,162 @@
+//! How big a copied entry is, at what limit price, and whether it may be sent.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use rust_decimal::prelude::ToPrimitive;
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::fills::Fill;
+use crate::setup::{Follower, FollowerState, Setup, SetupState, Size};
+use crate::types::{AccountId, Product, Segment, Side};
+
+/// India is this far ahead of UTC, all year.
+const INDIA_OFFSET_MINUTES: i64 = 5 * 60 + 30;
+
+/// Why an entry is not sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SkipReason {
+    SetupPaused,
+    FollowerPaused,
+    FollowerStopped,
+    LoginNeeded,
+    SegmentOff,
+    ProductOff,
+    ProductNotSupported,
+    TooLate,
+    NoPrice,
+    PriceMoved,
+    MaxLots,
+    DailyLoss,
+    BelowOneLot,
+}
+
+/// What is true at the moment an entry is checked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conditions {
+    pub now: DateTime<Utc>,
+    pub logged_in: BTreeSet<AccountId>,
+    /// Today's profit or loss per account. A missing account counts as 0.
+    pub day_pnl: BTreeMap<AccountId, Decimal>,
+}
+
+/// Lots to enter now. `opened_lots_so_far` is what the lead's order has opened
+/// and `planned` is what has already been planned for that order.
+pub fn entry_lots(size: &Size, opened_lots_so_far: Decimal, planned: u32) -> u32 {
+    if opened_lots_so_far <= Decimal::ZERO {
+        return 0;
+    }
+    match size {
+        Size::Multiplier(multiplier) if *multiplier > Decimal::ZERO => {
+            // Both are above 0, so a result that does not fit is a huge one.
+            let lots = opened_lots_so_far
+                .checked_mul(*multiplier)
+                .and_then(|lots| lots.floor().to_u32())
+                .unwrap_or(u32::MAX);
+            lots.saturating_sub(planned)
+        }
+        Size::FixedLots(lots) if planned == 0 => *lots,
+        Size::Multiplier(_) | Size::FixedLots(_) => 0,
+    }
+}
+
+/// The worst price the entry may fill at: `gap_pct` percent from the lead's
+/// fill, rounded to a tick inside that gap. A tick of 0 or less means no
+/// rounding. A sell limit is never below one tick.
+pub fn limit_price(side: Side, fill: Decimal, gap_pct: Decimal, tick: Decimal) -> Decimal {
+    let gap = fill * gap_pct / Decimal::ONE_HUNDRED;
+    let limit = match side {
+        Side::Buy => fill + gap,
+        Side::Sell => fill - gap,
+    };
+    if tick <= Decimal::ZERO {
+        return limit;
+    }
+    match side {
+        Side::Buy => (limit / tick).floor() * tick,
+        Side::Sell => ((limit / tick).ceil() * tick).max(tick),
+    }
+}
+
+/// Whether the follower may enter `lots` more. `open_lots` is what counts
+/// against its maximum already. The first rule that fails is the reason.
+pub fn check_entry(
+    setup: &Setup,
+    follower: &Follower,
+    fill: &Fill,
+    segment: Option<Segment>,
+    lots: u32,
+    open_lots: u32,
+    conditions: &Conditions,
+) -> Result<(), SkipReason> {
+    check_state(setup, follower, conditions.now)?;
+    if !conditions.logged_in.contains(&follower.account) {
+        return Err(SkipReason::LoginNeeded);
+    }
+    check_allowed(follower, segment, fill.key.product)?;
+    check_delay(follower, fill.at, conditions.now)?;
+    check_limits(follower, lots, open_lots, conditions)
+}
+
+fn check_state(setup: &Setup, follower: &Follower, now: DateTime<Utc>) -> Result<(), SkipReason> {
+    if setup.state != SetupState::On {
+        return Err(SkipReason::SetupPaused);
+    }
+    match follower.state {
+        FollowerState::On => Ok(()),
+        FollowerState::Paused { until: Some(day) } if india_date(now) >= day => Ok(()),
+        FollowerState::Paused { .. } => Err(SkipReason::FollowerPaused),
+        FollowerState::Stopped => Err(SkipReason::FollowerStopped),
+    }
+}
+
+fn india_date(now: DateTime<Utc>) -> NaiveDate {
+    (now + TimeDelta::minutes(INDIA_OFFSET_MINUTES)).date_naive()
+}
+
+fn check_allowed(
+    follower: &Follower,
+    segment: Option<Segment>,
+    product: Product,
+) -> Result<(), SkipReason> {
+    if !segment.is_some_and(|segment| follower.segments.contains(&segment)) {
+        return Err(SkipReason::SegmentOff);
+    }
+    if matches!(product, Product::Delivery | Product::Mtf) {
+        return Err(SkipReason::ProductNotSupported);
+    }
+    if !follower.products.contains(&product) {
+        return Err(SkipReason::ProductOff);
+    }
+    Ok(())
+}
+
+/// A fill with no known time counts as too old.
+fn check_delay(
+    follower: &Follower,
+    filled_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<(), SkipReason> {
+    let longest = TimeDelta::seconds(i64::from(follower.max_delay_secs));
+    match filled_at {
+        Some(at) if now.signed_duration_since(at) <= longest => Ok(()),
+        _ => Err(SkipReason::TooLate),
+    }
+}
+
+fn check_limits(
+    follower: &Follower,
+    lots: u32,
+    open_lots: u32,
+    conditions: &Conditions,
+) -> Result<(), SkipReason> {
+    if u64::from(open_lots) + u64::from(lots) > u64::from(follower.max_lots) {
+        return Err(SkipReason::MaxLots);
+    }
+    let pnl = conditions.day_pnl.get(&follower.account);
+    if pnl.copied().unwrap_or(Decimal::ZERO) <= -follower.daily_loss {
+        return Err(SkipReason::DailyLoss);
+    }
+    Ok(())
+}

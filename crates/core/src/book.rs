@@ -1,10 +1,10 @@
 //! What is remembered about one setup between order updates.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::types::{OrderState, PositionKey, Segment, Side};
+use crate::types::{AccountId, OrderState, PositionKey, Segment, Side};
 
 /// An order of the lead as its broker reports it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,11 +102,29 @@ impl LeadProgress {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Held {}
+/// A position a follower holds from copying.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub account: AccountId,
+    pub key: PositionKey,
+    /// Above 0 for long, below 0 for short.
+    pub units: i64,
+    pub lot_size: i64,
+    pub average_price: Decimal,
+    /// Profit or loss booked on `day`.
+    pub realised_today: Decimal,
+    pub day: NaiveDate,
+}
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Planned {}
+/// What has been planned for one follower for one lead order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Planned {
+    pub account: AccountId,
+    pub order_id: String,
+    pub entry_lots: u32,
+    pub exit_units: i64,
+    pub held_at_start: Option<i64>,
+}
 
 /// The saved state of one setup. Lists, not maps, so any database can store it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
