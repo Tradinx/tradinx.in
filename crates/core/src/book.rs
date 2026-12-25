@@ -126,7 +126,7 @@ impl Book {
         let empty = Book {
             setup_id: setup_id.to_string(),
             version: 0,
-            lead_net: positions.to_vec(),
+            lead_net: summed(positions),
             lead_orders: Vec::new(),
             held: Vec::new(),
             planned: Vec::new(),
@@ -171,6 +171,15 @@ impl Book {
             ..self.clone()
         }
     }
+}
+
+/// One net per key. Rows with the same key are added up.
+fn summed(positions: &[(PositionKey, i64)]) -> Vec<(PositionKey, i64)> {
+    positions.iter().fold(Vec::new(), |nets, (key, units)| {
+        let found = nets.iter().find(|(saved, _)| saved == key);
+        let net = found.map_or(0, |(_, net)| *net) + units;
+        with_entry(&nets, key.clone(), net)
+    })
 }
 
 /// A copy of the list with `key` set to `value`, in place or at the end.

@@ -456,3 +456,32 @@ fn a_late_price_of_zero_or_less_is_not_known() {
         None
     );
 }
+
+#[test]
+fn begin_adds_up_repeated_position_rows() {
+    let book = Book::begin("S1", &[], &[(key(), 50), (key(), 25)]);
+    assert_eq!(book.lead_net, vec![(key(), 75)]);
+    let (_, fill) = see_live(&book, &order("A1", Sell, 75, "100"));
+    assert_eq!(split(&fill.unwrap()), (75, 0, 75, 0));
+}
+
+#[test]
+fn nets_are_kept_apart_per_product_and_instrument() {
+    let other_product = PositionKey {
+        product: Product::Carryforward,
+        ..key()
+    };
+    let other_instrument = PositionKey {
+        instrument: InstrumentId("I2".to_string()),
+        ..key()
+    };
+    for other in [other_product, other_instrument] {
+        let sell = LeadOrder {
+            key: other.clone(),
+            ..order("A1", Sell, 50, "100")
+        };
+        let (book, fill) = see_live(&holding(100), &sell);
+        assert_eq!(split(&fill.unwrap()), (0, 50, 0, -50));
+        assert_eq!(book.lead_net, vec![(key(), 100), (other, -50)]);
+    }
+}
