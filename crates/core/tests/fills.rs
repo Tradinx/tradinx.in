@@ -1,8 +1,8 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    see, AccountId, Book, Fill, InstrumentId, LeadOrder, LeadProgress, OrderState, PositionKey,
-    Product, Seen, Side,
+    late_price, see, AccountId, Book, Fill, InstrumentId, LeadOrder, LeadProgress, OrderState,
+    PositionKey, Product, Seen, Side,
 };
 use Side::{Buy, Sell};
 
@@ -347,4 +347,112 @@ fn an_average_of_zero_counts_as_missing() {
     assert_eq!(fill.unwrap().price, None);
     let (_, fill) = see_live(&book, &order("A1", Buy, 100, "101"));
     assert_eq!(fill.unwrap().price, Some(dec!(101)));
+}
+
+#[test]
+fn a_derived_price_of_zero_or_less_is_not_known() {
+    for (first, total, average) in [(100, 101, "98"), (1, 2, "50")] {
+        let (book, _) = see_live(&empty(), &order("A1", Buy, first, "100"));
+        let (book, fill) = see_live(&book, &order("A1", Buy, total, average));
+        let fill = fill.unwrap();
+        assert_eq!((fill.units, fill.price), (total - first, None));
+        let saved = progress(&book, "A1");
+        assert_eq!(
+            (saved.filled_units, saved.value, saved.priced_units),
+            (total, dec!(100) * rust_decimal::Decimal::from(first), first)
+        );
+    }
+}
+
+#[test]
+fn begin_keeps_the_most_filled_row_of_a_repeated_order() {
+    let stale = order("A1", Buy, 20, "99");
+    let latest = order("A1", Buy, 50, "100");
+    let finished = LeadOrder {
+        state: OrderState::Cancelled,
+        ..stale.clone()
+    };
+    for rows in [
+        [latest.clone(), finished.clone()],
+        [finished, latest.clone()],
+    ] {
+        let book = Book::begin("S1", &rows, &[(key(), 50)]);
+        assert_eq!(book.lead_orders.len(), 1);
+        let saved = progress(&book, "A1");
+        assert_eq!(
+            (saved.filled_units, saved.value, saved.is_done),
+            (50, dec!(5000), true)
+        );
+        assert_eq!(see_live(&book, &latest).1, None);
+    }
+}
+
+#[test]
+fn begin_prefers_the_priced_row_when_repeated_rows_filled_the_same() {
+    let priced = order("A1", Buy, 50, "100");
+    let bare = unpriced("A1", Buy, 50);
+    for rows in [[priced.clone(), bare.clone()], [bare, priced]] {
+        let book = Book::begin("S1", &rows, &[]);
+        assert_eq!(progress(&book, "A1").priced_units, 50);
+    }
+}
+
+/// 50 units priced at 100, then 50 more without a price.
+fn half_priced() -> Book {
+    let (book, _) = see_live(&empty(), &order("A1", Buy, 50, "100"));
+    see_live(&book, &unpriced("A1", Buy, 100)).0
+}
+
+#[test]
+fn a_late_price_covers_exactly_the_unpriced_units() {
+    let book = half_priced();
+    let update = order("A1", Buy, 100, "101");
+    assert_eq!(see_live(&book, &update), (book.clone(), None));
+    let (priced, price) = late_price(&book, &update, OWN_APP).unwrap();
+    assert_eq!(price, dec!(102));
+    let expected = LeadProgress {
+        value: dec!(10100),
+        priced_units: 100,
+        ..progress(&book, "A1").clone()
+    };
+    assert_eq!(*progress(&priced, "A1"), expected);
+    assert_eq!(priced.lead_net, book.lead_net);
+    assert_eq!(late_price(&priced, &update, OWN_APP), None);
+}
+
+#[test]
+fn a_late_price_works_for_an_order_that_never_had_one() {
+    let (book, _) = see_live(&empty(), &unpriced("A1", Buy, 50));
+    let (_, price) = late_price(&book, &order("A1", Buy, 50, "100"), OWN_APP).unwrap();
+    assert_eq!(price, dec!(100));
+}
+
+#[test]
+fn there_is_no_late_price_without_a_matching_saved_order() {
+    let book = half_priced();
+    let unknown = order("B1", Buy, 100, "101");
+    let without_id = LeadOrder {
+        order_id: None,
+        ..order("A1", Buy, 100, "101")
+    };
+    let own = LeadOrder {
+        client_tag: Some("tdx-1".to_string()),
+        ..order("A1", Buy, 100, "101")
+    };
+    let higher = order("A1", Buy, 120, "101");
+    let lower = order("A1", Buy, 80, "101");
+    let still_unpriced = unpriced("A1", Buy, 100);
+    for update in [unknown, without_id, own, higher, lower, still_unpriced] {
+        assert_eq!(late_price(&book, &update, OWN_APP), None, "{update:?}");
+    }
+}
+
+#[test]
+fn a_late_price_of_zero_or_less_is_not_known() {
+    let (book, _) = see_live(&empty(), &order("A1", Buy, 100, "100"));
+    let (book, _) = see_live(&book, &unpriced("A1", Buy, 101));
+    assert_eq!(
+        late_price(&book, &order("A1", Buy, 101, "98"), OWN_APP),
+        None
+    );
 }

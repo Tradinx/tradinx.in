@@ -58,6 +58,33 @@ impl LeadProgress {
         }
     }
 
+    /// Prices the filled units that have no price yet, from the average over
+    /// all of them. None when there is nothing to price, no average, or the
+    /// result is not above 0.
+    pub(crate) fn priced(&self, average: Option<Decimal>) -> Option<(Decimal, LeadProgress)> {
+        let unpriced = self.filled_units - self.priced_units;
+        if unpriced <= 0 {
+            return None;
+        }
+        let value = Decimal::from(self.filled_units) * average?;
+        let price = (value - self.value) / Decimal::from(unpriced);
+        let priced = LeadProgress {
+            value,
+            priced_units: self.filled_units,
+            ..self.clone()
+        };
+        (price > Decimal::ZERO).then_some((price, priced))
+    }
+
+    /// Joins two rows of one order. The more filled one wins, then the priced one.
+    fn merged(&self, other: LeadProgress) -> LeadProgress {
+        let is_done = self.is_done || other.is_done;
+        let is_other_ahead =
+            (other.filled_units, other.priced_units) > (self.filled_units, self.priced_units);
+        let kept = if is_other_ahead { other } else { self.clone() };
+        LeadProgress { is_done, ..kept }
+    }
+
     /// An order as it stood before copying started.
     fn before_start(order: &LeadOrder, net: i64) -> Self {
         let filled_units = order.filled_units.max(0);
@@ -110,7 +137,11 @@ impl Book {
             .iter()
             .fold(empty, |book, order| match &order.order_id {
                 Some(id) => {
-                    let progress = LeadProgress::before_start(order, book.net(&order.key));
+                    let row = LeadProgress::before_start(order, book.net(&order.key));
+                    let progress = match book.progress(id) {
+                        Some(saved) => saved.merged(row),
+                        None => row,
+                    };
                     book.with_order(id, progress)
                 }
                 None => book,

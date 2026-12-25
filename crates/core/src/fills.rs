@@ -80,6 +80,21 @@ pub fn see(
     (book, Some(fill))
 }
 
+/// The price of counted units that had none, once the broker reports the
+/// average. Call it when `see` gave no fill.
+pub fn late_price(book: &Book, order: &LeadOrder, own_app: &str) -> Option<(Book, Decimal)> {
+    let order_id = order.order_id.as_deref()?;
+    if is_own(order, own_app) {
+        return None;
+    }
+    let saved = book.progress(order_id)?;
+    if order.filled_units != saved.filled_units {
+        return None;
+    }
+    let (price, progress) = saved.priced(order.known_average())?;
+    Some((book.with_order(order_id, progress), price))
+}
+
 fn is_own(order: &LeadOrder, own_app: &str) -> bool {
     let has_own_tag = order
         .client_tag
@@ -102,8 +117,8 @@ fn saved_progress(book: &Book, order_id: &str, net: i64) -> LeadProgress {
     }
 }
 
-/// The progress after the new units, and their price. Without an average
-/// there is no price and the last known value is kept.
+/// The progress after the new units, and their price. Without a price the
+/// last known value is kept.
 fn count_fill(
     saved: &LeadProgress,
     order: &LeadOrder,
@@ -116,18 +131,10 @@ fn count_fill(
         closed_units: saved.closed_units + closes,
         ..saved.clone()
     };
-    let Some(average) = order.known_average() else {
-        return (counted, None);
-    };
-    let value = Decimal::from(order.filled_units) * average;
-    let new_units = Decimal::from(order.filled_units - saved.priced_units);
-    let price = (value - saved.value) / new_units;
-    let priced = LeadProgress {
-        value,
-        priced_units: order.filled_units,
-        ..counted
-    };
-    (priced, Some(price))
+    match counted.priced(order.known_average()) {
+        Some((price, priced)) => (priced, Some(price)),
+        None => (counted, None),
+    }
 }
 
 /// Splits a fill into the units that close the position and those that open.
