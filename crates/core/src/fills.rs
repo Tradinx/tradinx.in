@@ -138,7 +138,7 @@ fn count_fill(
 }
 
 /// Splits a fill into the units that close the position and those that open.
-fn split(net: i64, side: Side, units: i64) -> (i64, i64) {
+pub(crate) fn split(net: i64, side: Side, units: i64) -> (i64, i64) {
     let is_against = net.signum() == -side.sign();
     let closes = if is_against { units.min(net.abs()) } else { 0 };
     (closes, units - closes)

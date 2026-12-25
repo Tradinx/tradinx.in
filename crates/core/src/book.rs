@@ -119,6 +119,9 @@ pub struct Held {
     /// Money booked on `day`, multiplier included.
     pub realised_today: Decimal,
     pub day: NaiveDate,
+    /// Units that should already have been exited to match the lead, but were
+    /// not because only whole lots are sent. Below 0 when more was exited.
+    pub owed: Decimal,
 }
 
 /// What has been planned for one follower for one lead order.
@@ -126,9 +129,34 @@ pub struct Held {
 pub struct Planned {
     pub account: AccountId,
     pub order_id: String,
+    /// Lots sent and lots skipped, so skipped ones are never caught up.
     pub entry_lots: u32,
     pub exit_units: i64,
-    pub held_at_start: Option<i64>,
+    /// True once the order closed lead units while this follower held some.
+    pub has_closed: bool,
+}
+
+/// An entry that is not finished yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub copy_id: String,
+    pub lead_order_id: String,
+    pub account: AccountId,
+    pub key: PositionKey,
+    pub side: Side,
+    /// Units that have not filled.
+    pub units: i64,
+    pub lot_size: i64,
+}
+
+/// An exit that is not finished yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exiting {
+    pub copy_id: String,
+    pub account: AccountId,
+    pub key: PositionKey,
+    /// True when it exits everything.
+    pub is_flat: bool,
 }
 
 /// The saved state of one setup. Lists, not maps, so any database can store it.
@@ -141,6 +169,8 @@ pub struct Book {
     pub lead_orders: Vec<(String, LeadProgress)>,
     pub held: Vec<Held>,
     pub planned: Vec<Planned>,
+    pub waiting: Vec<Waiting>,
+    pub exiting: Vec<Exiting>,
 }
 
 impl Book {
@@ -153,6 +183,8 @@ impl Book {
             lead_orders: Vec::new(),
             held: Vec::new(),
             planned: Vec::new(),
+            waiting: Vec::new(),
+            exiting: Vec::new(),
         };
         // An order without an ID cannot be saved. If it was already filled and
         // gets an ID later, it will look like a new fill.
@@ -194,6 +226,45 @@ impl Book {
             ..self.clone()
         }
     }
+
+    pub(crate) fn held_by(&self, account: &AccountId, key: &PositionKey) -> Option<&Held> {
+        self.held
+            .iter()
+            .find(|row| row.account == *account && row.key == *key)
+    }
+
+    pub(crate) fn with_held(&self, row: Held) -> Book {
+        Book {
+            held: replaced(&self.held, row, |a, b| {
+                a.account == b.account && a.key == b.key
+            }),
+            ..self.clone()
+        }
+    }
+
+    /// The saved plan, or an empty one.
+    pub(crate) fn planned_for(&self, account: &AccountId, order_id: &str) -> Planned {
+        let found = self
+            .planned
+            .iter()
+            .find(|row| row.account == *account && row.order_id == order_id);
+        found.cloned().unwrap_or_else(|| Planned {
+            account: account.clone(),
+            order_id: order_id.to_string(),
+            entry_lots: 0,
+            exit_units: 0,
+            has_closed: false,
+        })
+    }
+
+    pub(crate) fn with_planned(&self, row: Planned) -> Book {
+        Book {
+            planned: replaced(&self.planned, row, |a, b| {
+                a.account == b.account && a.order_id == b.order_id
+            }),
+            ..self.clone()
+        }
+    }
 }
 
 /// One net per key. Rows with the same key are added up.
@@ -207,10 +278,15 @@ fn summed(positions: &[(PositionKey, i64)]) -> Vec<(PositionKey, i64)> {
 
 /// A copy of the list with `key` set to `value`, in place or at the end.
 fn with_entry<K: Clone + PartialEq, V: Clone>(list: &[(K, V)], key: K, value: V) -> Vec<(K, V)> {
-    let mut entries = list.to_vec();
-    match entries.iter_mut().find(|(saved, _)| *saved == key) {
-        Some(entry) => entry.1 = value,
-        None => entries.push((key, value)),
+    replaced(list, (key, value), |a, b| a.0 == b.0)
+}
+
+/// A copy of the list with `item` in place of the same one, or at the end.
+fn replaced<T: Clone>(list: &[T], item: T, is_same: fn(&T, &T) -> bool) -> Vec<T> {
+    let mut items = list.to_vec();
+    match items.iter_mut().find(|saved| is_same(saved, &item)) {
+        Some(saved) => *saved = item,
+        None => items.push(item),
     }
-    entries
+    items
 }

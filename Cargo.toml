@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 chrono = { version = "0.4", default-features = false, features = ["serde"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
 rust_decimal = { version = "1", features = ["serde"] }
 rust_decimal_macros = "1"
 serde = { version = "1", features = ["derive"] }

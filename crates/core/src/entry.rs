@@ -27,6 +27,7 @@ pub enum SkipReason {
     TooLate,
     NoPrice,
     PriceMoved,
+    HoldsOtherSide,
     MaxLots,
     DailyLoss,
     BelowOneLot,
@@ -39,6 +40,15 @@ pub struct Conditions {
     pub logged_in: BTreeSet<AccountId>,
     /// Today's profit or loss per account. A missing account counts as 0.
     pub day_pnl: BTreeMap<AccountId, Decimal>,
+}
+
+/// What the follower has open already, as far as it matters for a new entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exposure {
+    /// Lots that count against its maximum.
+    pub open_lots: u32,
+    /// True when it holds the other side of the key and no full exit is on its way.
+    pub holds_other_side: bool,
 }
 
 /// Lots to enter now. `opened_lots_so_far` is what the lead's order has opened
@@ -80,15 +90,15 @@ pub fn limit_price(side: Side, fill: Decimal, gap_pct: Decimal, tick: Decimal) -
     (rounded > Decimal::ZERO).then_some(rounded)
 }
 
-/// Whether the follower may enter `lots` more. `open_lots` is what counts
-/// against its maximum already. The first rule that fails is the reason.
+/// Whether the follower may enter `lots` more. The first rule that fails is
+/// the reason.
 pub fn check_entry(
     setup: &Setup,
     follower: &Follower,
     fill: &Fill,
     segment: Option<Segment>,
     lots: u32,
-    open_lots: u32,
+    exposure: Exposure,
     conditions: &Conditions,
 ) -> Result<(), SkipReason> {
     check_state(setup, follower, conditions.now)?;
@@ -97,7 +107,10 @@ pub fn check_entry(
     }
     check_allowed(follower, segment, fill.key.product)?;
     check_delay(follower, fill.at, conditions.now)?;
-    check_limits(follower, lots, open_lots, conditions)
+    if exposure.holds_other_side {
+        return Err(SkipReason::HoldsOtherSide);
+    }
+    check_limits(follower, lots, exposure.open_lots, conditions)
 }
 
 fn check_state(setup: &Setup, follower: &Follower, now: DateTime<Utc>) -> Result<(), SkipReason> {

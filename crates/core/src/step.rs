@@ -1,0 +1,351 @@
+//! Turns one update of a lead order into the copies for every follower.
+
+use rust_decimal::prelude::ToPrimitive;
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::book::{Book, Exiting, LeadOrder, LeadProgress, Planned, Waiting};
+use crate::copy::{Copy, CopyKind, CopyState};
+use crate::entry::{check_entry, entry_lots, limit_price, Conditions, Exposure, SkipReason};
+use crate::exit::Share;
+use crate::fills::{late_price, see, Fill, Seen};
+use crate::held::holds_other_side;
+use crate::setup::{Follower, FollowerState, Setup, SetupState};
+use crate::types::{AccountId, PositionKey, Side};
+
+/// What one update of a lead order leads to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    pub book: Book,
+    pub fill: Option<Fill>,
+    /// Exits first, then entries.
+    pub copies: Vec<Copy>,
+    /// Lead order ID and price, for its entries that wait for a price.
+    pub late_price: Option<(String, Decimal)>,
+}
+
+/// Takes one update of a lead order. The same update again gives an equal book
+/// and no copies.
+pub fn on_lead_order(
+    book: &Book,
+    setup: &Setup,
+    order: &LeadOrder,
+    tick: Decimal,
+    own_app: &str,
+    seen: Seen,
+    conditions: &Conditions,
+) -> Step {
+    let (after, fill) = see(book, &setup.lead, order, own_app, seen, conditions.now);
+    let (after, price) = match &fill {
+        Some(fill) => (after, fill.price),
+        None => match late_price(&after, order, own_app) {
+            Some((priced, price)) => (priced, Some(price)),
+            None => (after, None),
+        },
+    };
+    let step = Step {
+        late_price: waiting_price(book, order, price),
+        book: after,
+        fill,
+        copies: Vec::new(),
+    };
+    if setup.state == SetupState::Off {
+        return step;
+    }
+    match Update::find(book, &step, setup, order, tick, conditions) {
+        Some(update) => update.with_copies(&step),
+        None => step,
+    }
+}
+
+/// The price, when an entry of this order was waiting before the update.
+fn waiting_price(
+    book: &Book,
+    order: &LeadOrder,
+    price: Option<Decimal>,
+) -> Option<(String, Decimal)> {
+    let order_id = order.order_id.as_ref()?;
+    let is_waited_for = book
+        .waiting
+        .iter()
+        .any(|row| row.lead_order_id == *order_id);
+    price
+        .filter(|_| is_waited_for)
+        .map(|price| (order_id.clone(), price))
+}
+
+/// An update that filled units or ended the order.
+struct Update<'a> {
+    setup: &'a Setup,
+    order: &'a LeadOrder,
+    order_id: &'a str,
+    tick: Decimal,
+    conditions: &'a Conditions,
+    fill: Option<&'a Fill>,
+    progress: &'a LeadProgress,
+    /// The lead's net after the update.
+    net: i64,
+    is_ending: bool,
+    lot_size: i64,
+}
+
+impl<'a> Update<'a> {
+    fn find(
+        before: &Book,
+        step: &'a Step,
+        setup: &'a Setup,
+        order: &'a LeadOrder,
+        tick: Decimal,
+        conditions: &'a Conditions,
+    ) -> Option<Update<'a>> {
+        let order_id = order.order_id.as_deref()?;
+        let progress = step.book.progress(order_id)?;
+        let was_done = before.progress(order_id).is_some_and(|saved| saved.is_done);
+        let is_ending = progress.is_done && !was_done;
+        (step.fill.is_some() || is_ending).then(|| Update {
+            setup,
+            order,
+            order_id,
+            tick,
+            conditions,
+            fill: step.fill.as_ref(),
+            progress,
+            net: step.book.net(&order.key),
+            is_ending,
+            lot_size: order.lot_size.max(1),
+        })
+    }
+
+    fn with_copies(&self, step: &Step) -> Step {
+        let followers = || {
+            let all = self.setup.followers.iter();
+            all.filter(|follower| follower.state != FollowerState::Stopped)
+        };
+        let step = followers().fold(step.clone(), |step, follower| self.exit(step, follower));
+        followers().fold(step, |step, follower| self.entry(step, follower))
+    }
+
+    /// Adds the follower's exit, when the lead closed something it may hold.
+    fn exit(&self, step: Step, follower: &Follower) -> Step {
+        let Some(share) = self.share() else {
+            return step;
+        };
+        let (account, key) = (&follower.account, &self.order.key);
+        let is_waiting = step
+            .book
+            .waiting
+            .iter()
+            .any(|row| row.account == *account && row.key == *key);
+        if !is_waiting && !holds_other_side(&step.book, account, key, self.order.side) {
+            return step;
+        }
+        let is_flat = share.is_flat;
+        let copy = self.copy(follower, "exit", CopyKind::Exit { share }, 0);
+        let row = Exiting {
+            copy_id: copy.id.clone(),
+            account: account.clone(),
+            key: key.clone(),
+            is_flat,
+        };
+        let book = Book {
+            exiting: with_last(&step.book.exiting, row),
+            ..step.book.clone()
+        };
+        with_copy(step, book, copy)
+    }
+
+    /// What this update closed. An order that ends without a fill closes
+    /// nothing more, but may still owe its one lot.
+    fn share(&self) -> Option<Share> {
+        let is_flat = self.net * self.order.side.sign() >= 0;
+        let (closes, net_before) = match self.fill {
+            Some(fill) if fill.closes > 0 => (fill.closes, fill.net_before.abs()),
+            None if self.progress.closed_units > 0 && !is_flat => (0, self.net.abs()),
+            _ => return None,
+        };
+        Some(Share {
+            closes,
+            net_before,
+            is_flat,
+            is_order_done: self.progress.is_done,
+        })
+    }
+
+    /// Adds the follower's entry, or the reason why there is none.
+    fn entry(&self, step: Step, follower: &Follower) -> Step {
+        let opened = self.progress.opened_units;
+        if let Some(fill) = self.fill.filter(|fill| fill.opens > 0) {
+            let planned = self.lots_before(&step.book, follower, opened - fill.opens);
+            let lots = entry_lots(&follower.size, self.whole_lots(opened), planned);
+            if lots > 0 {
+                return self.enter(step, follower, fill, planned, lots);
+            }
+        }
+        let is_below_one_lot =
+            self.is_ending && opened > 0 && self.lots_before(&step.book, follower, opened) == 0;
+        if !is_below_one_lot {
+            return step;
+        }
+        let copy = self.copy(follower, "entry", CopyKind::Entry { limit: None }, 0);
+        let book = step.book.clone();
+        with_copy(step, book, skipped(copy, SkipReason::BelowOneLot))
+    }
+
+    fn enter(&self, step: Step, follower: &Follower, fill: &Fill, planned: u32, lots: u32) -> Step {
+        let units = i64::from(lots).saturating_mul(self.lot_size);
+        let copy = |limit| self.copy(follower, "entry", CopyKind::Entry { limit }, units);
+        let book = step.book.with_planned(Planned {
+            entry_lots: planned.saturating_add(lots),
+            ..step.book.planned_for(&follower.account, self.order_id)
+        });
+        match self.limit(&step.book, follower, fill, lots) {
+            Ok(limit) => {
+                let copy = copy(limit);
+                let book = Book {
+                    waiting: with_last(&book.waiting, self.waiting(&copy)),
+                    ..book
+                };
+                with_copy(step, book, copy)
+            }
+            Err(reason) => with_copy(step, book, skipped(copy(None), reason)),
+        }
+    }
+
+    /// The limit of an allowed entry. None while the lead's price is not known.
+    fn limit(
+        &self,
+        book: &Book,
+        follower: &Follower,
+        fill: &Fill,
+        lots: u32,
+    ) -> Result<Option<Decimal>, SkipReason> {
+        let exposure = exposure(book, &follower.account, &self.order.key, self.order.side);
+        check_entry(
+            self.setup,
+            follower,
+            fill,
+            self.order.segment,
+            lots,
+            exposure,
+            self.conditions,
+        )?;
+        let Some(price) = fill.price else {
+            return Ok(None);
+        };
+        limit_price(self.order.side, price, follower.max_gap_pct, self.tick)
+            .map(Some)
+            .ok_or(SkipReason::NoPrice)
+    }
+
+    /// Lots that count as planned once the order has opened `opened` units.
+    /// Lots the follower missed, for example while it was stopped, count too,
+    /// so they are not caught up.
+    fn lots_before(&self, book: &Book, follower: &Follower, opened: i64) -> u32 {
+        let planned = book.planned_for(&follower.account, self.order_id);
+        let due = entry_lots(&follower.size, self.whole_lots(opened), 0);
+        planned.entry_lots.max(due)
+    }
+
+    fn whole_lots(&self, units: i64) -> Decimal {
+        Decimal::from(units / self.lot_size)
+    }
+
+    fn waiting(&self, copy: &Copy) -> Waiting {
+        Waiting {
+            copy_id: copy.id.clone(),
+            lead_order_id: copy.lead_order_id.clone(),
+            account: copy.follower.clone(),
+            key: copy.key.clone(),
+            side: copy.side,
+            units: copy.units,
+            lot_size: copy.lot_size,
+        }
+    }
+
+    /// A new copy. Without a fill its ID ends in `-end`, so it differs from
+    /// the copy of the last fill.
+    fn copy(&self, follower: &Follower, name: &str, kind: CopyKind, units: i64) -> Copy {
+        let (fill_id, ending) = match self.fill {
+            Some(fill) => (fill.id.clone(), ""),
+            None => {
+                let (lead, total) = (&self.setup.lead.0, self.progress.filled_units);
+                (format!("{lead}:{}:{total}", self.order_id), "-end")
+            }
+        };
+        Copy {
+            id: format!("{fill_id}:{}:{name}{ending}", follower.account.0),
+            setup_id: self.setup.id.clone(),
+            fill_id,
+            lead_order_id: self.order_id.to_string(),
+            follower: follower.account.clone(),
+            key: self.order.key.clone(),
+            kind,
+            side: self.order.side,
+            units,
+            lot_size: self.lot_size,
+            state: CopyState::Pending,
+            reason: None,
+            message: None,
+            client_tag: None,
+            order_ids: Vec::new(),
+            filled_units: 0,
+            average_price: None,
+            attempt: 0,
+            created_at: self.conditions.now,
+            sent_at: None,
+        }
+    }
+}
+
+/// What counts against a new entry of `side`. While a full exit of the key is
+/// on its way, the units on the other side are as good as gone.
+fn exposure(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> Exposure {
+    let is_leaving = book
+        .exiting
+        .iter()
+        .any(|row| row.is_flat && row.account == *account && row.key == *key);
+    let counts =
+        |row_key: &PositionKey, sign: i64| !(is_leaving && row_key == key && sign == -side.sign());
+    let held = book
+        .held
+        .iter()
+        .filter(|row| row.account == *account && counts(&row.key, row.units.signum()))
+        .map(|row| lots_of(row.units, row.lot_size));
+    let waiting = book
+        .waiting
+        .iter()
+        .filter(|row| row.account == *account && counts(&row.key, row.side.sign()))
+        .map(|row| lots_of(row.units, row.lot_size));
+    let open_lots = held.chain(waiting).fold(0, u64::saturating_add);
+    Exposure {
+        open_lots: open_lots.to_u32().unwrap_or(u32::MAX),
+        holds_other_side: !is_leaving && holds_other_side(book, account, key, side),
+    }
+}
+
+/// Lots of a position. Part of a lot counts as one.
+fn lots_of(units: i64, lot_size: i64) -> u64 {
+    units
+        .unsigned_abs()
+        .div_ceil(lot_size.max(1).unsigned_abs())
+}
+
+fn skipped(copy: Copy, reason: SkipReason) -> Copy {
+    Copy {
+        state: CopyState::Skipped,
+        reason: Some(reason),
+        ..copy
+    }
+}
+
+fn with_copy(step: Step, book: Book, copy: Copy) -> Step {
+    Step {
+        book,
+        copies: with_last(&step.copies, copy),
+        ..step
+    }
+}
+
+fn with_last<T: Clone>(list: &[T], item: T) -> Vec<T> {
+    list.iter().cloned().chain([item]).collect()
+}

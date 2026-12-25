@@ -4,9 +4,9 @@ use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    check_entry, day_pnl, entry_lots, limit_price, start_day, AccountId, Conditions, Fill,
-    Follower, FollowerState, Held, InstrumentId, PositionKey, Product, Segment, Setup, SetupState,
-    Side, Size, SkipReason,
+    check_entry, day_pnl, entry_lots, limit_price, start_day, AccountId, Conditions, Exposure,
+    Fill, Follower, FollowerState, Held, InstrumentId, PositionKey, Product, Segment, Setup,
+    SetupState, Side, Size, SkipReason,
 };
 use Side::{Buy, Sell};
 
@@ -46,6 +46,7 @@ struct Case {
     segment: Option<Segment>,
     lots: u32,
     open_lots: u32,
+    holds_other_side: bool,
     conditions: Conditions,
 }
 
@@ -77,6 +78,7 @@ impl Case {
             segment: Some(Segment::Options),
             lots: 1,
             open_lots: 0,
+            holds_other_side: false,
             conditions: Conditions {
                 now: now(),
                 logged_in: BTreeSet::from([account()]),
@@ -92,7 +94,10 @@ impl Case {
             &self.fill,
             self.segment,
             self.lots,
-            self.open_lots,
+            Exposure {
+                open_lots: self.open_lots,
+                holds_other_side: self.holds_other_side,
+            },
             &self.conditions,
         )
     }
@@ -235,9 +240,10 @@ fn checks_run_in_the_design_order() {
     case.conditions.logged_in.clear();
     case.segment = None;
     case.follower.products.clear();
+    case.holds_other_side = true;
     case.lots = 100;
 
-    let fixes: [Fix; 8] = [
+    let fixes: [Fix; 9] = [
         (SkipReason::SetupPaused, |c| c.setup.state = SetupState::On),
         (SkipReason::FollowerPaused, |c| {
             c.follower.state = FollowerState::On
@@ -252,6 +258,7 @@ fn checks_run_in_the_design_order() {
             c.follower.products.insert(Product::Mis);
         }),
         (SkipReason::TooLate, |c| c.fill.at = Some(now())),
+        (SkipReason::HoldsOtherSide, |c| c.holds_other_side = false),
         (SkipReason::MaxLots, |c| c.lots = 1),
         (SkipReason::DailyLoss, |c| c.conditions.day_pnl.clear()),
     ];
@@ -372,6 +379,7 @@ fn held(instrument_id: &str, units: i64, average: Decimal, booked: Decimal) -> H
         day_base_price: average,
         realised_today: booked,
         day: date(1, 15),
+        owed: dec!(0),
     }
 }
 

@@ -1,0 +1,155 @@
+//! Helpers shared by the tests of the copy step.
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, NaiveDate, Utc};
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+use tradinx_core::{
+    holds_other_side, on_copy_ended, on_copy_filled, on_lead_order, plan_exit, AccountId, Book,
+    Conditions, Copy, CopyKind, CopyState, Follower, InstrumentId, LeadOrder, OrderState,
+    PositionKey, Product, Seen, Segment, Setup, SetupState, Side, Size, Step,
+};
+
+pub const OWN_APP: &str = "app-1";
+
+pub fn now() -> DateTime<Utc> {
+    "2027-01-15T05:00:00Z".parse().unwrap()
+}
+
+pub fn today() -> NaiveDate {
+    now().date_naive()
+}
+
+pub fn account(name: &str) -> AccountId {
+    AccountId(name.to_string())
+}
+
+pub fn key(instrument: &str) -> PositionKey {
+    PositionKey {
+        instrument: InstrumentId(instrument.to_string()),
+        product: Product::Mis,
+    }
+}
+
+/// An order on I1 with lots of 1 unit and an average of 100.
+pub fn order(id: &str, side: Side, filled: i64) -> LeadOrder {
+    LeadOrder {
+        order_id: Some(id.to_string()),
+        key: key("I1"),
+        side,
+        state: OrderState::PartiallyFilled,
+        filled_units: filled,
+        average_price: Some(dec!(100)),
+        broker_updated_at: None,
+        lot_size: 1,
+        segment: Some(Segment::Futures),
+        client_tag: None,
+        partner_client_id: None,
+    }
+}
+
+pub fn ended(order: LeadOrder) -> LeadOrder {
+    LeadOrder {
+        state: OrderState::Cancelled,
+        ..order
+    }
+}
+
+pub fn times(multiplier: Decimal) -> Size {
+    Size::Multiplier(multiplier)
+}
+
+pub fn follower(name: &str, size: Size) -> Follower {
+    Follower {
+        max_lots: 1_000,
+        ..Follower::with_starting_limits(account(name), size)
+    }
+}
+
+pub fn setup(followers: &[Follower]) -> Setup {
+    Setup {
+        id: "S1".to_string(),
+        user: "U1".to_string(),
+        lead: account("L"),
+        followers: followers.to_vec(),
+        state: SetupState::On,
+    }
+}
+
+/// One follower F that copies the lead one to one.
+pub fn one_to_one() -> Setup {
+    setup(&[follower("F", times(dec!(1)))])
+}
+
+pub fn conditions(setup: &Setup) -> Conditions {
+    Conditions {
+        now: now(),
+        logged_in: setup.followers.iter().map(|f| f.account.clone()).collect(),
+        day_pnl: BTreeMap::new(),
+    }
+}
+
+/// A book where the lead held `net` units of I1 before the start.
+pub fn lead_holds(net: i64) -> Book {
+    Book::begin("S1", &[], &[(key("I1"), net)])
+}
+
+pub fn step(book: &Book, setup: &Setup, order: &LeadOrder) -> Step {
+    let conditions = conditions(setup);
+    on_lead_order(
+        book,
+        setup,
+        order,
+        dec!(0.05),
+        OWN_APP,
+        Seen::Live,
+        &conditions,
+    )
+}
+
+pub fn fill(book: &Book, copy: &Copy, units: i64) -> Book {
+    on_copy_filled(book, copy, units, dec!(100), dec!(1), today())
+}
+
+/// Does what the service does with one copy, and fills it completely.
+/// Returns the units that were sent.
+pub fn settle(book: &Book, copy: &Copy) -> (Book, i64) {
+    let (planned, units) = match copy.kind {
+        _ if copy.state != CopyState::Pending => return (book.clone(), 0),
+        CopyKind::Exit { .. } => plan_exit(book, copy),
+        CopyKind::Entry { .. } if holds_other_side(book, &copy.follower, &copy.key, copy.side) => {
+            (book.clone(), 0)
+        }
+        CopyKind::Entry { .. } => (book.clone(), copy.units),
+    };
+    (on_copy_ended(&fill(&planned, copy, units), &copy.id), units)
+}
+
+pub fn settle_all(step: &Step) -> Book {
+    let settled = |book: Book, copy: &Copy| settle(&book, copy).0;
+    step.copies.iter().fold(step.book.clone(), settled)
+}
+
+/// Takes the updates one by one. All copies fill before the next update.
+pub fn run(book: &Book, setup: &Setup, orders: &[LeadOrder]) -> Book {
+    let next = |book: Book, order: &LeadOrder| settle_all(&step(&book, setup, order));
+    orders.iter().fold(book.clone(), next)
+}
+
+pub fn held(book: &Book, name: &str, key: &PositionKey) -> i64 {
+    let mut rows = book.held.iter();
+    rows.find(|row| row.account.0 == name && row.key == *key)
+        .map_or(0, |row| row.units)
+}
+
+/// What follower F holds of I1.
+pub fn held_by_f(book: &Book) -> i64 {
+    held(book, "F", &key("I1"))
+}
+
+pub fn net(book: &Book, key: &PositionKey) -> i64 {
+    let mut rows = book.lead_net.iter();
+    rows.find(|(saved, _)| saved == key).map_or(0, |row| row.1)
+}

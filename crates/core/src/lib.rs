@@ -3,15 +3,23 @@
 //! No network, clock or database here. Time is always passed in.
 
 mod book;
+mod copy;
 mod entry;
+mod exit;
 mod fills;
+mod held;
 mod pnl;
 mod setup;
+mod step;
 mod types;
 
-pub use book::{Book, Held, LeadOrder, LeadProgress, Planned};
-pub use entry::{check_entry, entry_lots, limit_price, Conditions, SkipReason};
+pub use book::{Book, Exiting, Held, LeadOrder, LeadProgress, Planned, Waiting};
+pub use copy::{Copy, CopyKind, CopyState};
+pub use entry::{check_entry, entry_lots, limit_price, Conditions, Exposure, SkipReason};
+pub use exit::{exit_units, Share};
 pub use fills::{late_price, see, Fill, Seen};
+pub use held::{holds_other_side, on_copy_ended, on_copy_filled, plan_exit};
 pub use pnl::{day_pnl, start_day};
 pub use setup::{validate, Follower, FollowerState, Setup, SetupError, SetupState, Size};
+pub use step::{on_lead_order, Step};
 pub use types::{AccountId, InstrumentId, OrderState, PositionKey, Product, Segment, Side};
