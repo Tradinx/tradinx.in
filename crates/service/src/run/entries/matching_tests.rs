@@ -40,6 +40,7 @@ fn entry(units: i64) -> Copy {
         attempt: 0,
         created_at: at(),
         sent_at: Some(at()),
+        is_written_off: false,
     }
 }
 

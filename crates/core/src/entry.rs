@@ -35,6 +35,10 @@ pub enum SkipReason {
     AlreadyFlat,
     /// The account holds the other side, which is not from copying.
     PositionTurned,
+    /// The setup was turned on again after the copy was given, and began anew.
+    TurnedOnAgain,
+    /// Another exit or the user had closed the units before it was sent.
+    ClosedBefore,
 }
 
 /// What is true at the moment an entry is checked.

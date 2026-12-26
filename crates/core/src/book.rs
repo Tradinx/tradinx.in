@@ -4,6 +4,8 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+use crate::doubt::InDoubt;
+use crate::exit::Share;
 use crate::layers::{at_start, Layer};
 use crate::still_held::StillHeld;
 use crate::types::{AccountId, OrderState, PositionKey, Segment, Side};
@@ -128,6 +130,10 @@ pub struct Held {
     /// without a sign. `units` can differ, because only whole lots are sent and
     /// an exit can be refused.
     pub shares: Vec<(String, Decimal)>,
+    /// How often a fill was counted. What was seen in the account says nothing
+    /// about a fill that was counted after it.
+    #[serde(default)]
+    pub fills: u64,
 }
 
 /// What has been planned for one follower for one lead order.
@@ -165,6 +171,9 @@ pub struct Exiting {
     pub side: Side,
     /// True when it exits everything.
     pub is_flat: bool,
+    /// What it takes from the shares when it is worked out. None after that.
+    #[serde(default)]
+    pub to_take: Option<Share>,
 }
 
 /// The saved state of one setup. Lists, not maps, so any database can store it.
@@ -182,6 +191,9 @@ pub struct Book {
     pub planned: Vec<Planned>,
     pub waiting: Vec<Waiting>,
     pub exiting: Vec<Exiting>,
+    /// Of exits that have ended without a known result.
+    #[serde(default)]
+    pub in_doubt: Vec<InDoubt>,
     /// The entries of which the lead still holds something.
     #[serde(default)]
     pub still_held: Vec<StillHeld>,
@@ -201,6 +213,7 @@ impl Book {
             planned: Vec::new(),
             waiting: Vec::new(),
             exiting: Vec::new(),
+            in_doubt: Vec::new(),
             still_held: Vec::new(),
         };
         // An order without an ID cannot be saved. If it was already filled and

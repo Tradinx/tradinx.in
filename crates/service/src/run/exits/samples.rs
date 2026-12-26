@@ -37,5 +37,6 @@ pub fn exit() -> Copy {
         attempt: 0,
         created_at: Default::default(),
         sent_at: None,
+        is_written_off: false,
     }
 }

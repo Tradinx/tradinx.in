@@ -245,6 +245,6 @@ fn exit_try(tags: &[&str], ids: &[&str]) -> ExitTry {
         is_answered: true,
         order_tags: texts(tags),
         order_ids: texts(ids),
-        refusal: None,
+        ..ExitTry::default()
     }
 }

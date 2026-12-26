@@ -58,6 +58,13 @@ pub struct ExitTry {
     pub order_ids: Vec<String>,
     /// The code of a refusal, of all or of a part.
     pub refusal: Option<String>,
+    /// `Held::fills` when it was saved. What Cirrus then says of the position is
+    /// not about a fill that was counted later.
+    #[serde(default)]
+    pub fills: u64,
+    /// True when a stop or target could not be removed.
+    #[serde(default)]
+    pub has_protection_left: bool,
 }
 
 /// An order for one follower, or the reason why there is none.
@@ -90,6 +97,11 @@ pub struct Copy {
     /// Of an exit, the first one first. The place is in the key of the request.
     #[serde(default)]
     pub tries: Vec<ExitTry>,
+    /// True for an exit that had no known result when the account was seen
+    /// without its units. They left the book then, so what is found of it later
+    /// changes only this copy.
+    #[serde(default)]
+    pub is_written_off: bool,
     pub filled_units: i64,
     pub average_price: Option<Decimal>,
     /// The number in the key of the last request.

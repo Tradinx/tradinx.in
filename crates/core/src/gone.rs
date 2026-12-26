@@ -28,8 +28,15 @@ pub struct HoldsLess {
 ///
 /// What should be held is never more than what is left. Otherwise a later exit
 /// would be too small.
+///
+/// With nothing left, nothing is in doubt either. When one of those exits is
+/// found later, it changes nothing here.
 pub fn on_units_gone(book: &Book, account: &AccountId, key: &PositionKey, left: i64) -> Book {
     let left = left.max(0);
+    let book = match left {
+        0 => book.without_doubt(account, key),
+        _ => book.clone(),
+    };
     let row = book.held_by(account, key);
     match row.filter(|row| row.units.abs() > left) {
         Some(row) => book.with_held(Held {
@@ -37,7 +44,7 @@ pub fn on_units_gone(book: &Book, account: &AccountId, key: &PositionKey, left: 
             shares: shares_within(row, Decimal::from(left)),
             ..row.clone()
         }),
-        None => book.clone(),
+        None => book,
     }
 }
 

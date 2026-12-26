@@ -345,6 +345,7 @@ impl<'a> Update<'a> {
             order_ids: Vec::new(),
             refused: Vec::new(),
             tries: Vec::new(),
+            is_written_off: false,
             filled_units: 0,
             average_price: None,
             attempt: 0,
@@ -362,12 +363,17 @@ pub(crate) fn has_left(net: i64, side: Side) -> bool {
 
 /// The book with this exit on its way.
 pub(crate) fn with_exit(book: &Book, copy: &Copy) -> Book {
+    let to_take = match &copy.kind {
+        CopyKind::Exit { share } => Some(share.clone()),
+        CopyKind::Entry { .. } => None,
+    };
     let row = Exiting {
         copy_id: copy.id.clone(),
         account: copy.follower.clone(),
         key: copy.key.clone(),
         side: copy.side,
-        is_flat: matches!(&copy.kind, CopyKind::Exit { share } if share.is_flat),
+        is_flat: to_take.as_ref().is_some_and(|share| share.is_flat),
+        to_take,
     };
     Book {
         exiting: with_last(&book.exiting, row),

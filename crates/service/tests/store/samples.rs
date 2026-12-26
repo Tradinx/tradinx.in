@@ -5,8 +5,8 @@ use rust_decimal_macros::dec;
 use tradinx::store::{Lease, Saved, StoreError};
 use tradinx_core::{
     AccountId, Book, Copy, CopyKind, CopyState, ExitTry, Exiting, Fill, Follower, FollowerState,
-    Held, InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey, Product, Refused, Setup,
-    SetupState, Share, Side, Size, SkipReason, Step, StillHeld, Waiting,
+    Held, InDoubt, InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey, Product, Refused,
+    Setup, SetupState, Share, Side, Size, SkipReason, Step, StillHeld, Waiting,
 };
 
 use crate::mongo::TestDb;
@@ -80,6 +80,7 @@ fn full_held() -> Held {
             ),
             ("20270115-2".to_string(), dec!(12.50)),
         ],
+        fills: 7,
     }
 }
 
@@ -128,6 +129,17 @@ pub fn full_book(setup_id: &str) -> Book {
             key: key("I1"),
             side: Side::Sell,
             is_flat: true,
+            to_take: Some(Share {
+                parts: Vec::new(),
+                is_flat: true,
+            }),
+        }],
+        in_doubt: vec![InDoubt {
+            copy_id: "C3".to_string(),
+            account: account("F"),
+            key: key("I1"),
+            side: Side::Buy,
+            units: 25,
         }],
         still_held: vec![StillHeld {
             copy_id: "C1".to_string(),
@@ -168,6 +180,7 @@ pub fn copy(id: &str) -> Copy {
         order_ids: Vec::new(),
         refused: Vec::new(),
         tries: Vec::new(),
+        is_written_off: false,
         filled_units: 0,
         average_price: None,
         attempt: 0,
@@ -204,7 +217,10 @@ pub fn full_copy(id: &str) -> Copy {
             order_tags: vec!["T2".to_string()],
             order_ids: vec!["O3".to_string()],
             refusal: Some("rate_limited".to_string()),
+            fills: 3,
+            has_protection_left: true,
         }],
+        is_written_off: true,
         refused: vec![Refused {
             order_tag: Some("T1".to_string()),
             units: 7,

@@ -52,6 +52,7 @@ fn row(units: i64, average: Decimal) -> Held {
         realised_today: dec!(0),
         day: today(),
         shares: shares(&[("Z", units.abs())]),
+        fills: 0,
     }
 }
 
@@ -82,6 +83,7 @@ fn an_entry_from_flat_starts_at_the_fill_price() {
     let (book, copy) = entry(Sell, 5);
     let book = on_copy_filled(&book, &copy, 2, dec!(100), dec!(10), today());
     let expected = Held {
+        fills: 1,
         multiplier: dec!(10),
         shares: shares(&[("A", 2)]),
         ..row(-2, dec!(100))
@@ -159,6 +161,7 @@ fn an_exit_books_the_profit_since_the_day_base() {
         today(),
     );
     let expected = Held {
+        fills: 1,
         units: 3,
         realised_today: dec!(67),
         ..long

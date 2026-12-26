@@ -3,6 +3,7 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+mod doubt;
 mod events;
 mod late;
 mod model;

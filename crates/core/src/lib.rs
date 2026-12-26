@@ -6,6 +6,7 @@ mod average;
 mod book;
 mod catch_up;
 mod copy;
+mod doubt;
 mod entry;
 mod exit;
 mod exposure;
@@ -24,6 +25,7 @@ pub use average::on_average_changed;
 pub use book::{Book, Exiting, Held, LeadOrder, LeadProgress, Planned, Waiting};
 pub use catch_up::{catch_up, CatchUp};
 pub use copy::{Copy, CopyKind, CopyState, ExitTry, Refused};
+pub use doubt::{closable, is_in_doubt, on_exit_unknown, owed_units, units_over, InDoubt};
 pub use entry::{
     check_delay, check_entry, check_state, entry_lots, limit_price, Conditions, Exposure,
     SkipReason,

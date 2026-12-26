@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 
 use crate::book::{Book, Held};
 use crate::copy::{Copy, CopyKind, CopyState};
+use crate::doubt::closable;
 use crate::exit::Share;
 use crate::exposure::is_leaving;
 use crate::held::{closing_side, owes_an_exit};
@@ -27,8 +28,9 @@ pub enum CatchUp {
 
 /// The exit that is due now: a full one when the lead holds nothing on the side
 /// that the follower holds, or else one for the units that are owed, when that
-/// is a lot or more. A follower that does not copy owes nothing. `id` must be
-/// new each time.
+/// is a lot or more. Units in doubt are left out: ask again when it is known
+/// what became of them. A follower that does not copy owes nothing. `id` must
+/// be new each time.
 pub fn catch_up(
     book: &Book,
     setup: &Setup,
@@ -47,6 +49,9 @@ pub fn catch_up(
     let (Some(held), Some(side)) = (held, closing_side(book, follower, key)) else {
         return CatchUp::Nothing;
     };
+    if closable(book, follower, key, side) == 0 {
+        return CatchUp::Nothing;
+    }
     if is_leaving(book, follower, key, side) {
         return CatchUp::Later;
     }
@@ -88,6 +93,7 @@ fn exit(
         order_ids: Vec::new(),
         refused: Vec::new(),
         tries: Vec::new(),
+        is_written_off: false,
         filled_units: 0,
         average_price: None,
         attempt: 0,
