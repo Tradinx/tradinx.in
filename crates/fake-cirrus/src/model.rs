@@ -51,6 +51,16 @@ impl FakeInstrument {
             last_price,
         }
     }
+
+    /// Stops a test that adds what cannot be. Prices are divided by the tick
+    /// size.
+    pub(crate) fn check(&self) {
+        let FakeInstrument { id, tick_size, .. } = self;
+        assert!(
+            *tick_size > Decimal::ZERO,
+            "the tick size of {id} must be above 0"
+        );
+    }
 }
 
 /// One order in the broker's book.

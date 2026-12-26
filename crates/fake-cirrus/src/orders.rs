@@ -236,10 +236,10 @@ fn cancellable(
     if order.state.is_final() {
         return Err(failure("order_not_open", "the order is finished", None));
     }
-    // Some brokers need the open units, so the fake always does.
-    let units = query.get("quantity").and_then(|q| q.parse().ok());
-    if units != Some(order.open_units()) {
-        return Err(invalid("not the open units", "quantity"));
+    // Not compared with the open units, as the API does not do it either.
+    let units: Option<i64> = query.get("quantity").and_then(|q| q.parse().ok());
+    if units.is_none_or(|units| !(1..=order.quantity).contains(&units)) {
+        return Err(invalid("not units of this order", "quantity"));
     }
     Ok(index)
 }

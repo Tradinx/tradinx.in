@@ -8,7 +8,7 @@ use common::*;
 use rust_decimal_macros::dec;
 use tradinx_cirrus::{Cirrus, CirrusError, OrderView, SliceResult, SliceStatus};
 use tradinx_core::{AccountId, InstrumentId, OrderState, Product, Side};
-use tradinx_fake_cirrus::{Behaviour, FakeAccount, FakeCirrus, Settlement};
+use tradinx_fake_cirrus::{Behaviour, FakeAccount, FakeCirrus, FakeInstrument, Settlement};
 
 const TAG: &str = "tdx-01J...";
 
@@ -127,22 +127,65 @@ async fn a_working_order_can_fill_or_be_rejected_later() {
     assert_eq!(held(&fake), 75);
 }
 
-#[tokio::test]
-async fn a_cancel_must_name_the_open_units() {
-    let fake = fake().await;
-    let cirrus = client(fake.url());
+/// An order of 225 units of which 75 are filled. Returns its ID.
+async fn partly_filled(fake: &FakeCirrus) -> String {
     fake.script(Behaviour::FillPart(75));
     let order = [entry("F1", 225, dec!(103.35))];
-    let id = cirrus.place(&token(), "key", &order).await.unwrap()[0]
-        .order_id
-        .clone()
-        .unwrap();
+    let placed = client(fake.url()).place(&token(), "key", &order).await;
+    placed.unwrap()[0].order_id.clone().unwrap()
+}
 
-    let wrong = cancel(&cirrus, &id, 225).await.unwrap_err();
-    cancel(&cirrus, &id, 150).await.unwrap();
+/// Sent by hand: the client refuses most of these itself.
+async fn cancel_status(fake: &FakeCirrus, id: &str, quantity: &str) -> u16 {
+    let path = format!("v1/orders/{id}?account=F1&instrument_token={INSTRUMENT}{quantity}");
+    let url = fake.url().join(&path).unwrap();
+    let request = by_hand().delete(url).bearer_auth(TOKEN);
+    request.send().await.unwrap().status().as_u16()
+}
 
-    assert_eq!(refused(wrong), (422, "invalid_request".into()));
-    assert_eq!(fake.orders()[0].state, OrderState::Cancelled);
+#[tokio::test]
+async fn a_cancel_needs_units_that_the_order_can_have() {
+    let fake = fake().await;
+    let id = partly_filled(&fake).await;
+
+    for wrong in ["", "&quantity=0", "&quantity=-1", "&quantity=226"] {
+        assert_eq!(cancel_status(&fake, &id, wrong).await, 422, "{wrong:?}");
+    }
+    assert_eq!(fake.orders()[0].state, OrderState::PartiallyFilled);
+}
+
+/// Cirrus does not compare the units with those still open.
+#[tokio::test]
+async fn a_cancel_may_name_other_units_than_the_open_ones() {
+    for units in [1, 150, 225] {
+        let fake = fake().await;
+        let id = partly_filled(&fake).await;
+
+        cancel(&client(fake.url()), &id, units).await.unwrap();
+
+        assert_eq!(fake.orders()[0].state, OrderState::Cancelled);
+        let query = fake.requests().pop().unwrap().query.unwrap();
+        assert!(query.ends_with(&format!("quantity={units}")), "{query}");
+    }
+}
+
+#[tokio::test]
+async fn a_behaviour_does_not_block_the_ones_behind_it() {
+    let fake = fake().await;
+    let cirrus = client(fake.url());
+    fake.script(Behaviour::RefuseCancel {
+        reason: "broker_rejected",
+    });
+    fake.script(Behaviour::RestUnfilled);
+
+    let slice = place(&cirrus, "key").await;
+    let refusal = cancel(&cirrus, &slice.order_id.unwrap(), 75).await;
+
+    assert_eq!(held(&fake), 0);
+    assert_eq!(
+        refused(refusal.unwrap_err()),
+        (200, "broker_rejected".into())
+    );
 }
 
 async fn cancel_scripted(behaviour: Behaviour) -> (CirrusError, OrderState) {
@@ -323,4 +366,13 @@ async fn an_unknown_scripted_reason_panics() {
     fake()
         .await
         .script(Behaviour::RefuseSlice { reason: "margin" });
+}
+
+#[tokio::test]
+#[should_panic(expected = "the tick size of CT:TEST:X must be above 0")]
+async fn an_instrument_without_a_tick_size_panics() {
+    fake().await.add_instrument(FakeInstrument {
+        tick_size: dec!(0),
+        ..FakeInstrument::new(INSTRUMENT, 75, dec!(100))
+    });
 }

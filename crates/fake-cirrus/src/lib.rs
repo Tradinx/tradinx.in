@@ -78,7 +78,10 @@ impl FakeCirrus {
         self.world().add_account(user, account);
     }
 
+    /// Panics when the tick size is not above 0.
     pub fn add_instrument(&self, instrument: FakeInstrument) {
+        // Before the lock, as in `script`.
+        instrument.check();
         self.world().add_instrument(instrument);
     }
 

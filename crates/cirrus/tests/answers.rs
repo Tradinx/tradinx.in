@@ -213,3 +213,24 @@ async fn the_token_is_not_in_a_successful_answer() {
     assert_eq!(results[0].message.as_deref(), Some("***"));
     assert_eq!(results[0].reason.as_deref(), Some("***"));
 }
+
+/// JSON may write the same text in several ways.
+#[tokio::test]
+async fn a_token_written_with_escapes_is_hidden_too() {
+    let secret = Secret::new("ab/cd-made-up");
+    for written in [r"ab\/cd-made-up", r"\u0061b\u002Fcd-made-up"] {
+        let message = format!(r#"a \"bad\" token {written} here"#);
+        let body = error_body("forbidden", &message);
+        let server = Server::start(answer("403 Forbidden", &body)).await;
+
+        let error = client(server.url.clone())
+            .accounts(&secret)
+            .await
+            .unwrap_err();
+
+        let CirrusError::Refused { message, .. } = error else {
+            panic!("expected a refusal, got {error:?}");
+        };
+        assert_eq!(message, r#"a "bad" token *** here"#);
+    }
+}

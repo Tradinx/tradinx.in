@@ -9,8 +9,8 @@ use crate::gate::Gate;
 use crate::reply::{check_slice_reason, status_of};
 
 /// Each one, but `RevokeAccess`, waits for the next request it fits and is
-/// used by that one. They are used in the order given, one per request. A
-/// replay of a remembered key uses none.
+/// used by that one. A request uses the first one given that fits it, and one
+/// that does not fit waits. A replay of a remembered key uses none.
 ///
 /// `DropAnswerAfterPlacing`, `SlowAnswer`, `HoldAnswer` and `RefuseTimes` fit
 /// a place, an exit or a cancel; `RefuseCancel` and `UnknownCancel` a cancel;
@@ -79,20 +79,16 @@ impl Behaviour {
     }
 }
 
-/// Takes the behaviour for one request out of the queue.
+/// Takes the first behaviour that fits the request out of the queue.
 pub fn take(queue: &mut VecDeque<Behaviour>, is_cancel: bool) -> Option<Behaviour> {
-    let next = queue.front()?.clone();
-    if !next.fits(is_cancel) {
-        return None;
-    }
-    match queue.front_mut() {
-        Some(Behaviour::RefuseTimes { times, .. }) if *times > 1 => *times -= 1,
-        _ => {
-            queue.pop_front();
+    let used_up = |b: &Behaviour| matches!(b, Behaviour::RefuseTimes { times: 0, .. });
+    queue.retain(|behaviour| !used_up(behaviour));
+    let place = queue.iter().position(|b| b.fits(is_cancel))?;
+    match queue.get_mut(place) {
+        Some(Behaviour::RefuseTimes { code, times }) if *times > 1 => {
+            *times -= 1;
+            Some(Behaviour::RefuseTimes { code, times: 1 })
         }
-    }
-    match next {
-        Behaviour::RefuseTimes { times: 0, .. } => take(queue, is_cancel),
-        other => Some(other),
+        _ => queue.remove(place),
     }
 }

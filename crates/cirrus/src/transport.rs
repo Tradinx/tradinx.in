@@ -1,6 +1,7 @@
 //! Sends one request once and sorts the answer. Anything that does not prove
 //! that nothing was done is `NoAnswer`.
 
+use std::borrow::Cow;
 use std::error::Error as _;
 use std::time::Duration;
 
@@ -145,17 +146,36 @@ async fn read_body(mut response: Response) -> Result<Vec<u8>, CirrusError> {
 }
 
 /// Cirrus may repeat the token anywhere in an answer, so it is taken out of
-/// the whole text before anything is read from it.
-fn redact(body: Vec<u8>, token: &Secret) -> Vec<u8> {
-    let secret = token.expose();
-    if secret.is_empty() {
-        return body;
+/// every text before anything is read from it. JSON can write one text in many
+/// ways, so each is decoded first. All else stays as it was written, because
+/// numbers must not pass through a binary float. Empty when it is not JSON.
+fn redact(body: &[u8], token: &Secret) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(body) else {
+        return Vec::new();
+    };
+    let mut clean = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('"') {
+        let (before, quoted) = rest.split_at(start);
+        let mut texts = serde_json::Deserializer::from_str(quoted).into_iter::<String>();
+        let Some(Ok(decoded)) = texts.next() else {
+            return Vec::new();
+        };
+        let (written, after) = quoted.split_at(texts.byte_offset());
+        clean.push_str(before);
+        clean.push_str(&hide(written, &decoded, token.expose()));
+        rest = after;
     }
-    match String::from_utf8(body) {
-        Ok(text) => text.replace(secret, "***").into_bytes(),
-        // Not JSON, so nothing of it is kept.
-        Err(_) => Vec::new(),
+    (clean + rest).into_bytes()
+}
+
+/// The text as it was written, or without the token when that is in it.
+fn hide<'a>(written: &'a str, decoded: &str, secret: &str) -> Cow<'a, str> {
+    if secret.is_empty() || !decoded.contains(secret) {
+        return Cow::Borrowed(written);
     }
+    let hidden = decoded.replace(secret, "***");
+    Cow::Owned(serde_json::Value::String(hidden).to_string())
 }
 
 fn no_answer(why: String) -> CirrusError {
@@ -220,7 +240,7 @@ pub(crate) async fn send<T: DeserializeOwned>(
         .get(RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse().ok());
-    let body = redact(read_body(response).await?, call.token);
+    let body = redact(&read_body(response).await?, call.token);
     if status.is_success() {
         read_success(status, &body)
     } else {
