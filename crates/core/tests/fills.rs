@@ -485,3 +485,88 @@ fn nets_are_kept_apart_per_product_and_instrument() {
         assert_eq!(book.lead_net, vec![(key(), 100), (other, -50)]);
     }
 }
+
+fn layers(book: &Book) -> Vec<(&str, i64)> {
+    let layers = book.lead_layers.iter();
+    layers
+        .map(|layer| (layer.order_id.as_str(), layer.units))
+        .collect()
+}
+
+fn parts(fill: &Fill) -> Vec<(&str, i64, i64)> {
+    let parts = fill.parts.iter();
+    parts
+        .map(|part| (part.order_id.as_str(), part.closes, part.units_before))
+        .collect()
+}
+
+fn see_all(book: &Book, orders: &[LeadOrder]) -> Book {
+    let next = |book: Book, order: &LeadOrder| see_live(&book, order).0;
+    orders.iter().fold(book.clone(), next)
+}
+
+#[test]
+fn the_position_from_before_the_start_is_one_layer_without_an_order() {
+    let rows = [(key(), 50), (key(), -80)];
+    assert_eq!(layers(&Book::begin("S1", &[], &rows)), [("", 30)]);
+    assert_eq!(layers(&holding(0)), []);
+    let running = order("A1", Buy, 50, "100");
+    let book = Book::begin("S1", &[running], &[(key(), 50)]);
+    let (book, _) = see_live(&book, &order("A1", Buy, 80, "100"));
+    assert_eq!(layers(&book), [("", 50), ("A1", 30)]);
+}
+
+#[test]
+fn an_open_adds_to_the_layer_of_its_order() {
+    let orders = [
+        order("A1", Buy, 10, "100"),
+        order("A2", Buy, 5, "100"),
+        order("A1", Buy, 30, "100"),
+    ];
+    assert_eq!(
+        layers(&see_all(&holding(4), &orders)),
+        [("", 4), ("A1", 30), ("A2", 5)]
+    );
+}
+
+#[test]
+fn a_close_takes_from_the_top_down() {
+    let orders = [order("A1", Buy, 10, "100"), order("A2", Buy, 5, "100")];
+    let book = see_all(&holding(4), &orders);
+    let (book, fill) = see_live(&book, &order("A3", Sell, 8, "100"));
+    assert_eq!(layers(&book), [("", 4), ("A1", 7)]);
+    assert_eq!(parts(&fill.unwrap()), [("A2", 5, 5), ("A1", 3, 10)]);
+    let (book, fill) = see_live(&book, &order("A3", Sell, 17, "100"));
+    assert_eq!(layers(&book), [("", 2)]);
+    assert_eq!(parts(&fill.unwrap()), [("A1", 7, 7)]);
+}
+
+#[test]
+fn crossing_zero_starts_a_new_stack() {
+    let book = see_all(&holding(4), &[order("A1", Buy, 3, "100")]);
+    let (book, fill) = see_live(&book, &order("A2", Sell, 9, "100"));
+    assert_eq!(layers(&book), [("A2", 2)]);
+    assert_eq!(parts(&fill.unwrap()), [("A1", 3, 3)]);
+}
+
+#[test]
+fn a_close_leaves_the_layers_of_other_keys_alone() {
+    let other = PositionKey {
+        instrument: InstrumentId("I2".to_string()),
+        ..key()
+    };
+    let elsewhere = LeadOrder {
+        key: other,
+        ..order("A2", Buy, 5, "100")
+    };
+    let book = see_all(&empty(), &[order("A1", Buy, 3, "100"), elsewhere]);
+    let (book, fill) = see_live(&book, &order("A3", Sell, 2, "100"));
+    assert_eq!(layers(&book), [("A1", 1), ("A2", 5)]);
+    assert_eq!(parts(&fill.unwrap()), [("A1", 2, 3)]);
+}
+
+#[test]
+fn an_empty_order_id_counts_as_missing() {
+    let update = order("", Buy, 50, "100");
+    assert_eq!(see_live(&empty(), &update), (empty(), None));
+}

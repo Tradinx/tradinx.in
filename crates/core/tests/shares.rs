@@ -1,0 +1,260 @@
+//! A lead close undoes the most recent opens first: what followers hold then.
+
+mod common;
+
+use common::*;
+use rust_decimal_macros::dec;
+use tradinx_core::{
+    on_copy_ended, plan_exit, Book, FollowerState, LeadOrder, Setup, SetupState, Side, Size,
+    SkipReason,
+};
+use Side::{Buy, Sell};
+
+fn only(size: Size) -> Setup {
+    setup(&[follower("F", size)])
+}
+
+/// A finished order.
+fn done(id: &str, side: Side, units: i64) -> LeadOrder {
+    ended(order(id, side, units))
+}
+
+/// The follower's units after each of 30 times "buys 1, sells 1".
+fn after_round_trips(book: &Book, setup: &Setup) -> Vec<i64> {
+    let trips = (0..30).scan(book.clone(), |book, i| {
+        let trip = [
+            done(&format!("B{i}"), Buy, 1),
+            done(&format!("S{i}"), Sell, 1),
+        ];
+        *book = run(book, setup, &trip);
+        Some(held_by_f(book))
+    });
+    trips.collect()
+}
+
+/// The follower's units after each order.
+fn after_each(book: &Book, setup: &Setup, orders: &[LeadOrder]) -> Vec<i64> {
+    let steps = orders.iter().scan(book.clone(), |book, order| {
+        *book = run(book, setup, std::slice::from_ref(order));
+        Some(held_by_f(book))
+    });
+    steps.collect()
+}
+
+/// The lead bought 10 with A and 10 with B. `is_copied` is false for the ones
+/// that F skipped.
+fn after_buying(is_copied: [bool; 2]) -> Book {
+    let late = |order: LeadOrder| LeadOrder {
+        broker_updated_at: Some("2027-01-15T04:59:00Z".parse().unwrap()),
+        ..order
+    };
+    let orders = [("A", is_copied[0]), ("B", is_copied[1])].map(|(id, is_copied)| {
+        let bought = done(id, Buy, 10);
+        if is_copied {
+            bought
+        } else {
+            late(bought)
+        }
+    });
+    let first = step(&lead_holds(0), &one_to_one(), &orders[0]);
+    let reason = (!is_copied[0]).then_some(SkipReason::TooLate);
+    assert_eq!(first.copies[0].reason, reason);
+    run(&settle_all(&first), &one_to_one(), &orders[1..])
+}
+
+#[test]
+fn round_trips_beside_an_old_position_change_nothing() {
+    let book = run(&lead_holds(100), &one_to_one(), &[done("A", Buy, 2)]);
+    assert_eq!(after_round_trips(&book, &one_to_one()), [2; 30]);
+}
+
+#[test]
+fn round_trips_with_fixed_lots_change_nothing() {
+    let fixed = only(Size::FixedLots(1));
+    let book = run(&lead_holds(0), &fixed, &[done("A", Buy, 10)]);
+    assert_eq!(after_round_trips(&book, &fixed), [1; 30]);
+}
+
+#[test]
+fn a_big_sell_undoes_the_copied_buy_first() {
+    let orders = [done("A", Buy, 2), done("B", Sell, 50)];
+    let units = after_each(&lead_holds(100), &one_to_one(), &orders);
+    assert_eq!(units, [2, 0]);
+}
+
+#[test]
+fn units_sold_from_before_the_start_and_bought_back_are_copied() {
+    let orders = [done("A", Sell, 4), done("B", Buy, 4), done("C", Sell, 4)];
+    let units = after_each(&lead_holds(10), &one_to_one(), &orders);
+    assert_eq!(units, [0, 4, 0]);
+}
+
+#[test]
+fn half_of_the_lead_position_is_half_of_the_followers() {
+    let lots = |order: LeadOrder| LeadOrder {
+        lot_size: 75,
+        ..order
+    };
+    let fixed = only(Size::FixedLots(4));
+    let book = run(&lead_holds(0), &fixed, &[lots(done("A", Buy, 750))]);
+    assert_eq!(held_by_f(&book), 300);
+    let step = step(&book, &fixed, &lots(done("B", Sell, 375)));
+    assert_eq!(plan_exit(&step.book, &step.copies[0]).1, 150);
+}
+
+#[test]
+fn one_order_that_closes_unit_by_unit_exits_in_time() {
+    let setup = only(times(dec!(0.2)));
+    let book = run(&lead_holds(0), &setup, &[done("A", Buy, 10)]);
+    let sells: Vec<_> = (1..=10).map(|total| order("B", Sell, total)).collect();
+    let units = after_each(&book, &setup, &sells);
+    assert_eq!(units, [2, 2, 2, 2, 1, 1, 1, 1, 1, 0]);
+}
+
+#[test]
+fn small_finished_sells_do_not_empty_the_follower() {
+    let setup = only(times(dec!(0.1)));
+    let book = run(&lead_holds(0), &setup, &[done("Z", Buy, 100)]);
+    assert_eq!(held_by_f(&book), 10);
+    let sells: Vec<_> = (0..10).map(|i| done(&format!("A{i}"), Sell, 1)).collect();
+    assert_eq!(held_by_f(&run(&book, &setup, &sells)), 9);
+}
+
+#[test]
+fn cancelling_an_old_order_leaves_a_newer_position_alone() {
+    let updates = [
+        order("Z", Buy, 10),
+        order("A", Sell, 1),
+        order("C", Sell, 9),
+        order("B", Buy, 10),
+        done("A", Sell, 1),
+    ];
+    let book = run(&lead_holds(0), &only(times(dec!(0.2))), &updates);
+    assert_eq!((held_by_f(&book), net(&book, &key("I1"))), (2, 10));
+}
+
+#[test]
+fn a_close_exits_only_what_was_copied_of_the_closed_order() {
+    let sold = [done("C", Sell, 10)];
+    let only_second = after_buying([false, true]);
+    assert_eq!(held_by_f(&only_second), 10);
+    assert_eq!(held_by_f(&run(&only_second, &one_to_one(), &sold)), 0);
+
+    let only_first = after_buying([true, false]);
+    assert_eq!(held_by_f(&only_first), 10);
+    assert_eq!(held_by_f(&run(&only_first, &one_to_one(), &sold)), 10);
+}
+
+#[test]
+fn a_refused_exit_is_part_of_the_next_one() {
+    let setup = one_to_one();
+    let book = run(&lead_holds(0), &setup, &[done("A", Buy, 4)]);
+    let first = step(&book, &setup, &done("B", Sell, 2));
+    let (planned, units) = plan_exit(&first.book, &first.copies[0]);
+    assert_eq!(units, 2);
+    let refused = on_copy_ended(&planned, &first.copies[0].id);
+    let second = step(&refused, &setup, &done("C", Sell, 1));
+    assert_eq!(plan_exit(&second.book, &second.copies[0]).1, 3);
+    assert_eq!(held_by_f(&settle_all(&second)), 1);
+}
+
+#[test]
+fn crossing_zero_exits_everything_and_enters_the_rest() {
+    let orders = [done("A", Buy, 3), done("B", Sell, 5)];
+    let units = after_each(&lead_holds(0), &one_to_one(), &orders);
+    assert_eq!(units, [3, -2]);
+}
+
+#[test]
+fn a_share_is_cut_while_nothing_is_held() {
+    let setup = only(times(dec!(0.6)));
+    // The first sell takes a full lot of a share of half a lot. The second one
+    // takes the rest of that share, though the follower holds nothing then.
+    let orders = [
+        done("A", Buy, 2),
+        done("B", Sell, 1),
+        done("C", Sell, 1),
+        done("D", Buy, 4),
+        done("E", Sell, 4),
+    ];
+    let units = after_each(&lead_holds(100), &setup, &orders);
+    assert_eq!(units, [1, 0, 0, 2, 0]);
+}
+
+/// The setup with its follower stopped, and with the setup off.
+fn idle(setup: &Setup) -> [Setup; 2] {
+    let mut stopped = setup.clone();
+    stopped.followers[0].state = FollowerState::Stopped;
+    let off = Setup {
+        state: SetupState::Off,
+        ..setup.clone()
+    };
+    [stopped, off]
+}
+
+#[test]
+fn a_share_is_cut_while_nothing_is_held_and_copying_is_off() {
+    let tenth = only(times(dec!(0.1)));
+    let orders = [done("A", Buy, 10), done("B", Sell, 1)];
+    let ahead = run(&lead_holds(100), &tenth, &orders);
+    let share = vec![("A".to_string(), dec!(0.9))];
+    assert_eq!((held_by_f(&ahead), &ahead.held[0].shares), (0, &share));
+    for idle in idle(&tenth) {
+        let missed = run(&ahead, &idle, &[done("C", Sell, 9)]);
+        assert_eq!(missed.held[0].shares, vec![]);
+        let orders = [done("D", Buy, 2), done("E", Sell, 2)];
+        assert_eq!(after_each(&missed, &one_to_one(), &orders), [2, 0]);
+    }
+}
+
+#[test]
+fn units_held_while_copying_is_off_stay_until_the_lead_is_flat() {
+    let setup = one_to_one();
+    let book = run(&lead_holds(100), &setup, &[done("A", Buy, 2)]);
+    for idle in idle(&setup) {
+        let missed = run(&book, &idle, &[done("B", Sell, 2)]);
+        assert_eq!((held_by_f(&missed), &missed.held), (2, &book.held));
+        let orders = [done("C", Buy, 3), done("D", Sell, 3), done("E", Sell, 100)];
+        assert_eq!(after_each(&missed, &setup, &orders), [5, 2, 0]);
+    }
+}
+
+#[test]
+fn an_order_that_ends_exits_what_the_lead_left_while_copying_was_off() {
+    let setup = only(Size::FixedLots(2));
+    let orders = [done("A", Buy, 3), order("B", Sell, 1)];
+    let book = run(&lead_holds(0), &setup, &orders);
+    assert_eq!(held_by_f(&book), 2);
+    for idle in idle(&setup) {
+        let missed = run(&book, &idle, &[done("C", Sell, 5)]);
+        assert_eq!((held_by_f(&missed), net(&missed, &key("I1"))), (2, -3));
+        let end = [done("B", Sell, 1)];
+        assert_eq!(after_each(&missed, &setup, &end), [0]);
+    }
+}
+
+#[test]
+fn a_close_reaches_the_units_from_before_the_start_last() {
+    let updates = [
+        order("Z", Buy, 1),
+        order("A", Sell, 1),
+        order("C", Sell, 8),
+        order("B", Buy, 9),
+        order("A", Sell, 9),
+    ];
+    let units = after_each(&lead_holds(9), &one_to_one(), &updates);
+    assert_eq!(units, [1, 0, 0, 9, 1]);
+}
+
+#[test]
+fn closing_orders_in_turns_undo_what_was_copied() {
+    let updates = [
+        order("Z", Buy, 8),
+        order("A", Sell, 1),
+        order("C", Sell, 1),
+        done("A", Sell, 6),
+        done("C", Sell, 2),
+    ];
+    let units = after_each(&lead_holds(2), &one_to_one(), &updates);
+    assert_eq!(units, [8, 7, 6, 1, 0]);
+}

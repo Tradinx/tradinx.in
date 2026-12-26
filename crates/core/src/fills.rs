@@ -5,6 +5,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::book::{Book, LeadOrder, LeadProgress};
+use crate::layers::{closed, opened, Part};
 use crate::types::{AccountId, PositionKey, Side};
 
 /// Start of the client tag on orders that TradinX places.
@@ -31,6 +32,9 @@ pub struct Fill {
     pub closes: i64,
     /// Units that add to it.
     pub opens: i64,
+    /// The lead orders whose units were closed, the most recent first. Units
+    /// from before the start are not in it.
+    pub parts: Vec<Part>,
     pub net_before: i64,
     pub net_after: i64,
 }
@@ -45,7 +49,8 @@ pub fn see(
     now: DateTime<Utc>,
 ) -> (Book, Option<Fill>) {
     let order_id = match &order.order_id {
-        Some(id) if !is_own(order, own_app) => id,
+        // An empty ID says as little as a missing one.
+        Some(id) if !id.is_empty() && !is_own(order, own_app) => id,
         _ => return (book.clone(), None),
     };
     let net = book.net(&order.key);
@@ -61,6 +66,7 @@ pub fn see(
 
     let (closes, opens) = split(net, order.side, units);
     let (progress, price) = count_fill(&progress, order, closes, opens);
+    let (kept, parts) = closed(&book.lead_layers, &order.key, closes);
     let fill = Fill {
         id: format!("{}:{}:{}", lead.0, order_id, order.filled_units),
         order_id: order_id.clone(),
@@ -71,12 +77,16 @@ pub fn see(
         at: fill_time(order.broker_updated_at, seen, now),
         closes,
         opens,
+        parts,
         net_before: net,
         net_after: net + order.side.sign() * units,
     };
-    let book = book
-        .with_order(order_id, progress)
-        .with_net(&order.key, fill.net_after);
+    let book = Book {
+        lead_layers: opened(&kept, &order.key, order_id, opens),
+        ..book
+            .with_order(order_id, progress)
+            .with_net(&order.key, fill.net_after)
+    };
     (book, Some(fill))
 }
 

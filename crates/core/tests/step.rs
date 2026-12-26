@@ -5,7 +5,7 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
     holds_other_side, on_copy_ended, on_lead_order, Book, Copy, CopyKind, CopyState, Exiting,
-    Follower, FollowerState, LeadOrder, OrderState, Seen, SetupState, Share, Side, Size,
+    Follower, FollowerState, LeadOrder, OrderState, Part, Seen, SetupState, Share, Side, Size,
     SkipReason, Step, Waiting,
 };
 use Side::{Buy, Sell};
@@ -55,6 +55,14 @@ fn ids(step: &Step) -> Vec<&str> {
 
 fn reasons(step: &Step) -> Vec<Option<SkipReason>> {
     step.copies.iter().map(|copy| copy.reason).collect()
+}
+
+fn part(order_id: &str, closes: i64, units_before: i64) -> Part {
+    Part {
+        order_id: order_id.to_string(),
+        closes,
+        units_before,
+    }
 }
 
 /// The book after follower F copied a lead buy of `units`.
@@ -135,10 +143,8 @@ fn crossing_zero_gives_exit_then_entry() {
     let step = step(&long(3), &one_to_one(), &order("A", Sell, 5));
     assert_eq!(ids(&step), ["L:A:5:F:exit", "L:A:5:F:entry"]);
     let expected = Share {
-        closes: 3,
-        net_before: 3,
+        parts: vec![part("Z", 3, 3)],
         is_flat: true,
-        is_order_done: false,
     };
     assert_eq!(
         (share(&step.copies[0]), step.copies[0].units),
@@ -255,7 +261,7 @@ fn fixed_lots_go_once_per_lead_order() {
     assert_eq!(second.copies, vec![]);
 }
 
-// Case 1 of the review: a follower that is turned on in the middle of an order.
+// A follower that is turned on in the middle of an order.
 #[test]
 fn a_follower_turned_on_mid_order_does_not_catch_up() {
     for size in [times(dec!(1)), Size::FixedLots(1)] {
@@ -289,7 +295,7 @@ fn a_bigger_size_mid_order_counts_from_the_next_fill() {
     assert_eq!(next.copies[0].units, 2);
 }
 
-// Case 2: an order must not close what the follower entered after its fills.
+// An order must not close what the follower entered after its fills.
 #[test]
 fn an_exit_does_not_count_older_closes() {
     let sold = order("A", Sell, 3);
@@ -309,7 +315,7 @@ fn an_exit_does_not_count_older_closes() {
     assert_eq!((held_by_f(&book), net(&book, &key("I1"))), (5, 10));
 }
 
-// Case 3: one order closes more than the lead held when it started.
+// One order closes more than the lead held when it started.
 #[test]
 fn an_order_may_close_more_than_was_held_at_its_start() {
     let updates = [
@@ -322,34 +328,7 @@ fn an_order_may_close_more_than_was_held_at_its_start() {
     assert_eq!((held_by_f(&book), net(&book, &key("I1"))), (50, 50));
 }
 
-#[test]
-fn orders_in_between_do_not_spoil_the_share() {
-    let updates = [
-        order("Z", Buy, 1),
-        order("A", Sell, 1),
-        order("C", Sell, 8),
-        order("B", Buy, 9),
-        order("A", Sell, 9),
-    ];
-    let book = run(&lead_holds(9), &one_to_one(), &updates);
-    // 0.9 was owed before A's last fill. 8 of 10 of the other 9.1 make 8.18.
-    assert_eq!((held_by_f(&book), net(&book, &key("I1"))), (2, 2));
-}
-
-#[test]
-fn two_closing_orders_in_turns_keep_the_exact_share() {
-    let updates = [
-        order("Z", Buy, 8),
-        order("A", Sell, 1),
-        order("C", Sell, 1),
-        ended(order("A", Sell, 6)),
-        ended(order("C", Sell, 2)),
-    ];
-    let book = run(&lead_holds(2), &one_to_one(), &updates);
-    assert_eq!((held_by_f(&book), net(&book, &key("I1"))), (2, 2));
-}
-
-// Case 4: an entry without a price gets it from the next priced fill.
+// An entry without a price gets it from the next priced fill.
 #[test]
 fn a_later_fill_prices_an_entry_that_waits() {
     let setup = one_to_one();
@@ -391,7 +370,7 @@ fn a_limit_of_zero_is_skipped_as_no_price() {
     assert_eq!(step.book.waiting, vec![]);
 }
 
-// Case 5: an old holding on the other side.
+// An old holding on the other side.
 #[test]
 fn an_entry_against_an_old_holding_is_refused() {
     let off = setup(&[stopped(f(times(dec!(1))))]);
@@ -421,7 +400,7 @@ fn at_most(max_lots: u32) -> tradinx_core::Setup {
     }])
 }
 
-// Case 6: a full reversal at the maximum.
+// A full reversal at the maximum.
 #[test]
 fn a_full_reversal_at_the_maximum_is_allowed() {
     let setup = at_most(20);
@@ -528,10 +507,8 @@ fn cancelled_lead_order_ends_its_exit_share() {
     assert_eq!(ids(&end), ["L:A:1:F:exit-end"]);
     assert_eq!(end.copies[0].fill_id, "L:A:1");
     let expected = Share {
-        closes: 0,
-        net_before: 9,
+        parts: vec![],
         is_flat: false,
-        is_order_done: true,
     };
     assert_eq!(share(&end.copies[0]), expected);
     assert_eq!(held_by_f(&settle_all(&end)), 1);
@@ -549,11 +526,22 @@ fn the_last_lot_is_not_added_when_the_order_exited_before() {
 }
 
 #[test]
+fn no_end_copy_for_an_order_that_exited_before() {
+    let setup = one_to_one();
+    let sold = order("A", Sell, 5);
+    let book = run(&long(10), &setup, std::slice::from_ref(&sold));
+    assert_eq!(held_by_f(&book), 5);
+    let buying = step(&book, &setup, &order("B", Buy, 5));
+    let end = step(&buying.book, &setup, &ended(sold));
+    assert_eq!(end.copies, vec![]);
+    assert_eq!(end.book.waiting.len(), 1);
+}
+
+#[test]
 fn an_order_done_with_its_fill_makes_no_end_copy() {
     let done = ended(order("A", Sell, 1));
     let first = step(&long(10), &one_to_one(), &done);
     assert_eq!(ids(&first), ["L:A:1:F:exit"]);
-    assert!(share(&first.copies[0]).is_order_done);
     assert_eq!(step(&first.book, &one_to_one(), &done).copies, vec![]);
 }
 
@@ -607,4 +595,41 @@ fn own_orders_give_no_copies() {
     };
     let step = step(&lead_holds(0), &one_to_one(), &own);
     assert_eq!((step.book, step.copies), (lead_holds(0), vec![]));
+}
+
+#[test]
+fn a_waiting_entry_gets_an_exit_only_for_its_own_order() {
+    let off = setup(&[stopped(f(times(dec!(1))))]);
+    let missed = run(&lead_holds(0), &off, &[order("Z", Buy, 3)]);
+    let waits = step(&missed, &one_to_one(), &order("A", Buy, 5));
+    let closing = step(&waits.book, &one_to_one(), &order("B", Sell, 5));
+    assert_eq!(ids(&closing), ["L:B:5:F:exit"]);
+    // Now B closes a unit of Z, which the follower never had.
+    let more = step(&closing.book, &one_to_one(), &order("B", Sell, 6));
+    assert_eq!(more.copies, vec![]);
+}
+
+#[test]
+fn a_close_from_before_the_start_makes_no_copy() {
+    let updates = [order("Z", Buy, 2), ended(order("A", Sell, 2))];
+    let first = step(&lead_holds(10), &one_to_one(), &updates[0]);
+    let closing = step(&settle_all(&first), &one_to_one(), &updates[1]);
+    // The exit is refused, so the follower still holds 2.
+    let refused = on_copy_ended(&closing.book, &closing.copies[0].id);
+    let step = step(&refused, &one_to_one(), &order("B", Sell, 5));
+    assert_eq!((held_by_f(&step.book), step.copies), (2, vec![]));
+}
+
+#[test]
+fn an_order_that_ends_before_its_exit_is_sent_still_exits_one_lot() {
+    let setup = setup(&[f(times(dec!(0.2)))]);
+    let book = run(&lead_holds(0), &setup, &[order("Z", Buy, 10)]);
+    let closing = step(&book, &setup, &order("A", Sell, 1));
+    let end = step(&closing.book, &setup, &ended(order("A", Sell, 1)));
+    assert_eq!(end.copies, vec![]);
+    let settled = settle_all(&Step {
+        book: end.book,
+        ..closing
+    });
+    assert_eq!(held_by_f(&settled), 1);
 }

@@ -9,7 +9,7 @@ use crate::copy::{Copy, CopyKind, CopyState};
 use crate::entry::{check_entry, entry_lots, limit_price, Conditions, Exposure, SkipReason};
 use crate::exit::Share;
 use crate::fills::{late_price, see, Fill, Seen};
-use crate::held::holds_other_side;
+use crate::held::{close_unheld_shares, holds_other_side};
 use crate::setup::{Follower, FollowerState, Setup, SetupState};
 use crate::types::{AccountId, PositionKey, Side};
 
@@ -49,9 +49,6 @@ pub fn on_lead_order(
         fill,
         copies: Vec::new(),
     };
-    if setup.state == SetupState::Off {
-        return step;
-    }
     match Update::find(book, &step, setup, order, tick, conditions) {
         Some(update) => update.with_copies(&step),
         None => step,
@@ -117,34 +114,35 @@ impl<'a> Update<'a> {
     }
 
     fn with_copies(&self, step: &Step) -> Step {
-        let followers = || {
-            let all = self.setup.followers.iter();
-            all.filter(|follower| follower.state != FollowerState::Stopped)
-        };
+        let followers = || self.setup.followers.iter();
         let step = followers().fold(step.clone(), |step, follower| self.exit(step, follower));
-        followers().fold(step, |step, follower| self.entry(step, follower))
+        let copying = followers().filter(|follower| self.is_copying(follower));
+        copying.fold(step, |step, follower| self.entry(step, follower))
+    }
+
+    fn is_copying(&self, follower: &Follower) -> bool {
+        self.setup.state != SetupState::Off && follower.state != FollowerState::Stopped
     }
 
     /// Adds the follower's exit, when the lead closed something it may hold.
+    /// Without an exit, a follower that holds nothing still loses its share.
     fn exit(&self, step: Step, follower: &Follower) -> Step {
         let Some(share) = self.share() else {
             return step;
         };
-        let (account, key) = (&follower.account, &self.order.key);
-        let is_waiting = step
-            .book
-            .waiting
-            .iter()
-            .any(|row| row.account == *account && row.key == *key);
-        if !is_waiting && !holds_other_side(&step.book, account, key, self.order.side) {
-            return step;
+        if !self.is_copying(follower) || !self.is_exit_due(&step.book, follower, &share) {
+            let book = match self.fill {
+                Some(fill) => close_unheld_shares(&step.book, &follower.account, fill, &share),
+                None => step.book.clone(),
+            };
+            return Step { book, ..step };
         }
         let is_flat = share.is_flat;
         let copy = self.copy(follower, "exit", CopyKind::Exit { share }, 0);
         let row = Exiting {
             copy_id: copy.id.clone(),
-            account: account.clone(),
-            key: key.clone(),
+            account: follower.account.clone(),
+            key: self.order.key.clone(),
             is_flat,
         };
         let book = Book {
@@ -157,18 +155,33 @@ impl<'a> Update<'a> {
     /// What this update closed. An order that ends without a fill closes
     /// nothing more, but may still owe its one lot.
     fn share(&self) -> Option<Share> {
-        let is_flat = self.net * self.order.side.sign() >= 0;
-        let (closes, net_before) = match self.fill {
-            Some(fill) if fill.closes > 0 => (fill.closes, fill.net_before.abs()),
-            None if self.progress.closed_units > 0 && !is_flat => (0, self.net.abs()),
+        let parts = match self.fill {
+            Some(fill) if fill.closes > 0 => fill.parts.clone(),
+            None if self.progress.closed_units > 0 => Vec::new(),
             _ => return None,
         };
         Some(Share {
-            closes,
-            net_before,
-            is_flat,
-            is_order_done: self.progress.is_done,
+            parts,
+            is_flat: self.net * self.order.side.sign() >= 0,
         })
+    }
+
+    /// True when the follower may have to exit for what this update closed: it
+    /// holds units, or an entry that still waits was for the closed units.
+    fn is_exit_due(&self, book: &Book, follower: &Follower, share: &Share) -> bool {
+        let (account, key) = (&follower.account, &self.order.key);
+        let is_holding = holds_other_side(book, account, key, self.order.side);
+        if self.fill.is_none() {
+            let planned = book.planned_for(account, self.order_id);
+            return is_holding && planned.has_closed && planned.exit_units == 0;
+        }
+        let mut waiting = book.waiting.iter();
+        let is_waiting = waiting.any(|row| {
+            let mut parts = share.parts.iter();
+            let is_for = share.is_flat || parts.any(|part| part.order_id == row.lead_order_id);
+            row.account == *account && row.key == *key && is_for
+        });
+        is_waiting || is_holding && (share.is_flat || !share.parts.is_empty())
     }
 
     /// Adds the follower's entry, or the reason why there is none.

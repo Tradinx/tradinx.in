@@ -114,21 +114,28 @@ pub fn fill(book: &Book, copy: &Copy, units: i64) -> Book {
 }
 
 /// Does what the service does with one copy, and fills it completely.
-/// Returns the units that were sent.
-pub fn settle(book: &Book, copy: &Copy) -> (Book, i64) {
-    let (planned, units) = match copy.kind {
-        _ if copy.state != CopyState::Pending => return (book.clone(), 0),
+pub fn settle(book: &Book, copy: &Copy) -> Book {
+    settle_part(book, copy, 10).0
+}
+
+/// Like `settle`, but only this many tenths fill, in whole lots. Returns the
+/// units that were sent and the units that filled too.
+pub fn settle_part(book: &Book, copy: &Copy, tenths: i64) -> (Book, i64, i64) {
+    let (planned, sent) = match copy.kind {
+        _ if copy.state != CopyState::Pending => return (book.clone(), 0, 0),
         CopyKind::Exit { .. } => plan_exit(book, copy),
         CopyKind::Entry { .. } if holds_other_side(book, &copy.follower, &copy.key, copy.side) => {
             (book.clone(), 0)
         }
         CopyKind::Entry { .. } => (book.clone(), copy.units),
     };
-    (on_copy_ended(&fill(&planned, copy, units), &copy.id), units)
+    let filled = sent / copy.lot_size * tenths / 10 * copy.lot_size;
+    let book = on_copy_ended(&fill(&planned, copy, filled), &copy.id);
+    (book, sent, filled)
 }
 
 pub fn settle_all(step: &Step) -> Book {
-    let settled = |book: Book, copy: &Copy| settle(&book, copy).0;
+    let settled = |book: Book, copy: &Copy| settle(&book, copy);
     step.copies.iter().fold(step.book.clone(), settled)
 }
 

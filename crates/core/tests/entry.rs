@@ -72,6 +72,7 @@ impl Case {
                 at: Some(now()),
                 closes: 0,
                 opens: 75,
+                parts: vec![],
                 net_before: 0,
                 net_after: 75,
             },
@@ -379,7 +380,7 @@ fn held(instrument_id: &str, units: i64, average: Decimal, booked: Decimal) -> H
         day_base_price: average,
         realised_today: booked,
         day: date(1, 15),
-        owed: dec!(0),
+        shares: vec![],
     }
 }
 

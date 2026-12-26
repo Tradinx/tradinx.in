@@ -4,73 +4,55 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+use crate::layers::Part;
+
 /// Decimals that count when owed units are turned into lots. A third is not
 /// exact, so three of them come out just under one.
 const OWED_DECIMALS: u32 = 12;
 
-/// The part of the lead's position that one fill closed.
+/// What one update closed of the lead's position.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Share {
-    /// Units this fill closed. 0 when the order ended without a fill.
-    pub closes: i64,
-    /// The lead's position before the fill, without its sign.
-    pub net_before: i64,
+    /// The lead orders whose units were closed. Empty when the order ended
+    /// without a fill.
+    pub parts: Vec<Part>,
     /// True when the lead holds nothing on this side any more.
     pub is_flat: bool,
-    pub is_order_done: bool,
 }
 
-/// Units to exit now, and the units still owed after that. `held` has no sign.
-/// `owed` is what earlier fills left over, so `held - owed` is the follower's
-/// exact share. Whole lots are sent and the rest stays owed. Part of a lot goes
-/// only when it empties the position. `is_one_lot_due` is true when the lead
-/// order ends and must exit at least one lot.
-pub fn exit_units(
-    held: i64,
-    owed: Decimal,
-    share: &Share,
-    lot_size: i64,
-    is_one_lot_due: bool,
-) -> (i64, Decimal) {
-    if held <= 0 {
-        return (0, Decimal::ZERO);
+/// Units to exit now. `held` has no sign, and `kept` is what the follower
+/// should still hold. The rest of `held` is owed: whole lots of it go, and
+/// part of a lot only when it empties the position. `is_one_lot_due` is true
+/// when the lead order ends without an exit so far: then one lot goes if
+/// anything is owed. A follower that is ahead of its share exits nothing.
+pub fn exit_units(held: i64, kept: Decimal, lot_size: i64, is_one_lot_due: bool) -> i64 {
+    let owed = (Decimal::from(held) - kept).round_dp(OWED_DECIMALS);
+    if held <= 0 || owed <= Decimal::ZERO {
+        return 0;
     }
-    if share.is_flat {
-        return (held, Decimal::ZERO);
-    }
-    let owed = owed + closed_part(Decimal::from(held) - owed, share);
-    let lot_size = lot_size.max(1);
-    let whole = whole_lots(owed, held, lot_size);
-    let units = if is_one_lot_due {
-        whole.max(lot_size.min(held))
-    } else {
-        whole
-    };
-    if units == held {
-        return (held, Decimal::ZERO);
-    }
-    (units, owed - Decimal::from(units))
-}
-
-/// `units` x `closes` / `net_before`.
-fn closed_part(units: Decimal, share: &Share) -> Decimal {
-    if share.closes <= 0 || share.net_before <= 0 {
-        return Decimal::ZERO;
-    }
-    let (closes, net) = (Decimal::from(share.closes), Decimal::from(share.net_before));
-    match units.checked_mul(closes) {
-        Some(product) => product / net,
-        // Too large to multiply first, which is the more exact way.
-        None => units * (closes / net),
-    }
-}
-
-/// Everything held once that much is owed, whole lots below that.
-fn whole_lots(owed: Decimal, held: i64, lot_size: i64) -> i64 {
-    let owed = owed.round_dp(OWED_DECIMALS);
     if owed >= Decimal::from(held) {
         return held;
     }
-    let units = owed.floor().to_i64().unwrap_or(0).max(0);
-    units / lot_size * lot_size
+    let lot_size = lot_size.max(1);
+    let whole = owed.floor().to_i64().unwrap_or(0) / lot_size * lot_size;
+    if is_one_lot_due {
+        whole.max(lot_size.min(held))
+    } else {
+        whole
+    }
+}
+
+/// What is left of a follower's share of one lead order after a close. None
+/// when nothing is.
+pub(crate) fn share_left(share: Decimal, part: &Part) -> Option<Decimal> {
+    let left = part.units_before - part.closes;
+    if left <= 0 {
+        return None;
+    }
+    let (left, before) = (Decimal::from(left), Decimal::from(part.units_before));
+    Some(match share.checked_mul(left) {
+        Some(product) => product / before,
+        // Too large to multiply first, which is the more exact way.
+        None => share * (left / before),
+    })
 }

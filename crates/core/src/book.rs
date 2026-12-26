@@ -4,6 +4,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+use crate::layers::{at_start, Layer};
 use crate::types::{AccountId, OrderState, PositionKey, Segment, Side};
 
 /// An order of the lead as its broker reports it.
@@ -119,9 +120,10 @@ pub struct Held {
     /// Money booked on `day`, multiplier included.
     pub realised_today: Decimal,
     pub day: NaiveDate,
-    /// Units that should already have been exited to match the lead, but were
-    /// not because only whole lots are sent. Below 0 when more was exited.
-    pub owed: Decimal,
+    /// Per lead order ID, the exact units the row should still hold for it,
+    /// without a sign. `units` can differ, because only whole lots are sent and
+    /// an exit can be refused.
+    pub shares: Vec<(String, Decimal)>,
 }
 
 /// What has been planned for one follower for one lead order.
@@ -132,7 +134,7 @@ pub struct Planned {
     /// Lots sent and lots skipped, so skipped ones are never caught up.
     pub entry_lots: u32,
     pub exit_units: i64,
-    /// True once the order closed lead units while this follower held some.
+    /// True once the order has taken from a share of this follower.
     pub has_closed: bool,
 }
 
@@ -166,6 +168,9 @@ pub struct Book {
     /// Owned by the database layer. The rules never change it.
     pub version: u64,
     pub lead_net: Vec<(PositionKey, i64)>,
+    /// Which lead orders opened `lead_net`, oldest first. The units of a key
+    /// always add up to its net without the sign.
+    pub lead_layers: Vec<Layer>,
     pub lead_orders: Vec<(String, LeadProgress)>,
     pub held: Vec<Held>,
     pub planned: Vec<Planned>,
@@ -176,10 +181,12 @@ pub struct Book {
 impl Book {
     /// The book at the moment copying starts. Nothing in it is copied.
     pub fn begin(setup_id: &str, orders: &[LeadOrder], positions: &[(PositionKey, i64)]) -> Book {
+        let lead_net = summed(positions);
         let empty = Book {
             setup_id: setup_id.to_string(),
             version: 0,
-            lead_net: summed(positions),
+            lead_layers: at_start(&lead_net),
+            lead_net,
             lead_orders: Vec::new(),
             held: Vec::new(),
             planned: Vec::new(),
@@ -277,7 +284,11 @@ fn summed(positions: &[(PositionKey, i64)]) -> Vec<(PositionKey, i64)> {
 }
 
 /// A copy of the list with `key` set to `value`, in place or at the end.
-fn with_entry<K: Clone + PartialEq, V: Clone>(list: &[(K, V)], key: K, value: V) -> Vec<(K, V)> {
+pub(crate) fn with_entry<K: Clone + PartialEq, V: Clone>(
+    list: &[(K, V)],
+    key: K,
+    value: V,
+) -> Vec<(K, V)> {
     replaced(list, (key, value), |a, b| a.0 == b.0)
 }
 

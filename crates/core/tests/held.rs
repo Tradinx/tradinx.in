@@ -5,8 +5,8 @@ use common::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    holds_other_side, on_copy_ended, on_copy_filled, plan_exit, Book, Copy, CopyKind, Held, Share,
-    Side,
+    holds_other_side, on_copy_ended, on_copy_filled, plan_exit, Book, Copy, CopyKind, Held, Part,
+    Share, Side,
 };
 use Side::{Buy, Sell};
 
@@ -26,15 +26,20 @@ fn exit(side: Side, share: Share) -> Copy {
     }
 }
 
-fn part(closes: i64, net_before: i64) -> Share {
-    Share {
+/// The lead closed units that its order Z opened.
+fn part(closes: i64, units_before: i64) -> Share {
+    let part = Part {
+        order_id: "Z".to_string(),
         closes,
-        net_before,
-        is_flat: closes == net_before,
-        is_order_done: false,
+        units_before,
+    };
+    Share {
+        parts: vec![part],
+        is_flat: closes == units_before,
     }
 }
 
+/// Units that were all entered for the lead's order Z.
 fn row(units: i64, average: Decimal) -> Held {
     Held {
         account: account("F"),
@@ -46,8 +51,15 @@ fn row(units: i64, average: Decimal) -> Held {
         day_base_price: average,
         realised_today: dec!(0),
         day: today(),
-        owed: dec!(0),
+        shares: shares(&[("Z", units.abs())]),
     }
+}
+
+fn shares(units: &[(&str, i64)]) -> Vec<(String, Decimal)> {
+    let shares = units
+        .iter()
+        .map(|(id, units)| (id.to_string(), Decimal::from(*units)));
+    shares.collect()
 }
 
 fn holding(row: Held) -> Book {
@@ -71,6 +83,7 @@ fn an_entry_from_flat_starts_at_the_fill_price() {
     let book = on_copy_filled(&book, &copy, 2, dec!(100), dec!(10), today());
     let expected = Held {
         multiplier: dec!(10),
+        shares: shares(&[("A", 2)]),
         ..row(-2, dec!(100))
     };
     assert_eq!(book.held, vec![expected]);
@@ -162,15 +175,9 @@ fn a_short_gains_when_the_price_falls() {
 
 #[test]
 fn an_exit_never_goes_past_zero_and_keeps_the_row() {
-    let book = holding(Held {
-        owed: dec!(0.5),
-        ..row(2, dec!(100))
-    });
+    let book = holding(row(2, dec!(100)));
     let held = &fill_at(&book, &exit(Sell, part(5, 5)), 5, dec!(101)).held[0];
-    assert_eq!(
-        (held.units, held.realised_today, held.owed),
-        (0, dec!(2), dec!(0))
-    );
+    assert_eq!((held.units, held.realised_today), (0, dec!(2)));
 }
 
 #[test]
@@ -222,9 +229,10 @@ fn an_ended_copy_leaves_the_lists() {
 }
 
 #[test]
-fn plan_exit_saves_what_is_owed_and_what_was_sent() {
+fn plan_exit_saves_the_share_and_what_was_sent() {
     let (book, units) = plan_exit(&holding(row(8, dec!(100))), &exit(Sell, part(2, 10)));
-    assert_eq!((units, book.held[0].owed), (1, dec!(0.6)));
+    let expected = vec![("Z".to_string(), dec!(6.4))];
+    assert_eq!((units, &book.held[0].shares), (1, &expected));
     assert_eq!((book.held[0].units, book.planned.len()), (8, 1));
     let planned = &book.planned[0];
     assert_eq!((planned.exit_units, planned.has_closed), (1, true));
@@ -254,4 +262,96 @@ fn the_other_side_is_only_about_held_units() {
     let long = run(&lead_holds(0), &one_to_one(), &[order("A", Buy, 5)]);
     let leaving = step(&long, &one_to_one(), &order("B", Sell, 5)).book;
     assert!(holds_other_side(&leaving, &account("F"), &key("I1"), Sell));
+}
+
+fn share_ids(book: &Book) -> Vec<&str> {
+    let shares = book.held[0].shares.iter();
+    shares.map(|(id, _)| id.as_str()).collect()
+}
+
+#[test]
+fn entries_add_to_the_share_of_their_lead_order() {
+    let copy = entry(Buy, 5).1;
+    let held = &fill_at(&holding(row(3, dec!(100))), &copy, 2, dec!(100)).held[0];
+    assert_eq!(held.shares, shares(&[("Z", 3), ("A", 2)]));
+    let earlier = Copy {
+        filled_units: 2,
+        ..copy
+    };
+    let more = fill_at(&holding(held.clone()), &earlier, 5, dec!(100));
+    assert_eq!(more.held[0].shares, shares(&[("Z", 3), ("A", 5)]));
+}
+
+#[test]
+fn an_exit_fill_leaves_the_shares_alone() {
+    let book = holding(row(5, dec!(100)));
+    let sold = fill_at(&book, &exit(Sell, part(5, 5)), 5, dec!(100));
+    assert_eq!(sold.held[0].units, 0);
+    assert_eq!(sold.held[0].shares, shares(&[("Z", 5)]));
+}
+
+#[test]
+fn an_entry_that_turns_the_row_around_drops_the_old_shares() {
+    let book = holding(row(3, dec!(100)));
+    let copy = entry(Sell, 5).1;
+    let at_once = fill_at(&book, &copy, 5, dec!(100));
+    assert_eq!(at_once.held[0].shares, shares(&[("A", 2)]));
+
+    let to_zero = fill_at(&book, &copy, 3, dec!(100));
+    let copy = Copy {
+        filled_units: 3,
+        ..copy
+    };
+    let in_parts = fill_at(&to_zero, &copy, 5, dec!(100));
+    assert_eq!(in_parts.held[0].shares, shares(&[("A", 2)]));
+}
+
+#[test]
+fn a_flat_lead_ends_every_share() {
+    let book = holding(Held {
+        shares: shares(&[("Y", 2), ("Z", 3)]),
+        ..row(5, dec!(100))
+    });
+    let (book, units) = plan_exit(&book, &exit(Sell, part(3, 3)));
+    assert_eq!((units, share_ids(&book).len()), (5, 0));
+}
+
+#[test]
+fn a_close_takes_only_from_the_orders_it_names() {
+    let book = holding(Held {
+        shares: shares(&[("Y", 2), ("Z", 3)]),
+        ..row(5, dec!(100))
+    });
+    let not_flat = Share {
+        is_flat: false,
+        ..part(3, 3)
+    };
+    let (book, units) = plan_exit(&book, &exit(Sell, not_flat));
+    assert_eq!((units, share_ids(&book)), (3, vec!["Y"]));
+}
+
+#[test]
+fn an_order_that_took_from_no_share_forces_no_lot() {
+    let book = holding(Held {
+        shares: vec![("Y".to_string(), dec!(4.5))],
+        ..row(5, dec!(100))
+    });
+    // X is done, but it closed units of Z, which the follower never copied.
+    let done = step(&book, &setup(&[]), &ended(order("X", Sell, 1))).book;
+    let not_flat = Share {
+        is_flat: false,
+        ..part(3, 3)
+    };
+    let (planned, units) = plan_exit(&done, &exit(Sell, not_flat));
+    assert_eq!((units, planned.planned), (0, vec![]));
+}
+
+#[test]
+fn huge_shares_do_not_overflow() {
+    let share = Share {
+        is_flat: false,
+        ..part(i64::MAX - 1, i64::MAX)
+    };
+    let (_, units) = plan_exit(&holding(row(i64::MAX, dec!(100))), &exit(Sell, share));
+    assert!(units >= i64::MAX - 2, "{units}");
 }
