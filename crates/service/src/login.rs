@@ -11,7 +11,7 @@ mod routes;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderName};
 use axum::Router;
 use chrono::TimeDelta;
 use tradinx_cirrus::{Cirrus, CirrusError, LoginRequest, OAuth, OAuthError, TokenPair};
@@ -47,6 +47,9 @@ pub struct LoginParts {
     pub cirrus: Cirrus,
     pub tokens: Tokens,
     pub clock: Clock,
+    /// The header that the proxy in front always sets to the address of the
+    /// client. None: the address of the connection counts.
+    pub client_ip_header: Option<HeaderName>,
 }
 
 struct Shared {

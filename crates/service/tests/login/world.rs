@@ -1,9 +1,10 @@
 //! The service, the fake Cirrus and one time for both of them.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::http::HeaderName;
 use chrono::TimeDelta;
 use tradinx::clock::Clock;
 use tradinx::crypto::Sealer;
@@ -35,17 +36,29 @@ pub const DAY: u64 = 24 * HOUR;
 #[derive(Clone)]
 pub struct Time {
     clock: mongo::Clock,
+    steady: Arc<Mutex<Duration>>,
     fake: Arc<FakeCirrus>,
 }
 
 impl Time {
+    /// Somebody sets the clock of this computer back. No time passes.
+    pub fn set_back(&self, seconds: i64) {
+        self.clock.advance(-seconds);
+    }
+
     pub fn pass(&self, seconds: u64) {
         self.pass_by(Duration::from_secs(seconds));
     }
 
     fn pass_by(&self, time: Duration) {
         self.clock.advance_by(TimeDelta::from_std(time).unwrap());
+        *self.steady.lock().unwrap() += time;
         self.fake.pass_time(time);
+    }
+
+    fn steady(&self) -> impl Fn() -> Duration + Send + Sync + 'static {
+        let steady = self.steady.clone();
+        move || *steady.lock().unwrap()
     }
 
     /// Whoever waits lets the time pass, so nothing takes long.
@@ -53,6 +66,7 @@ impl Time {
         let (clock, time) = (self.clock.clone(), self.clone());
         Clock::new(
             move || clock.now(),
+            self.steady(),
             move |pause| {
                 time.pass_by(pause);
                 tokio::time::sleep(Duration::from_millis(1))
@@ -62,9 +76,15 @@ impl Time {
 
     /// Whoever waits looks again soon, and only the test moves the time.
     pub fn still(&self) -> Clock {
+        self.still_and_behind(0)
+    }
+
+    /// The same on a computer whose clock is this many seconds behind.
+    pub fn still_and_behind(&self, seconds: i64) -> Clock {
         let clock = self.clock.clone();
         Clock::new(
-            move || clock.now(),
+            move || clock.now() - TimeDelta::seconds(seconds),
+            self.steady(),
             |_| tokio::time::sleep(Duration::from_millis(5)),
         )
     }
@@ -111,6 +131,21 @@ impl World {
     }
 
     pub async fn at(name: &str, public_url: &str, clock: fn(&Time) -> Clock) -> World {
+        World::build(name, public_url, clock, None).await
+    }
+
+    /// Behind a proxy that names the address of the client in this header.
+    pub async fn behind_a_proxy(name: &str, header: &'static str) -> World {
+        let header = HeaderName::from_static(header);
+        World::build(name, PUBLIC, Time::still, Some(header)).await
+    }
+
+    async fn build(
+        name: &str,
+        public_url: &str,
+        clock: fn(&Time) -> Clock,
+        client_ip_header: Option<HeaderName>,
+    ) -> World {
         let db = Arc::new(TestDb::new(name).await);
         let fake = Arc::new(FakeCirrus::start().await);
         let public_url = Url::parse(public_url).unwrap();
@@ -118,6 +153,7 @@ impl World {
         fake.add_app(CLIENT, CLIENT_SECRET, callback.as_str());
         let time = Time {
             clock: db.clock.clone(),
+            steady: Arc::default(),
             fake: fake.clone(),
         };
         let clock = clock(&time);
@@ -131,6 +167,7 @@ impl World {
             cirrus: Cirrus::new(fake.url(), http_client(timeouts()).unwrap()),
             tokens: tokens.clone(),
             clock,
+            client_ip_header,
         });
         World {
             server: serve(&login).await,
@@ -167,6 +204,13 @@ impl World {
     pub fn refreshes(&self) -> Vec<String> {
         let requests = self.fake.requests();
         requests.iter().filter_map(refresh_token).collect()
+    }
+
+    /// How often a code or a refresh token arrived.
+    pub fn requests_for_tokens(&self) -> usize {
+        let requests = self.fake.requests();
+        let is_tokens = |request: &&Recorded| request.path == "/v1/oauth/token";
+        requests.iter().filter(is_tokens).count()
     }
 
     pub async fn get(&self, user: &str) -> String {

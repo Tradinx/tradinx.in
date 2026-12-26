@@ -4,6 +4,9 @@
 mod browser;
 mod callback;
 mod crash;
+mod keys;
+mod late;
+mod life;
 mod logs;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
@@ -11,6 +14,7 @@ mod mongo;
 mod outage;
 mod process;
 mod refresh;
+mod renew;
 mod secrets;
 mod session;
 mod start;

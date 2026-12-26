@@ -169,6 +169,40 @@ async fn unsaved_tokens_are_not_used_even_when_the_old_ones_are_over() {
     assert_eq!(world.refreshes().len(), 1);
 }
 
+/// This copy has new tokens and cannot save them. Another one shows the old
+/// refresh token too late, so Cirrus ends the connection, and saves that. When
+/// this copy can save again, its tokens are dead.
+#[tokio::test]
+async fn a_removed_access_does_not_come_back() {
+    let world = World::with_still_time("removed_stays").await;
+    world.logged_in(USER).await;
+    let other = Process::start_apart(&world, world.time.still()).await;
+    world.time.pass(DAY);
+    let gate = Gate::new();
+    world.fake.script(Behaviour::HoldTokens(gate.clone()));
+    let first = get_later(&world);
+    gate.reached().await;
+    let turn = world.db.fail("alwaysOn", "update", refused_write()).await;
+    gate.open();
+    world.db.until_failed(&turn).await;
+    world.time.pass(MINUTE);
+    assert_eq!(first.await.unwrap(), Err(TokenError::Unavailable));
+
+    let there = other.get(USER).await.unwrap();
+    assert_eq!(there, Err(TokenError::AccessRemoved));
+    world.db.stop_failing(turn).await;
+
+    // Long enough for many tries to save.
+    for _ in 0..30 {
+        let token = world.tokens.get(USER).await;
+        assert_eq!(token, Err(TokenError::AccessRemoved));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // A login may write over it.
+    world.logged_in(USER).await;
+    assert_eq!(world.get(USER).await, world.newest_access());
+}
+
 #[tokio::test]
 async fn a_caller_that_goes_away_does_not_stop_the_refresh() {
     let world = World::with_still_time("caller_goes").await;

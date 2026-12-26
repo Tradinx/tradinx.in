@@ -36,7 +36,8 @@ struct Grant {
 struct Pair {
     access_token: String,
     token_type: &'static str,
-    expires_in: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_in: Option<serde_json::Value>,
     refresh_token: String,
     scope: String,
 }
@@ -154,7 +155,7 @@ impl World {
         let pair = Pair {
             access_token: self.next_secret("pa"),
             token_type: "Bearer",
-            expires_in: ACCESS_LASTS.as_secs(),
+            expires_in: Some(ACCESS_LASTS.as_secs().into()),
             refresh_token: self.next_secret("pr"),
             scope: scope.into(),
         };
@@ -227,11 +228,14 @@ pub fn token(
     }
     let form: Form = url::form_urlencoded::parse(body).into_owned().collect();
     world.check_app(&form)?;
-    let pair = match form.get("grant_type").map(String::as_str) {
+    let mut pair = match form.get("grant_type").map(String::as_str) {
         Some("authorization_code") => world.exchange(&form)?,
         Some("refresh_token") => world.rotate(&form)?,
         _ => return Err(refused("unsupported_grant_type", "not a grant type here")),
     };
+    if let Some(Behaviour::OddLife(life)) = behaviour {
+        pair.expires_in = life.clone();
+    }
     Ok(plain(200, &pair))
 }
 

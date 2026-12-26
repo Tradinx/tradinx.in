@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::runtime::{Builder, Runtime};
 use tokio::task::JoinHandle;
@@ -53,9 +54,21 @@ impl Process {
         runtime.spawn(async move { tokens.get(user).await })
     }
 
+    pub fn renew(
+        &self,
+        user: &'static str,
+        refused: &str,
+    ) -> JoinHandle<Result<Secret, TokenError>> {
+        let (tokens, refused) = (self.tokens.clone(), Secret::new(refused));
+        let runtime = self.runtime.as_ref().unwrap();
+        runtime.spawn(async move { tokens.renew(user, &refused).await })
+    }
+
     /// Nothing of it runs after this.
-    pub fn kill(self) {
-        drop(self);
+    pub async fn kill(mut self) {
+        let runtime = self.runtime.take().unwrap();
+        let stop = move || runtime.shutdown_timeout(Duration::from_secs(10));
+        tokio::task::spawn_blocking(stop).await.unwrap();
     }
 }
 

@@ -3,8 +3,10 @@
 //! The rules for a refresh are in `plan`. Every step is saved before it is
 //! taken, so another process can go on after a crash.
 
+mod memory;
 mod plan;
 mod refresh;
+mod turns;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -12,21 +14,26 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use tokio::sync::{watch, RwLock, RwLockReadGuard};
+use tokio::sync::watch;
 use tokio::time::{timeout_at, Instant};
 use tradinx_cirrus::{OAuth, TokenPair};
 use tradinx_core::Secret;
 
 use crate::clock::Clock;
 use crate::crypto::Sealer;
-use crate::store::{Connection, SealedTokens, Store, StoreError};
-use plan::{is_good, next_step, Step};
+use crate::random::hash;
+use crate::store::{Connection, Marks, SealedTokens, Store, StoreError};
+use memory::{FirstTries, Keys};
+use plan::{is_good, refresh_at};
+use turns::{Turn, Turns};
 
 /// How long a caller waits for a refresh while the old access token is good.
 const SHORT_WAIT: Duration = Duration::from_secs(2);
 /// The same when it is not.
 const LONG_WAIT: Duration = Duration::from_secs(30);
 const LONGEST_LIFE: TimeDelta = TimeDelta::days(90);
+/// Of an access token for which Cirrus does not say it.
+const UNKNOWN_LIFE: TimeDelta = TimeDelta::minutes(5);
 
 type Outcome = Result<Secret, TokenError>;
 
@@ -53,6 +60,8 @@ impl std::error::Error for TokenError {}
 #[derive(Clone)]
 struct Running {
     since: Instant,
+    /// The hash of the access token that Cirrus did not take, if this is why.
+    refused: Option<String>,
     /// None until something is known.
     outcome: watch::Receiver<Option<Outcome>>,
 }
@@ -70,6 +79,12 @@ impl Running {
             _ => Err(TokenError::Unavailable),
         }
     }
+
+    /// Waits until it is over. False when that takes longer than this.
+    async fn wait_for_end(mut self, end: Instant) -> bool {
+        let over = async { while self.outcome.changed().await.is_ok() {} };
+        timeout_at(end, over).await.is_ok()
+    }
 }
 
 struct Shared {
@@ -79,8 +94,10 @@ struct Shared {
     clock: Clock,
     /// The refresh of each user. At most one per user is under way.
     running: Mutex<HashMap<String, Running>>,
-    /// Read by each login while it has tokens that are not saved yet.
-    logins: RwLock<()>,
+    /// A login has its turn while it has tokens that are not saved yet.
+    turns: Turns,
+    first_tries: FirstTries,
+    keys: Keys,
 }
 
 /// Gives out access tokens and refreshes them. All copies share their state.
@@ -98,13 +115,16 @@ impl Tokens {
                 oauth,
                 clock,
                 running: Mutex::default(),
-                logins: RwLock::default(),
+                turns: Turns::default(),
+                first_tries: FirstTries::default(),
+                keys: Keys::default(),
             }),
         }
     }
 
     /// The user's access token. When less than an hour of it is left, it is
-    /// refreshed first, but a good one is never held up for long by that.
+    /// refreshed first, but a good one is never held up for long by that. If
+    /// Cirrus does not take it, ask `renew`.
     pub async fn get(&self, user: &str) -> Result<Secret, TokenError> {
         let shared = &self.shared;
         let connection = shared.connection(user).await?;
@@ -112,10 +132,10 @@ impl Tokens {
         let tokens = tokens.ok_or(TokenError::AccessRemoved)?;
         let now = shared.clock.now();
         let access = shared.open(user, &tokens.access);
-        if next_step(tokens.expires_at(), connection.marks, now) == Step::Use {
+        if now <= tokens.refresh_at() {
             return access;
         }
-        let running = self.running(user);
+        let running = self.running(user, None);
         if !is_good(tokens.expires_at(), now) {
             return running.wait(LONG_WAIT).await;
         }
@@ -125,9 +145,32 @@ impl Tokens {
         }
     }
 
+    /// Another access token for one that Cirrus answered with 401: a newer one
+    /// if there is one, or else a new one, at most once a minute for each user.
+    pub async fn renew(&self, user: &str, refused: &Secret) -> Result<Secret, TokenError> {
+        let end = Instant::now() + LONG_WAIT;
+        loop {
+            let connection = self.shared.connection(user).await?;
+            let tokens = connection.tokens.as_ref();
+            let tokens = tokens.ok_or(TokenError::AccessRemoved)?;
+            if self.shared.open(user, &tokens.access)? != *refused {
+                return self.get(user).await;
+            }
+            let running = self.running(user, Some(refused));
+            if running.refused == Some(hash(refused.expose())) {
+                return running.wait(LONG_WAIT).await;
+            }
+            // It began for another reason. Two at once are not allowed: it may
+            // have new tokens that the old refresh token would end.
+            if !running.wait_for_end(end).await {
+                return Err(TokenError::Unavailable);
+            }
+        }
+    }
+
     /// The refresh under way, or a new one. It is a task of its own, so it goes
     /// on when the caller goes away: an answer that nobody takes is lost.
-    fn running(&self, user: &str) -> Running {
+    fn running(&self, user: &str, refused: Option<&Secret>) -> Running {
         let all = self.shared.running.lock();
         let mut all = all.unwrap_or_else(PoisonError::into_inner);
         if let Some(running) = all.get(user).filter(|running| !running.is_over()) {
@@ -137,16 +180,18 @@ impl Tokens {
         let (tell, outcome) = watch::channel(None);
         let running = Running {
             since: Instant::now(),
+            refused: refused.map(|token| hash(token.expose())),
             outcome,
         };
         all.insert(user.to_string(), running.clone());
-        tokio::spawn(refresh::run(self.shared.clone(), user.to_string(), tell));
+        let (shared, user) = (self.shared.clone(), user.to_string());
+        tokio::spawn(refresh::run(shared, user, refused.cloned(), tell));
         running
     }
 
     /// To hold from before a code is exchanged until its tokens are saved.
-    pub(crate) async fn login_turn(&self) -> RwLockReadGuard<'_, ()> {
-        self.shared.logins.read().await
+    pub(crate) async fn login_turn(&self) -> Turn {
+        self.shared.turns.login().await
     }
 
     /// Saves the tokens of a login, in place of any the user had.
@@ -157,7 +202,7 @@ impl Tokens {
         pair: &TokenPair,
         asked_at: DateTime<Utc>,
     ) -> Result<(), StoreError> {
-        let connection = self.shared.seal(user, pair, asked_at);
+        let connection = self.shared.seal(user, pair, asked_at, Marks::default());
         self.shared.store.save_connection(&connection).await
     }
 }
@@ -180,13 +225,27 @@ impl Shared {
         })
     }
 
-    fn seal(&self, user: &str, pair: &TokenPair, asked_at: DateTime<Utc>) -> Connection {
-        let lasts = TimeDelta::from_std(pair.lasts).unwrap_or(LONGEST_LIFE);
+    fn seal(
+        &self,
+        user: &str,
+        pair: &TokenPair,
+        asked_at: DateTime<Utc>,
+        marks: Marks,
+    ) -> Connection {
+        let lasts = pair.lasts.map(|lasts| {
+            let lasts = TimeDelta::from_std(lasts).unwrap_or(LONGEST_LIFE);
+            lasts.min(LONGEST_LIFE)
+        });
+        let lasts = lasts.unwrap_or_else(|| {
+            tracing::warn!(user, "tokens without a usable expires_in");
+            UNKNOWN_LIFE
+        });
         let tokens = SealedTokens::new(
             self.sealer.seal(pair.access.expose(), user),
             self.sealer.seal(pair.refresh.expose(), user),
-            asked_at + lasts.min(LONGEST_LIFE),
+            asked_at + lasts,
+            refresh_at(asked_at, lasts),
         );
-        Connection::new(user, tokens)
+        Connection::new(user, tokens, marks)
     }
 }

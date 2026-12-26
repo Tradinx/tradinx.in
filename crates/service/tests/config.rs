@@ -40,12 +40,14 @@ fn starting_values_are_used() {
     assert_eq!(config.listen, "127.0.0.1:8080".parse().unwrap());
     assert_eq!(config.cirrus_client_id, "client-1");
     assert_eq!(config.token_key.expose(), KEY);
+    assert_eq!(config.client_ip_header, None);
 }
 
 #[test]
 fn own_values_win_over_the_starting_ones() {
     let mut variables = with("TRADINX_LISTEN", "0.0.0.0:9000");
     variables.insert("TRADINX_MONGODB_DB", "other".to_string());
+    variables.insert("TRADINX_CLIENT_IP_HEADER", "X-Real-IP".to_string());
     variables.insert("TRADINX_CIRRUS_API", "https://broker.example/".to_string());
 
     let config = read(&variables).unwrap();
@@ -53,6 +55,8 @@ fn own_values_win_over_the_starting_ones() {
     assert_eq!(config.listen, "0.0.0.0:9000".parse().unwrap());
     assert_eq!(config.mongodb_db, "other");
     assert_eq!(config.cirrus_api.as_str(), "https://broker.example/");
+    let header = config.client_ip_header.unwrap();
+    assert_eq!(header.as_str(), "x-real-ip");
 }
 
 #[test]
@@ -78,6 +82,7 @@ fn a_bad_value_is_named_but_not_shown() {
         ("TRADINX_SITE_URL", "file:///hunter2"),
         ("TRADINX_TOKEN_KEY", "hunter2"),
         ("TRADINX_LISTEN", "hunter2"),
+        ("TRADINX_CLIENT_IP_HEADER", "hunter2 and more"),
     ];
 
     for (name, value) in cases {

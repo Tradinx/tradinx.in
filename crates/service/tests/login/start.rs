@@ -81,20 +81,33 @@ async fn starts_are_limited_per_address() {
     assert_eq!(refused.headers["retry-after"], "60");
     assert_eq!(world.db.count("logins").await, STARTS_A_MINUTE as u64);
 
-    // Behind a proxy on this machine the address is the last one it names. The
-    // ones before it are only what the caller says.
-    let named = "x-forwarded-for";
-    browser.headers.insert(named, from("192.0.2.1"));
-    for _ in 0..STARTS_A_MINUTE {
-        assert_eq!(browser.open("/auth/start").await.status, 303);
+    // Everybody can write a header, so without a setting none is read.
+    for named in ["x-forwarded-for", "x-real-ip", "forwarded"] {
+        browser.headers.insert(named, from("192.0.2.1"));
+        assert_eq!(browser.open("/auth/start").await.status, 429, "{named}");
     }
-    browser.headers.insert(named, from("192.0.2.9, 192.0.2.1"));
-    assert_eq!(browser.open("/auth/start").await.status, 429);
-    browser.headers.insert(named, from("192.0.2.1, 192.0.2.9"));
-    assert_eq!(browser.open("/auth/start").await.status, 303);
 
     world.time.pass(MINUTE);
     browser.headers.clear();
+    assert_eq!(browser.open("/auth/start").await.status, 303);
+}
+
+#[tokio::test]
+async fn behind_a_proxy_the_header_of_the_setting_counts() {
+    let world = World::behind_a_proxy("starts_proxy", "x-real-ip").await;
+    let mut browser = world.browser();
+    let from = |address: &'static str| HeaderValue::from_static(address);
+
+    browser.headers.insert("x-real-ip", from("192.0.2.1"));
+    for _ in 0..STARTS_A_MINUTE {
+        assert_eq!(browser.open("/auth/start").await.status, 303);
+    }
+    assert_eq!(browser.open("/auth/start").await.status, 429);
+    // What the client itself wrote changes nothing.
+    browser.headers.insert("x-forwarded-for", from("192.0.2.7"));
+    assert_eq!(browser.open("/auth/start").await.status, 429);
+
+    browser.headers.insert("x-real-ip", from("192.0.2.2"));
     assert_eq!(browser.open("/auth/start").await.status, 303);
 }
 

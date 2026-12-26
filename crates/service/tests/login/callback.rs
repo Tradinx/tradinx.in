@@ -57,6 +57,26 @@ async fn callback_with_a_wrong_or_reused_state_is_refused() {
     assert_eq!(exchanges.count(), 1);
 }
 
+/// A browser that sends the same callback twice at once.
+#[tokio::test]
+async fn two_callbacks_at_once_make_one_exchange() {
+    let world = World::new("callbacks_at_once").await;
+    for round in 1..=10 {
+        world.time.pass(MINUTE);
+        let mut one = world.browser();
+        let back = approved(&world, &mut one, USER).await;
+        let mut other = world.browser();
+        other.cookies = one.cookies.clone();
+
+        let (first, second) = tokio::join!(one.open(&back), other.open(&back));
+
+        let mut ends = [first.to().to_string(), second.to().to_string()];
+        ends.sort();
+        assert_eq!(ends, [SITE, LOGIN_FAILED]);
+        assert_eq!(world.requests_for_tokens(), round);
+    }
+}
+
 #[tokio::test]
 async fn state_expires_after_10_minutes() {
     let world = World::new("state_expires").await;

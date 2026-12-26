@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use reqwest::header::{HeaderValue, CONTENT_TYPE};
 use reqwest::{Response, StatusCode};
+use serde_json::Value;
 use tokio::sync::OnceCell;
 use tradinx_core::Secret;
 use url::{form_urlencoded, Url};
@@ -67,8 +68,9 @@ impl From<CirrusError> for OAuthError {
 pub struct TokenPair {
     pub access: Secret,
     pub refresh: Secret,
-    /// How long the access token works.
-    pub lasts: Duration,
+    /// How long the access token works. None when Cirrus did not say it in a
+    /// way that can be used.
+    pub lasts: Option<Duration>,
     pub scopes: Vec<String>,
 }
 
@@ -258,10 +260,17 @@ fn read_pair(body: &[u8]) -> Result<TokenPair, OAuthError> {
     if !is_token(&answer.access_token) || !is_token(&answer.refresh_token) {
         return Err(unreadable());
     }
+    let scopes = answer.scope.as_str().unwrap_or_default();
     Ok(TokenPair {
         access: Secret::new(answer.access_token),
         refresh: Secret::new(answer.refresh_token),
-        lasts: Duration::from_secs(answer.expires_in),
-        scopes: answer.scope.split_whitespace().map(String::from).collect(),
+        lasts: read_life(&answer.expires_in),
+        scopes: scopes.split_whitespace().map(String::from).collect(),
     })
+}
+
+fn read_life(expires_in: &Value) -> Option<Duration> {
+    let seconds = expires_in.as_f64().filter(|seconds| *seconds >= 1.0)?;
+    // What is too large for a `Duration` is not a life either.
+    Duration::try_from_secs_f64(seconds.floor()).ok()
 }

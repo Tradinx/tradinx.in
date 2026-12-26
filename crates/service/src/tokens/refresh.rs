@@ -4,28 +4,33 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use tokio::sync::{watch, RwLockWriteGuard};
+use tokio::sync::watch;
 use tradinx_cirrus::{OAuthError, TokenPair};
 use tradinx_core::Secret;
 
-use super::plan::{is_good, may_repeat, next_step, Step, Try};
+use super::plan::{age, is_good, may_repeat, next_step, Seen, Step, Try};
+use super::turns::Turn;
 use super::{Outcome, Shared, TokenError};
-use crate::store::{Connection, StoreError};
+use crate::store::{Connection, Marks, SealedTokens, StoreError};
 
 /// How often to look whether another process has the new pair.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 const SAVE_AGAIN_AFTER: Duration = Duration::from_secs(1);
 /// How long new tokens are kept in memory while they cannot be saved. Cirrus
 /// gives them only once, so losing them would end the connection.
-const SAVE_FOR: TimeDelta = TimeDelta::hours(1);
+const SAVE_FOR: Duration = Duration::from_secs(60 * 60);
+/// The refusal that is about the keys of this app.
+const WRONG_KEYS: OAuthError = OAuthError::OurFault("invalid_client");
 
 type Tell = watch::Sender<Option<Outcome>>;
 
 /// Runs to its end whatever the callers do, and tells them the outcome.
-pub(super) async fn run(shared: Arc<Shared>, user: String, tell: Tell) {
+/// `refused` is an access token that Cirrus did not take, if there is one.
+pub(super) async fn run(shared: Arc<Shared>, user: String, refused: Option<Secret>, tell: Tell) {
     let refresh = Refresh {
         shared: &shared,
         user: &user,
+        refused: refused.as_ref(),
         tell: &tell,
     };
     let outcome = refresh.until_known().await;
@@ -35,16 +40,17 @@ pub(super) async fn run(shared: Arc<Shared>, user: String, tell: Tell) {
 struct Refresh<'a> {
     shared: &'a Shared,
     user: &'a str,
+    refused: Option<&'a Secret>,
     tell: &'a Tell,
 }
 
 /// What one call of `run` has done so far.
 #[derive(Default)]
-struct Progress<'a> {
+struct Progress {
     /// The first try of the series that this call takes part in.
     series: Option<DateTime<Utc>>,
     /// While it is held, no login can get new tokens.
-    turn: Option<RwLockWriteGuard<'a, ()>>,
+    turn: Option<Turn>,
 }
 
 /// An answer, and what was saved when it was asked for.
@@ -54,7 +60,7 @@ struct Answer {
     asked_at: DateTime<Utc>,
 }
 
-impl<'a> Refresh<'a> {
+impl Refresh<'_> {
     async fn until_known(&self) -> Outcome {
         // Addresses first: without them nothing can be sent, so nothing is
         // marked as sent.
@@ -72,7 +78,7 @@ impl<'a> Refresh<'a> {
                     // A lost answer must be asked for again in time, so it is
                     // not left to the next caller.
                     let series = progress.series;
-                    if !series.is_some_and(|first| may_repeat(first, self.now())) {
+                    if !series.is_some_and(|first| self.may_repeat(first)) {
                         return Err(TokenError::Unavailable);
                     }
                     self.shared.clock.pause(SAVE_AGAIN_AFTER).await;
@@ -85,25 +91,49 @@ impl<'a> Refresh<'a> {
         self.shared.clock.now()
     }
 
+    fn age(&self, first_try_at: DateTime<Utc>) -> Option<TimeDelta> {
+        let (clock, tries) = (&self.shared.clock, &self.shared.first_tries);
+        let steady = tries.since(self.user, first_try_at, clock.steady());
+        age(first_try_at, clock.now(), steady)
+    }
+
+    fn may_repeat(&self, first_try_at: DateTime<Utc>) -> bool {
+        may_repeat(self.age(first_try_at))
+    }
+
+    fn seen(&self, tokens: &SealedTokens, marks: Marks, access: &Secret) -> Seen {
+        Seen {
+            expires_at: tokens.expires_at(),
+            refresh_at: tokens.refresh_at(),
+            marks,
+            is_refused: self.refused == Some(access),
+            age: marks.first_try_at().and_then(|first| self.age(first)),
+            now: self.now(),
+        }
+    }
+
     /// The saved access token, if it is good.
     async fn what_there_is(&self) -> Outcome {
         let connection = self.shared.connection(self.user).await?;
         let tokens = connection.tokens.ok_or(TokenError::AccessRemoved)?;
-        if !is_good(tokens.expires_at(), self.now()) {
-            return Err(TokenError::Unavailable);
-        }
-        self.shared.open(self.user, &tokens.access)
+        let access = self.shared.open(self.user, &tokens.access)?;
+        let is_good = is_good(tokens.expires_at(), self.now()) && self.refused != Some(&access);
+        is_good.then_some(access).ok_or(TokenError::Unavailable)
     }
 
     /// Reads what is saved and takes one step. None: look again.
-    async fn next(&self, progress: &mut Progress<'a>) -> Result<Option<Outcome>, StoreError> {
+    async fn next(&self, progress: &mut Progress) -> Result<Option<Outcome>, StoreError> {
         let connection = self.shared.store.connection(self.user).await?;
         let tokens = connection.as_ref().and_then(|seen| seen.tokens.as_ref());
         let (Some(connection), Some(tokens)) = (&connection, tokens) else {
             return Ok(Some(Err(TokenError::AccessRemoved)));
         };
-        match next_step(tokens.expires_at(), connection.marks, self.now()) {
-            Step::Use => Ok(Some(self.shared.open(self.user, &tokens.access))),
+        let opened = |sealed| self.shared.open(self.user, sealed);
+        let (Ok(access), Ok(refresh)) = (opened(&tokens.access), opened(&tokens.refresh)) else {
+            return Ok(Some(Err(TokenError::Unavailable)));
+        };
+        match next_step(&self.seen(tokens, connection.marks, &access)) {
+            Step::Use => Ok(Some(Ok(access))),
             Step::GiveUp => Ok(Some(Err(TokenError::Unavailable))),
             Step::Wait => {
                 progress.turn = None;
@@ -116,23 +146,37 @@ impl<'a> Refresh<'a> {
             }
             Step::Try(this) if this.must_wait_for_logins() && progress.turn.is_none() => {
                 // Then look again: the login may have brought new tokens.
-                progress.turn = Some(self.shared.logins.write().await);
+                progress.turn = Some(self.shared.turns.late_try().await);
                 Ok(None)
             }
-            Step::Try(this) => {
-                let Ok(refresh) = self.shared.open(self.user, &tokens.refresh) else {
-                    return Ok(Some(Err(TokenError::Unavailable)));
-                };
-                let before = progress.series.replace(this.first_try_at);
-                let answer = self.ask(connection, &refresh, &this).await;
-                progress.turn = None;
-                match answer? {
-                    Some(answer) => self.settle(answer, &this).await,
-                    None => {
-                        progress.series = before;
-                        Ok(None)
-                    }
-                }
+            Step::Try(this) if !self.shared.keys.may_try(self.shared.clock.steady()) => {
+                let access = (!this.is_urgent).then_some(access);
+                Ok(Some(access.ok_or(TokenError::Unavailable)))
+            }
+            Step::Try(this) => self.try_once(progress, connection, &refresh, &this).await,
+        }
+    }
+
+    async fn try_once(
+        &self,
+        progress: &mut Progress,
+        connection: &Connection,
+        refresh: &Secret,
+        this: &Try,
+    ) -> Result<Option<Outcome>, StoreError> {
+        let before = progress.series.replace(this.first_try_at);
+        let answer = self.ask(connection, refresh, this).await;
+        progress.turn = None;
+        let (keys, steady) = (&self.shared.keys, self.shared.clock.steady());
+        match &answer {
+            Ok(Some(answer)) => keys.tried(steady, answer.result.as_ref() == Err(&WRONG_KEYS)),
+            Ok(None) | Err(_) => keys.not_tried(steady),
+        }
+        match answer? {
+            Some(answer) => self.settle(answer, this).await,
+            None => {
+                progress.series = before;
+                Ok(None)
             }
         }
     }
@@ -145,16 +189,23 @@ impl<'a> Refresh<'a> {
         refresh: &Secret,
         this: &Try,
     ) -> Result<Option<Answer>, StoreError> {
+        let shared = self.shared;
+        if this.is_first {
+            let steady = shared.clock.steady();
+            shared
+                .first_tries
+                .begin(self.user, this.first_try_at, steady);
+        }
         let marks = this.marks(self.now());
-        if !self.shared.store.change_marks(seen, marks).await? {
+        if !shared.store.change_marks(seen, marks).await? {
             return Ok(None);
         }
-        // Asked again, because saving took time.
+        // Looked at again, because saving took time.
         let asked_at = self.now();
-        let Some(limit) = this.limit(asked_at) else {
+        let Some(limit) = Try::limit(self.age(this.first_try_at)) else {
             return Ok(None);
         };
-        let result = self.shared.oauth.refresh(refresh, limit).await;
+        let result = shared.oauth.refresh(refresh, limit).await;
         let marked = Connection {
             marks,
             ..seen.clone()
@@ -214,7 +265,9 @@ impl<'a> Refresh<'a> {
         pair: &TokenPair,
         asked_at: DateTime<Utc>,
     ) -> Option<Outcome> {
-        let new = self.shared.seal(self.user, pair, asked_at);
+        let marks = old.marks.of_next_pair();
+        let new = self.shared.seal(self.user, pair, asked_at, marks);
+        let since = self.shared.clock.steady();
         loop {
             match self.save(old, &new, &pair.access).await {
                 Ok(outcome) => return outcome,
@@ -222,11 +275,10 @@ impl<'a> Refresh<'a> {
                     tracing::error!(user = self.user, %error, "new tokens cannot be saved");
                 }
             }
-            let now = self.now();
-            if now - asked_at > SAVE_FOR {
+            if self.shared.clock.steady().saturating_sub(since) > SAVE_FOR {
                 return Some(Err(TokenError::Unavailable));
             }
-            if !may_repeat(this.first_try_at, now) {
+            if !self.may_repeat(this.first_try_at) {
                 // Nobody waits longer, but this goes on.
                 self.tell.send_replace(Some(Err(TokenError::Unavailable)));
             }

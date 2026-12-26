@@ -1,3 +1,4 @@
+use base64::prelude::{Engine, BASE64_STANDARD_NO_PAD, BASE64_URL_SAFE_NO_PAD};
 use mongodb::bson::{doc, Document};
 
 use crate::logs;
@@ -27,6 +28,17 @@ fn sent(world: &World, name: &str) -> Vec<String> {
     fields.filter(|(key, _)| key == name).map(|f| f.1).collect()
 }
 
+/// The secret as it is, and in the ways it could be written without hiding it.
+fn forms(secret: &str) -> [String; 4] {
+    let hex = secret.bytes().map(|byte| format!("{byte:02x}")).collect();
+    [
+        secret.to_string(),
+        BASE64_STANDARD_NO_PAD.encode(secret),
+        BASE64_URL_SAFE_NO_PAD.encode(secret),
+        hex,
+    ]
+}
+
 #[tokio::test]
 async fn the_database_and_the_logs_hold_no_readable_secret() {
     logs::collect();
@@ -39,24 +51,28 @@ async fn the_database_and_the_logs_hold_no_readable_secret() {
     let login = under_way.open("/auth/start").await.to();
     let state = login.query_pairs().find(|(name, _)| name == "state");
     let state = state.unwrap().1.into_owned();
+    let mut secrets: Vec<String> = under_way.cookies.values().cloned().collect();
+    assert_eq!(secrets.len(), 1, "the cookie of the login");
     let before = everything(&world).await;
     let back = world.fake.approve(USER, &login);
     under_way.open(back.as_str()).await;
 
-    let mut secrets = world.fake.issued();
+    secrets.extend(world.fake.issued());
     secrets.extend(sent(&world, "code_verifier"));
     secrets.extend(done.cookies.values().cloned());
     secrets.extend(under_way.cookies.values().cloned());
     secrets.extend([state, CLIENT_SECRET.to_string()]);
-    assert!(secrets.len() >= 12, "{}", secrets.len());
+    assert!(secrets.len() >= 13, "{}", secrets.len());
 
     let stored = before + &everything(&world).await;
     assert!(stored.contains("logins: ") && stored.contains("sessions: "));
     assert!(stored.contains("connections: "));
     let logs = logs::all();
     for secret in &secrets {
-        assert!(!stored.contains(secret), "{secret} is in the database");
-        assert!(!logs.contains(secret), "{secret} is in the logs");
+        for form in forms(secret) {
+            assert!(!stored.contains(&form), "{secret} is in the database");
+            assert!(!logs.contains(&form), "{secret} is in the logs");
+        }
     }
     assert!(!stored.contains("mail.example"), "nobody needs the email");
 }

@@ -16,7 +16,8 @@ pub(super) const COLLECTION: &str = "connections";
 pub(crate) struct Connection {
     #[serde(rename = "_id")]
     pub user: String,
-    /// New with every pair, so a write can say which one it is about.
+    /// New with every pair and when the tokens are removed, so a write can say
+    /// which ones it is about.
     pub pair: ObjectId,
     /// None once Cirrus has said that the access was removed.
     pub tokens: Option<SealedTokens>,
@@ -28,6 +29,7 @@ pub(crate) struct SealedTokens {
     pub access: String,
     pub refresh: String,
     expires_at: BsonDateTime,
+    refresh_at: BsonDateTime,
 }
 
 /// What is known about the tries to refresh this pair.
@@ -38,6 +40,9 @@ pub(crate) struct Marks {
     first_try_at: Option<BsonDateTime>,
     /// Nobody may send it before this time.
     next_try_at: Option<BsonDateTime>,
+    /// When a token that looked good was last replaced, because Cirrus did not
+    /// take it. This one is kept when the pair changes.
+    forced_at: Option<BsonDateTime>,
 }
 
 fn time(at: BsonDateTime) -> DateTime<Utc> {
@@ -45,10 +50,23 @@ fn time(at: BsonDateTime) -> DateTime<Utc> {
 }
 
 impl Marks {
-    pub fn new(first_try_at: Option<DateTime<Utc>>, next_try_at: DateTime<Utc>) -> Self {
+    pub fn new(
+        first_try_at: Option<DateTime<Utc>>,
+        next_try_at: DateTime<Utc>,
+        forced_at: Option<DateTime<Utc>>,
+    ) -> Self {
         Marks {
             first_try_at: first_try_at.map(bson_date),
             next_try_at: Some(bson_date(next_try_at)),
+            forced_at: forced_at.map(bson_date),
+        }
+    }
+
+    /// For the pair that comes after this one.
+    pub fn of_next_pair(&self) -> Self {
+        Marks {
+            forced_at: self.forced_at,
+            ..Marks::default()
         }
     }
 
@@ -59,6 +77,10 @@ impl Marks {
     pub fn next_try_at(&self) -> Option<DateTime<Utc>> {
         self.next_try_at.map(time)
     }
+
+    pub fn forced_at(&self) -> Option<DateTime<Utc>> {
+        self.forced_at.map(time)
+    }
 }
 
 impl From<Marks> for Bson {
@@ -67,31 +89,42 @@ impl From<Marks> for Bson {
         Bson::Document(doc! {
             "first_try_at": marks.first_try_at,
             "next_try_at": marks.next_try_at,
+            "forced_at": marks.forced_at,
         })
     }
 }
 
 impl SealedTokens {
-    pub fn new(access: String, refresh: String, expires_at: DateTime<Utc>) -> Self {
+    pub fn new(
+        access: String,
+        refresh: String,
+        expires_at: DateTime<Utc>,
+        refresh_at: DateTime<Utc>,
+    ) -> Self {
         SealedTokens {
             access,
             refresh,
             expires_at: bson_date(expires_at),
+            refresh_at: bson_date(refresh_at),
         }
     }
 
     pub fn expires_at(&self) -> DateTime<Utc> {
         time(self.expires_at)
     }
+
+    pub fn refresh_at(&self) -> DateTime<Utc> {
+        time(self.refresh_at)
+    }
 }
 
 impl Connection {
-    pub fn new(user: &str, tokens: SealedTokens) -> Self {
+    pub fn new(user: &str, tokens: SealedTokens, marks: Marks) -> Self {
         Connection {
             user: user.to_string(),
             pair: ObjectId::new(),
             tokens: Some(tokens),
-            marks: Marks::default(),
+            marks,
         }
     }
 }
@@ -111,7 +144,8 @@ impl Store {
         Ok(())
     }
 
-    /// After a refresh: false when the user no longer has the pair `old`.
+    /// After a refresh: false when the user no longer has the pair `old`, so
+    /// also when it was removed.
     pub(crate) async fn replace_connection(
         &self,
         old: ObjectId,
@@ -141,7 +175,12 @@ impl Store {
     /// the user no longer has this pair.
     pub(crate) async fn remove_tokens(&self, seen: &Connection) -> Result<bool, StoreError> {
         let same_pair = doc! { "_id": &seen.user, "pair": seen.pair };
-        let removed = doc! { "tokens": null, "marks": Marks::default() };
+        // A new `pair`, or a refresh that ends late could write over this.
+        let removed = doc! {
+            "pair": ObjectId::new(),
+            "tokens": null,
+            "marks": Marks::default(),
+        };
         let rows = self.connections();
         let update = rows.update_one(same_pair, doc! { "$set": removed });
         let done = limited(async { update.await }).await?;

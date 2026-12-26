@@ -4,6 +4,7 @@
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 use tradinx_core::{AccountId, InstrumentId, OrderState, Product, Side};
 
 use crate::number;
@@ -359,10 +360,13 @@ pub struct ServerMetadata {
 pub struct TokenAnswer {
     pub access_token: String,
     pub refresh_token: String,
-    pub expires_in: u64,
-    /// Separated by spaces. A pair without it is still a good pair.
+    /// A number of seconds. A pair works only once, so it is not thrown away
+    /// when this or the scope is something else.
     #[serde(default)]
-    pub scope: String,
+    pub expires_in: Value,
+    /// Separated by spaces.
+    #[serde(default)]
+    pub scope: Value,
 }
 
 /// A refusal of the token address. Its description may repeat a token, so it is

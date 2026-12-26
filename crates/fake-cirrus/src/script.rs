@@ -14,7 +14,8 @@ use crate::reply::{check_slice_reason, oauth_status_of, status_of};
 ///
 /// `DropAnswerAfterPlacing`, `SlowAnswer`, `HoldAnswer` and `RefuseTimes` fit
 /// a place, an exit or a cancel; `RefuseCancel` and `UnknownCancel` a cancel;
-/// `LoseTokens`, `HoldTokens` and `RefuseTokens` a request for tokens; the
+/// `LoseTokens`, `HoldTokens`, `OddLife` and `RefuseTokens` a request for
+/// tokens; the
 /// others a place or an exit. A code or reason that the API does not have
 /// panics.
 ///
@@ -50,6 +51,9 @@ pub enum Behaviour {
     LoseTokens,
     /// Give out the tokens, and answer when the gate is opened.
     HoldTokens(Gate),
+    /// Give out tokens with this `expires_in`, or without one. They work as long
+    /// as any others.
+    OddLife(Option<serde_json::Value>),
     /// Refuse this many requests for tokens with this error. Nothing is done.
     RefuseTokens { error: &'static str, times: u32 },
     /// Every token stops working, at once.
@@ -75,9 +79,10 @@ impl Behaviour {
             Behaviour::RefuseCancel { .. } | Behaviour::UnknownCancel { .. } => {
                 kind == Kind::Cancel
             }
-            Behaviour::LoseTokens | Behaviour::HoldTokens(_) | Behaviour::RefuseTokens { .. } => {
-                kind == Kind::Tokens
-            }
+            Behaviour::LoseTokens
+            | Behaviour::HoldTokens(_)
+            | Behaviour::OddLife(_)
+            | Behaviour::RefuseTokens { .. } => kind == Kind::Tokens,
             _ => kind == Kind::Order,
         }
     }

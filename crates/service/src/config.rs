@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::{env, fmt};
 
+use axum::http::HeaderName;
 use tradinx_core::Secret;
 use url::Url;
 
@@ -24,6 +25,9 @@ pub struct Config {
     /// 64 hex characters, for `Sealer::from_hex`.
     pub token_key: Secret,
     pub listen: SocketAddr,
+    /// The header that the proxy in front always sets to the address of the
+    /// client.
+    pub client_ip_header: Option<HeaderName>,
 }
 
 impl Config {
@@ -42,6 +46,7 @@ impl Config {
         let site_url = "TRADINX_SITE_URL";
         let token_key = "TRADINX_TOKEN_KEY";
         let listen = "TRADINX_LISTEN";
+        let client_ip_header = "TRADINX_CLIENT_IP_HEADER";
         Ok(Config {
             mongodb_uri: checked(mongodb_uri, required(mongodb_uri)?, is_mongodb_uri)?,
             mongodb_db: or_default("TRADINX_MONGODB_DB", DEFAULT_MONGODB_DB),
@@ -54,6 +59,10 @@ impl Config {
             listen: or_default(listen, DEFAULT_LISTEN)
                 .parse()
                 .map_err(|_| ConfigError::Bad(listen))?,
+            client_ip_header: read(client_ip_header)
+                .map(|name| name.parse())
+                .transpose()
+                .map_err(|_| ConfigError::Bad(client_ip_header))?,
         })
     }
 }

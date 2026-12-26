@@ -60,8 +60,10 @@ fn field(query: Option<&str>, name: &str) -> Option<String> {
 
 async fn start(State(login): State<Login>, request: Request) -> Response {
     let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
-    let address = address_of(peer.map(|peer| peer.0), request.headers());
-    let now = login.shared.parts.clock.now();
+    let parts = &login.shared.parts;
+    let header = parts.client_ip_header.as_ref();
+    let address = address_of(peer.map(|peer| peer.0), request.headers(), header);
+    let now = parts.clock.now();
     if !login.shared.starts.allows(address, now) {
         let wait = (header::RETRY_AFTER, WAIT_SECONDS.to_string());
         return answer(StatusCode::TOO_MANY_REQUESTS, vec![wait]);

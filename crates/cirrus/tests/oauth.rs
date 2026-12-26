@@ -95,7 +95,7 @@ async fn a_login_gives_tokens_that_name_the_user() {
     let profile = client(fake.url()).profile(&pair.access).await.unwrap();
 
     assert_eq!(profile.username, USER);
-    assert_eq!(pair.lasts, Duration::from_secs(86_400));
+    assert_eq!(pair.lasts, Some(Duration::from_secs(86_400)));
     assert_eq!(pair.scopes, ["read", "orders"]);
 }
 
@@ -239,6 +239,33 @@ async fn a_pair_is_taken_without_the_fields_nobody_needs() {
 
     assert_eq!(pair.refresh.expose(), "b");
     assert_eq!(format!("{pair:?}").matches("***").count(), 2);
+}
+
+/// A pair works only once, so an odd field is no reason to throw it away.
+#[tokio::test]
+async fn an_odd_life_or_scope_does_not_cost_the_pair() {
+    let cases = [
+        ("", None),
+        (r#","expires_in":null,"scope":null"#, None),
+        (r#","expires_in":"soon","scope":["read"]"#, None),
+        (r#","expires_in":"60""#, None),
+        (r#","expires_in":0"#, None),
+        (r#","expires_in":0.5"#, None),
+        (r#","expires_in":-60"#, None),
+        (r#","expires_in":1e300"#, None),
+        (r#","expires_in":60.5"#, Some(60)),
+        (r#","expires_in":60"#, Some(60)),
+    ];
+    for (fields, lasts) in cases {
+        let body = format!(r#"{{"access_token":"a","refresh_token":"b"{fields}}}"#);
+        let token = Server::start(answer("200 OK", &body)).await;
+        let app = app_with_token_address(&token.url).await;
+
+        let pair = app.refresh(&Secret::new("c"), LIMIT).await.unwrap();
+
+        assert_eq!(pair.lasts, lasts.map(Duration::from_secs), "{fields}");
+        assert!(pair.scopes.is_empty());
+    }
 }
 
 #[tokio::test]

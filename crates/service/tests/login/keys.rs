@@ -1,0 +1,74 @@
+//! Our own keys are wrong. That is the same for every user, so asking for each
+//! of them only makes noise.
+
+use tradinx::tokens::TokenError;
+use tradinx_fake_cirrus::Behaviour;
+
+use crate::world::{World, DAY, HOUR, MINUTE, OTHER_USER, USER};
+
+fn wrong_keys(world: &World, times: u32) {
+    let error = "invalid_client";
+    world.fake.script(Behaviour::RefuseTokens { error, times });
+}
+
+#[tokio::test]
+async fn wrong_keys_are_tried_once_a_minute_for_all_users() {
+    let world = World::new("keys_all_users").await;
+    for user in [USER, OTHER_USER] {
+        world.logged_in(user).await;
+    }
+    world.time.pass(DAY);
+    wrong_keys(&world, u32::MAX);
+
+    for minute in 1..=3 {
+        for _ in 0..2 {
+            for user in [USER, OTHER_USER] {
+                let token = world.tokens.get(user).await;
+                assert_eq!(token, Err(TokenError::Unavailable));
+            }
+        }
+        assert_eq!(world.refreshes().len(), minute);
+        world.time.pass(MINUTE - 1);
+        assert!(world.tokens.get(OTHER_USER).await.is_err());
+        assert_eq!(world.refreshes().len(), minute, "after 59 seconds");
+        world.time.pass(1);
+    }
+
+    world.fake.clear_script();
+    for user in [USER, OTHER_USER] {
+        let token = world.get(user).await;
+        assert!(world.works(&token).await);
+    }
+}
+
+/// Also when it is not the first try.
+#[tokio::test]
+async fn wrong_keys_after_a_lost_answer_wait_too() {
+    let world = World::new("keys_after_loss").await;
+    world.logged_in(USER).await;
+    let old = world.newest_access();
+    world.time.pass(23 * HOUR + MINUTE);
+    world.fake.script(Behaviour::LoseTokens);
+    wrong_keys(&world, u32::MAX);
+
+    assert_eq!(world.get(USER).await, old);
+
+    assert_eq!(world.refreshes().len(), 2);
+}
+
+#[tokio::test]
+async fn a_good_token_is_given_out_while_the_keys_are_wrong() {
+    let world = World::with_still_time("keys_good_token").await;
+    for user in [USER, OTHER_USER] {
+        world.logged_in(user).await;
+    }
+    world.time.pass(23 * HOUR + MINUTE);
+    wrong_keys(&world, u32::MAX);
+
+    for user in [USER, OTHER_USER] {
+        let token = world.get(user).await;
+        assert!(world.works(&token).await);
+    }
+
+    assert_eq!(world.refreshes().len(), 1);
+}

@@ -171,7 +171,7 @@ fn login_answers() -> [Sample; 2] {
     let tokens = TokenAnswer {
         access_token: "x".into(),
         refresh_token: "x".into(),
-        expires_in: 1,
+        expires_in: 1.into(),
         scope: "x".into(),
     };
     let metadata = ServerMetadata {

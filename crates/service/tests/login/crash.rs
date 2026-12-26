@@ -15,7 +15,7 @@ async fn killed_before_the_answer(world: &World) {
     world.fake.script(Behaviour::HoldTokens(gate.clone()));
     doomed.get(USER);
     gate.reached().await;
-    doomed.kill();
+    doomed.kill().await;
 }
 
 #[tokio::test]
@@ -69,7 +69,7 @@ async fn a_crash_before_the_save_is_made_good() {
     let turn = world.db.fail("alwaysOn", "update", how).await;
     gate.open();
     world.db.until_failed(&turn).await;
-    doomed.kill();
+    doomed.kill().await;
     world.db.stop_failing(turn).await;
     assert!(call.await.is_err(), "it was killed");
     let lost = world.newest_access();
@@ -100,7 +100,7 @@ async fn whoever_waits_for_a_killed_copy_takes_over() {
 
     doomed.get(USER);
     gate.reached().await;
-    doomed.kill();
+    doomed.kill().await;
     let token = waiting.await.unwrap().unwrap();
     world.db.stop_failing(turn).await;
 
