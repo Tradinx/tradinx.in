@@ -113,6 +113,9 @@ impl Desk {
         fake.add_instrument(FakeInstrument::new(SMALL, 50, PRICE));
         fake.add_instrument(FakeInstrument {
             exchange: "MCX".into(),
+            kind: Some("FUTCOM".into()),
+            underlying_symbol: Some("COPPER".into()),
+            expiry: Some("2027-01-29".into()),
             ..FakeInstrument::new(COPPER, LOT, PRICE)
         });
         let store = world.db.store.clone();
@@ -294,14 +297,19 @@ impl Desk {
     }
 
     pub async fn follow(&self) {
-        self.renew_lease().await;
-        follow_entries(&self.ctx, true).await;
+        self.follow_all(true).await;
     }
 
     /// The same while the feed is lost.
     pub async fn follow_without_feed(&self) {
+        self.follow_all(false).await;
+    }
+
+    async fn follow_all(&self, is_feed_ready: bool) {
         self.renew_lease().await;
-        follow_entries(&self.ctx, false).await;
+        for row in &self.setup().await.followers {
+            follow_entries(&self.ctx, &row.account, is_feed_ready).await;
+        }
     }
 
     /// Follows the entries once a second, for so long.
@@ -319,6 +327,11 @@ impl Desk {
 
     pub fn cancels(&self) -> usize {
         self.requests_to("DELETE", "/v1/orders/").len()
+    }
+
+    /// The requests for what an instrument is.
+    pub fn lookups(&self) -> usize {
+        self.requests_to("GET", "/v1/instruments/").len()
     }
 
     pub fn reads(&self) -> usize {

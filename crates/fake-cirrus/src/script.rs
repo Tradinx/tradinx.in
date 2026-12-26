@@ -29,6 +29,11 @@ pub enum Behaviour {
     HoldAnswer(Gate),
     /// Refuse this many requests with this error code. Nothing is done.
     RefuseTimes { code: &'static str, times: u32 },
+    /// Read an instrument or an order book now, and answer when the gate is
+    /// opened.
+    HoldRead(Gate),
+    /// Refuse this many of those reads with this error code.
+    RefuseReads { code: &'static str, times: u32 },
     /// The orders stay open at the broker.
     RestUnfilled,
     /// Each order fills at most this many units and stays partly open.
@@ -78,6 +83,8 @@ pub enum Kind {
     /// A place or an exit.
     Order,
     Cancel,
+    /// Of an instrument or an order book.
+    Read,
     Tokens,
     Stream,
     /// A set of snapshots, at the start of a stream or after a `resync`.
@@ -94,6 +101,7 @@ impl Behaviour {
             Behaviour::RefuseCancel { .. } | Behaviour::UnknownCancel { .. } => {
                 kind == Kind::Cancel
             }
+            Behaviour::HoldRead(_) | Behaviour::RefuseReads { .. } => kind == Kind::Read,
             Behaviour::LoseTokens
             | Behaviour::HoldTokens(_)
             | Behaviour::OddLife(_)
@@ -109,7 +117,7 @@ impl Behaviour {
     /// Stops a test that scripts what the API cannot do.
     pub(crate) fn check(&self) {
         match self {
-            Behaviour::RefuseTimes { code, .. } => {
+            Behaviour::RefuseTimes { code, .. } | Behaviour::RefuseReads { code, .. } => {
                 status_of(code);
             }
             Behaviour::RefuseTokens { error, .. } => {
@@ -131,6 +139,7 @@ impl Behaviour {
 fn times_left(behaviour: &mut Behaviour) -> Option<&mut u32> {
     match behaviour {
         Behaviour::RefuseTimes { times, .. }
+        | Behaviour::RefuseReads { times, .. }
         | Behaviour::RefuseTokens { times, .. }
         | Behaviour::CloseStream { times, .. }
         | Behaviour::OddSnapshot { times } => Some(times),

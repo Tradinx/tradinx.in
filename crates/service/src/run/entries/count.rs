@@ -6,7 +6,7 @@ use super::super::{Ctx, NoticeKind};
 use super::answer::Answer;
 use super::counted::{updated, why_unfilled, Change, Situation};
 use super::matching::match_entry;
-use super::save::{find, is_waiting, Tries};
+use super::save::{find, Tries};
 use crate::store::StoreError;
 
 /// Counts what is known about the orders of an entry, and with it the answer to
@@ -43,13 +43,11 @@ async fn count_once(ctx: &Ctx, copy_id: &str, answer: Option<&Answer>) -> Result
         return Ok(before);
     }
     let book = book_of(ctx, &before).await?;
-    let open = ctx.store.open_copies(&ctx.user).await?;
     let instrument = &before.key.instrument;
     let situation = Situation {
         copy: &before,
         book: &book,
         setup: setup.as_ref(),
-        open: &open,
         multiplier: ctx.known.multiplier(&before.follower, instrument),
         now,
     };
@@ -69,10 +67,9 @@ async fn book_of(ctx: &Ctx, copy: &Copy) -> Result<Book, StoreError> {
 async fn save(ctx: &Ctx, read: &Situation<'_>, change: &Change) -> Result<(), StoreError> {
     let (store, lease, user) = (&ctx.store, &ctx.lease, &ctx.user);
     let copies = (read.copy, &change.copy);
-    let is_late = !is_waiting(read.book, read.copy);
     match (&change.book, read.setup) {
         // The exit depends on the setup, so it must not change meanwhile.
-        (Some(book), Some(setup)) if is_late => {
+        (Some(book), Some(setup)) if change.is_late => {
             let exit = change.exit.as_ref();
             let save = store.save_late_fill(lease, user, setup, copies, book, exit);
             save.await

@@ -9,11 +9,14 @@ use serde_json::json;
 use serde_json::value::RawValue;
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::model::FakeAccount;
 use crate::script::{take, Behaviour, Kind};
 use crate::world::World;
 
 /// The login is missing, wrong or was ended.
 pub const CLOSE_NO_ACCESS: u16 = 4001;
+/// There was no login in time.
+pub const CLOSE_NO_LOGIN: u16 = 4002;
 
 /// One thing that happens to an open stream.
 pub enum Out {
@@ -31,6 +34,9 @@ pub enum Out {
 
 struct Open {
     user: String,
+    token: String,
+    /// It asked for positions whenever the price moves.
+    has_live_pnl: bool,
     queue: UnboundedSender<Out>,
 }
 
@@ -48,6 +54,8 @@ pub struct Streams {
     pub opened_at: Vec<Instant>,
     pub sent: Vec<Sent>,
     pub pongs: usize,
+    /// How many sets of snapshots there were.
+    sets: usize,
     /// True while changes are not told.
     pub is_held: bool,
     /// The last text that was told of each order, by tag, and of the positions
@@ -56,25 +64,35 @@ pub struct Streams {
 }
 
 impl Streams {
-    pub fn add(&mut self, user: &str, queue: UnboundedSender<Out>) {
+    pub fn add(&mut self, user: &str, token: &str, queue: UnboundedSender<Out>) {
         self.open.push(Open {
             user: user.into(),
+            token: token.into(),
+            has_live_pnl: false,
             queue,
         });
     }
 
-    pub fn tell(&mut self, user: &str, out: impl Fn() -> Out) {
+    /// The stream with this queue wants every move of the price.
+    pub fn subscribe(&mut self, queue: &UnboundedSender<Out>) {
+        let mut open = self.open.iter_mut();
+        if let Some(open) = open.find(|open| open.queue.same_channel(queue)) {
+            open.has_live_pnl = true;
+        }
+    }
+
+    fn tell_some(&mut self, is_meant: impl Fn(&Open) -> bool, out: impl Fn() -> Out) {
         // One that ended does not take anything.
         self.open
-            .retain(|open| open.user != user || open.queue.send(out()).is_ok());
+            .retain(|open| !is_meant(open) || open.queue.send(out()).is_ok());
+    }
+
+    pub fn tell(&mut self, user: &str, out: impl Fn() -> Out) {
+        self.tell_some(|open| open.user == user, out);
     }
 
     fn tell_all(&mut self, out: impl Fn() -> Out) {
         self.open.retain(|open| open.queue.send(out()).is_ok());
-    }
-
-    pub fn close(&mut self, user: &str, code: u16) {
-        self.tell(user, || Out::Close(code));
     }
 
     pub fn close_all(&mut self, code: u16) {
@@ -117,6 +135,17 @@ fn message(name: &str, account: &str, kind: Option<&str>, data: &str) -> String 
     })
 }
 
+/// Another order for each number, and always the same for the same one.
+fn shuffled(mut rest: Vec<String>, number: usize) -> Vec<String> {
+    let mut all = Vec::new();
+    let mut number = number;
+    while !rest.is_empty() {
+        all.push(rest.remove(number % rest.len()));
+        number = number / 2 + number % 2;
+    }
+    all
+}
+
 impl World {
     /// `order_update` with this row, whatever the order is like now.
     pub fn tell_order(&mut self, account: &str, row: &str) {
@@ -138,10 +167,16 @@ impl World {
         }
         for (account, (user, _)) in self.accounts.clone() {
             let rows = text(&self.position_rows(&account));
-            if rows != "[]" && self.is_news(&format!("positions of {account}"), &rows) {
-                let message = message("portfolio", &account, Some("positions"), &rows);
-                self.streams.tell(&user, || Out::Message(message.clone()));
+            let holds = self.holds(&account);
+            let has_changed = self.is_news(&format!("units of {account}"), &holds);
+            let has_moved = self.is_news(&format!("positions of {account}"), &rows);
+            if rows == "[]" || !(has_changed || has_moved) {
+                continue;
             }
+            let message = message("portfolio", &account, Some("positions"), &rows);
+            let is_meant = |open: &Open| open.user == user && (has_changed || open.has_live_pnl);
+            self.streams
+                .tell_some(is_meant, || Out::Message(message.clone()));
         }
     }
 
@@ -149,7 +184,21 @@ impl World {
         self.streams.told.insert(name.into(), now.into()).as_deref() != Some(now)
     }
 
-    /// Everything that a new stream, or a `resync`, gets.
+    /// Ends the streams whose token does not work any more.
+    pub fn end_refused_streams(&mut self) {
+        let tokens: Vec<_> = self.streams.open.iter().map(|open| &open.token).collect();
+        let refused = tokens
+            .into_iter()
+            .filter(|token| self.user_of(token).is_none());
+        let refused: Vec<_> = refused.cloned().collect();
+        self.streams.tell_some(
+            |open| refused.contains(&open.token),
+            || Out::Close(CLOSE_NO_ACCESS),
+        );
+    }
+
+    /// Everything that a new stream, or a `resync`, gets. What is between the
+    /// first and the last message comes in another order each time.
     pub fn snapshots(&mut self, user: &str, is_new: bool) -> Vec<Out> {
         let behaviour = take(&mut self.script, Kind::Snapshots);
         let mut all = Vec::new();
@@ -160,32 +209,44 @@ impl World {
             all.push(Out::Skip);
         }
         let is_odd = matches!(behaviour, Some(Behaviour::OddSnapshot { .. }));
-        for account in self.accounts_of(user) {
-            let id = &account.id;
-            if !account.can_trade() {
-                let missing = json!({
-                    "type": "missing", "account": id, "code": "no_session", "reason": "x",
-                });
-                all.push(Out::Message(missing.to_string()));
-                continue;
-            }
-            let orders = if is_odd {
-                "[7]".into()
-            } else {
-                text(&self.order_rows(id))
-            };
-            let orders = message("snapshot", id, Some("orders"), &orders);
-            all.push(Out::Message(orders));
-            let positions = text(&self.position_rows(id));
-            if positions != "[]" {
-                let positions = message("snapshot", id, Some("positions"), &positions);
-                all.push(Out::Message(positions));
-            }
-        }
+        self.streams.sets += 1;
+        let accounts = self.accounts_of(user);
+        let kinds = accounts.flat_map(|account| self.account_snapshots(account, is_odd));
+        let kinds = shuffled(kinds.collect(), self.streams.sets);
+        all.extend(kinds.into_iter().map(Out::Message));
         if !matches!(behaviour, Some(Behaviour::NoSnapshotDone)) {
             all.push(Out::Message(json!({"type": "snapshot_done"}).to_string()));
         }
         all
+    }
+
+    /// One message for each kind of data of an account.
+    fn account_snapshots(&self, account: &FakeAccount, is_odd: bool) -> Vec<String> {
+        let id = &account.id;
+        if !account.can_trade() {
+            let missing = json!({
+                "type": "missing", "account": id, "code": "no_session", "reason": "x",
+            });
+            return vec![missing.to_string()];
+        }
+        let orders = match is_odd {
+            true => "[7]".into(),
+            false => text(&self.order_rows(id)),
+        };
+        let orders = message("snapshot", id, Some("orders"), &orders);
+        let stale = account.stale_kind.map(|kind| {
+            json!({
+                "type": "missing", "account": id, "kind": kind, "code": "stale", "reason": "x",
+            })
+            .to_string()
+        });
+        let rows = text(&self.position_rows(id));
+        let has_positions = rows != "[]" && account.stale_kind != Some("positions");
+        let positions = has_positions.then(|| message("snapshot", id, Some("positions"), &rows));
+        [Some(orders), stale, positions]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     fn hello(&self, user: &str) -> String {

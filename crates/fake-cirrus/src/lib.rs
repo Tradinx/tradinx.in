@@ -11,6 +11,7 @@ mod number;
 mod oauth;
 mod orders;
 mod place;
+mod positions;
 mod reply;
 mod routes;
 mod rows;
@@ -118,7 +119,7 @@ impl FakeCirrus {
         self.world().add_token(user, token);
     }
 
-    /// This token stops working.
+    /// This token stops working, and the streams it opened end.
     pub fn revoke_token(&self, token: &str) {
         self.world().revoke(token);
     }

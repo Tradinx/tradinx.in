@@ -1,9 +1,9 @@
 //! Entries that do not fill or do not show up, and how they are ended.
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
-use tradinx_core::{Copy, CopyKind, CopyState, SkipReason};
+use futures_util::future::join_all;
+use tradinx_core::{AccountId, Copy, CopyKind, CopyState, SkipReason};
 
 use super::super::known::has_passed;
 use super::super::login::with_login;
@@ -19,31 +19,33 @@ const CANCELS_BEFORE_NOTICE: u32 = 3;
 /// How often `settle_entry` tries before it gives the entry back open.
 const SETTLE_ROUNDS: u32 = 3;
 
-/// Looks at every entry that is sent and not over. Call it every second.
-/// `is_feed_ready` says whether the feed tells all changes at the moment.
-/// While it does not, the order books are read.
-pub async fn follow_entries(ctx: &Ctx, is_feed_ready: bool) {
-    count_missed(ctx).await;
-    let copies = match ctx.store.watched_copies(&ctx.user, ctx.clock.now()).await {
+/// Looks at every entry of one account that is sent and not over. Call it every
+/// second for each account, without waiting for the calls for the others: one
+/// that Cirrus answers slowly must not hold up the rest. Two calls for the same
+/// account at once do no harm.
+///
+/// `is_feed_ready` says whether the feed tells all changes at the moment. While
+/// it does not, the order book is read.
+pub async fn follow_entries(ctx: &Ctx, account: &AccountId, is_feed_ready: bool) {
+    count_missed(ctx, account).await;
+    let (store, now) = (&ctx.store, ctx.clock.now());
+    let copies = match store.watched_copies(&ctx.user, account, now).await {
         Ok(copies) => copies,
         Err(error) => {
-            tracing::error!(%error, "the open entries were not read");
+            tracing::error!(account = account.0, %error, "the open entries were not read");
             return;
         }
     };
     let entries: Vec<_> = copies.into_iter().filter(is_followed).collect();
-    if !is_feed_ready {
-        read_all(ctx, &entries).await;
+    if !is_feed_ready && !entries.is_empty() {
+        read_when_due(ctx, account).await;
     }
-    let follow = entries.iter().map(|copy| follow_one(ctx, copy));
-    for (copy, result) in entries
-        .iter()
-        .zip(futures_util::future::join_all(follow).await)
-    {
-        if let Err(error) = result {
+    join_all(entries.iter().map(|copy| async move {
+        if let Err(error) = follow_one(ctx, copy).await {
             tracing::error!(copy = copy.id, %error, "an entry was not followed");
         }
-    }
+    }))
+    .await;
 }
 
 /// An entry that may have been placed and is not over.
@@ -52,13 +54,11 @@ fn is_followed(copy: &Copy) -> bool {
     is_entry && matches!(copy.state, CopyState::Sent | CopyState::Unknown)
 }
 
-async fn read_all(ctx: &Ctx, entries: &[Copy]) {
-    let accounts: BTreeSet<_> = entries.iter().map(|copy| &copy.follower).collect();
+async fn read_when_due(ctx: &Ctx, account: &AccountId) {
     let (every, now) = (ctx.timings.read_every, ctx.clock.now());
-    let due = accounts
-        .into_iter()
-        .filter(|account| ctx.known.read_now(account, every, now));
-    futures_util::future::join_all(due.map(|account| read_orders(ctx, account))).await;
+    if ctx.known.read_now(account, every, now) {
+        read_orders(ctx, account).await;
+    }
 }
 
 async fn follow_one(ctx: &Ctx, copy: &Copy) -> Result<(), StoreError> {
@@ -116,23 +116,25 @@ async fn cancel_when_due(ctx: &Ctx, copy: &Copy, open: &[OpenOrder]) -> Result<(
 }
 
 /// True when every cancel was taken. Otherwise the orders must be read again:
-/// they may have filled, or be cancelled already.
+/// they may have filled, or be cancelled already. The orders of one entry do not
+/// wait for each other.
 async fn cancel(ctx: &Ctx, copy: &Copy, open: &[OpenOrder]) -> bool {
+    let cancels = open.iter().map(|order| cancel_one(ctx, copy, order));
+    join_all(cancels).await.into_iter().all(|is_taken| is_taken)
+}
+
+async fn cancel_one(ctx: &Ctx, copy: &Copy, order: &OpenOrder) -> bool {
     let (cirrus, instrument) = (&ctx.cirrus, &copy.key.instrument);
-    let mut is_taken = true;
-    for order in open {
-        let call = |token| async move {
-            let (id, units) = (&order.order_id, order.units);
-            cirrus
-                .cancel(&token, &copy.follower, instrument, id, units)
-                .await
-        };
-        if let Err(error) = with_login(ctx, call).await {
-            tracing::warn!(copy = copy.id, %error, "an entry was not cancelled");
-            is_taken = false;
-        }
+    let call = |token| async move {
+        let (id, units) = (&order.order_id, order.units);
+        let cancel = cirrus.cancel(&token, &copy.follower, instrument, id, units);
+        cancel.await
+    };
+    let result = with_login(ctx, call).await;
+    if let Err(error) = &result {
+        tracing::warn!(copy = copy.id, %error, "an entry was not cancelled");
     }
-    is_taken
+    result.is_ok()
 }
 
 /// After this the entry no longer holds up an exit. Its orders are still looked
@@ -148,7 +150,9 @@ async fn give_up(ctx: &Ctx, copy: &Copy) -> Result<(), StoreError> {
         state: CopyState::Unknown,
         ..copy.clone()
     };
-    if end(ctx, &copy, &unknown).await? == unknown {
+    let saved = end(ctx, &copy, &unknown).await?;
+    // Two calls at once can both see it end.
+    if saved == unknown && ctx.known.is_first_give_up(&copy.id) {
         ctx.tell(&unknown, NoticeKind::UnknownResult);
     }
     Ok(())

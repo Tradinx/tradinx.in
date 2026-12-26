@@ -90,9 +90,9 @@ pub fn instrument(world: &World, id: &str) -> Result<Reply, Reply> {
         instrument_token: &found.id,
         tradingsymbol: &found.id,
         exchange: &found.exchange,
-        instrument: None,
-        underlying_symbol: None,
-        expiry: None,
+        instrument: found.kind.as_deref(),
+        underlying_symbol: found.underlying_symbol.as_deref(),
+        expiry: found.expiry.as_deref(),
         lot_size: found.lot_size,
         tick_size: found.tick_size,
         freeze_qty: found.freeze_qty,
@@ -196,7 +196,18 @@ struct Amended<'a> {
     account: &'a str,
     order_id: &'a str,
     status: &'static str,
-    message: Option<String>,
+    message: Option<&'a str>,
+    reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    split_orders: Vec<PartRow<'a>>,
+}
+
+/// One of the orders that the broker made out of the named one.
+#[derive(Serialize)]
+struct PartRow<'a> {
+    order_id: &'a str,
+    status: &'static str,
+    message: Option<&'a str>,
     reason: Option<&'static str>,
 }
 
@@ -204,35 +215,57 @@ fn invalid(message: &str, field: &str) -> Reply {
     failure("invalid_request", message, Some(field))
 }
 
-/// The one order the cancel names, checked as far as the API checks it.
+/// True for an order that the broker made out of the one with this ID.
+fn is_part_of(order: &FakeOrder, id: &str) -> bool {
+    let placed = order.split_from.as_ref();
+    placed.is_some_and(|from| from.order_id.as_deref() == Some(id))
+}
+
+/// The open orders the cancel is for, checked as far as the API checks it. It
+/// is one, or every open part of one that the broker has split.
 fn cancellable(
     world: &World,
     user: &str,
     id: &str,
     query: &HashMap<String, String>,
-) -> Result<usize, Reply> {
+) -> Result<Vec<usize>, Reply> {
     let (Some(account), Some(instrument)) = (query.get("account"), query.get("instrument_token"))
     else {
         return Err(failure("invalid_query", "a parameter is missing", None));
     };
     world.owned(user, account)?;
-    let index = match matching(world, user, id, Some(account))[..] {
-        [index] if &world.orders[index].instrument == instrument => index,
-        _ => return Err(invalid("not one order of this account", "order_id")),
+    let own = matching(world, user, id, Some(account));
+    let orders = world.orders.iter().enumerate();
+    let parts = orders.filter(|(_, order)| order.account == *account && is_part_of(order, id));
+    let parts: Vec<_> = parts.map(|(index, _)| index).collect();
+    let all = match own[..] {
+        [] if !parts.is_empty() => parts,
+        [_] => own,
+        _ => vec![],
     };
-    let order = &world.orders[index];
+    let is_right = |index: &usize| &world.orders[*index].instrument == instrument;
+    if all.is_empty() || !all.iter().all(is_right) {
+        return Err(invalid("not one order of this account", "order_id"));
+    }
+    let order = &world.orders[all[0]];
     if order.order_id.is_none() {
         return Err(invalid("not yet acknowledged by the broker", "order_id"));
     }
-    if order.state.is_final() {
+    let is_open = |index: &usize| !world.orders[*index].state.is_final();
+    let open: Vec<_> = all.iter().copied().filter(is_open).collect();
+    if open.is_empty() {
         return Err(failure("order_not_open", "the order is finished", None));
     }
     // Not compared with the open units, as the API does not do it either.
+    let placed = match &order.split_from {
+        Some(from) if is_part_of(order, id) => from.quantity,
+        _ => order.quantity,
+    };
     let units: Option<i64> = query.get("quantity").and_then(|q| q.parse().ok());
-    if units.is_none_or(|units| !(1..=order.quantity).contains(&units)) {
+    if units.is_none_or(|units| !(1..=placed).contains(&units)) {
         return Err(invalid("not units of this order", "quantity"));
     }
-    Ok(index)
+    Ok(open)
 }
 
 /// The status and reason of the answer, and whether the order is cancelled.
@@ -255,19 +288,34 @@ pub fn cancel(
     query: &HashMap<String, String>,
     behaviour: Option<&Behaviour>,
 ) -> Result<Reply, Reply> {
-    let index = cancellable(world, user, id, query)?;
-    let account = world.orders[index].account.clone();
+    let all = cancellable(world, user, id, query)?;
+    let account = world.orders[all[0]].account.clone();
     let can_trade = world.owned(user, &account)?.can_trade();
     let (status, reason, done) = verdict(can_trade, behaviour);
-    let order = &mut world.orders[index];
     if done {
-        order.state = OrderState::Cancelled;
+        for index in &all {
+            world.alter(*index, |order| order.state = OrderState::Cancelled);
+        }
     }
-    Ok(success(Amended {
-        account: &account,
+    let message = reason.map(|r| format!("the cancel was not confirmed: {r}"));
+    let first = &world.orders[all[0]];
+    let parts = all.iter().map(|index| &world.orders[*index]);
+    let parts = parts.filter(|order| is_part_of(order, id));
+    let parts = parts.map(|order| PartRow {
         order_id: order.order_id.as_deref().unwrap_or_default(),
         status,
-        message: reason.map(|r| format!("the cancel was not confirmed: {r}")),
+        message: message.as_deref(),
         reason,
+    });
+    Ok(success(Amended {
+        account: &account,
+        order_id: match is_part_of(first, id) {
+            true => id,
+            false => first.order_id.as_deref().unwrap_or_default(),
+        },
+        status,
+        message: message.as_deref(),
+        reason,
+        split_orders: parts.collect(),
     }))
 }

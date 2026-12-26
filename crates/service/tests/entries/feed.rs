@@ -5,6 +5,7 @@ use tradinx_cirrus::{PositionRow, ProductCode};
 use tradinx_core::{CopyState, InstrumentId, OrderState};
 use tradinx_fake_cirrus::{Behaviour, FakeAccount, FakeInstrument, Gate};
 
+use mongodb::bson::doc;
 use rust_decimal_macros::dec;
 
 use crate::desk::*;
@@ -200,27 +201,44 @@ async fn orders_of_others_are_left_alone() {
     assert_eq!(desk.held("F1").await, 0);
 }
 
-/// The database is away for a moment while a fill arrives.
+/// The database is away while a fill arrives, and the feed does not say it
+/// again.
 #[tokio::test]
 async fn a_fill_that_could_not_be_saved_is_counted_later() {
     let desk = Desk::new("save_later", &["F1"]).await;
     let sent = desk.sent(75).await;
     let rows = desk.rows("F1").await;
-    let lost = tradinx::store::Lease {
-        holder: "B".into(),
-        term: 9,
-    };
-    let other = tradinx::run::Parts {
-        lease: lost,
-        ..desk.parts.clone()
-    };
-    // Without the right to write nothing is saved.
-    let without = tradinx::run::Ctx::for_user(&other, USER);
-    take_orders(&without, &account("F1"), &rows, true).await;
-    assert_eq!(desk.copy(&sent[0].id).await.state, CopyState::Sent);
-
+    let db = &desk.world.db;
+    let turn = db
+        .fail("alwaysOn", "update", doc! { "errorCode": 96 })
+        .await;
     take_orders(&desk.ctx, &account("F1"), &rows, true).await;
+    db.stop_failing(turn).await;
+    assert_eq!(desk.copy(&sent[0].id).await.state, CopyState::Sent);
+    let reads = desk.reads();
+
+    desk.follow().await;
+
     assert_eq!(desk.copy(&sent[0].id).await.state, CopyState::Copied);
+    assert_eq!((desk.held("F1").await, desk.waiting().await), (75, 0));
+    assert_eq!(desk.reads(), reads, "it was not read again");
+}
+
+/// An order in the book of F2 has the tag of the entry of F1.
+#[tokio::test]
+async fn a_tag_that_belongs_to_another_account_is_not_counted() {
+    let desk = Desk::new("tag_elsewhere", &["F1", "F2"]).await;
+    let sent = desk.sent(75).await;
+    let book = desk.book().await;
+    let row = tradinx_cirrus::OrderData {
+        account: account("F2"),
+        ..desk.rows("F1").await.remove(0)
+    };
+    desk.update("F2", row).await;
+    for copy in &sent {
+        assert_eq!(desk.copy(&copy.id).await, *copy);
+    }
+    assert_eq!(desk.book().await, book);
 }
 
 #[tokio::test]
@@ -232,7 +250,7 @@ async fn the_factor_of_a_contract_comes_from_the_positions() {
         tradingsymbol: "TEST".into(),
         product: ProductCode::Mis,
         net_qty: 0,
-        average_price: dec!(0),
+        average_price: None,
         multiplier,
         day_pnl: None,
         ltp: None,

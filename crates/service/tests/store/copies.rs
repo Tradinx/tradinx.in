@@ -1,11 +1,12 @@
 use chrono::TimeDelta;
+use mongodb::bson::{doc, Document};
 use rust_decimal_macros::dec;
 use tradinx::store::{Lease, StoreError};
 use tradinx_core::{on_copy_filled, Book, Copy, CopyState, Setup, SetupState, Step};
 
 use crate::mongo::TestDb;
 use crate::samples::{
-    copy, fill, full_copy, now, running, save, saved_book, step, turned_on, USER,
+    account, copy, fill, full_copy, now, running, save, saved_book, step, turned_on, USER,
 };
 
 /// A step with two copies is saved. Gives the book after it and one copy.
@@ -245,16 +246,42 @@ async fn unknown_copies_are_watched_until_the_end_of_the_day() {
         saved.await.unwrap();
     }
     assert_eq!(store.open_copies(USER).await, Ok(vec![]));
-    let watched = store.watched_copies(USER, now()).await;
+    let watched = store.watched_copies(USER, &account("F"), now()).await;
     assert_eq!(watched, Ok(vec![unknown]));
     let tomorrow = now() + TimeDelta::days(1);
-    assert_eq!(store.watched_copies(USER, tomorrow).await, Ok(vec![]));
+    assert_eq!(
+        store.watched_copies(USER, &account("F"), tomorrow).await,
+        Ok(vec![])
+    );
 
     // One that is still open is watched on any day.
     let book = saved_book(&db).await;
     save(&db, &lease, &step(&book, "f2", 25)).await;
-    let watched = store.watched_copies(USER, tomorrow).await.unwrap();
+    let watched = store
+        .watched_copies(USER, &account("F"), tomorrow)
+        .await
+        .unwrap();
     assert_eq!(ids(&watched), ["f2:F:exit", "f2:F:entry"]);
+    let other = store.watched_copies(USER, &account("G"), now()).await;
+    assert_eq!(other, Ok(vec![]));
+}
+
+/// They were saved before the field was there.
+#[tokio::test]
+async fn a_copy_and_a_book_without_the_newer_lists_are_read() {
+    let (db, _, book, copies) = with_copies("older_rows").await;
+    for (collection, field) in [("copies", "copy.refused"), ("books", "book.still_held")] {
+        let rows = db.raw.collection::<Document>(collection);
+        let unset = doc! { "$unset": { field: "" } };
+        let changed = rows.update_many(doc! {}, unset).await.unwrap();
+        assert!(changed.modified_count > 0, "{field}");
+    }
+    assert_eq!(db.store.open_copies(USER).await, Ok(copies));
+    let without = Book {
+        still_held: vec![],
+        ..book
+    };
+    assert_eq!(saved_book(&db).await, without);
 }
 
 #[tokio::test]

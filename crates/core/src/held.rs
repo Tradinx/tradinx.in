@@ -6,7 +6,6 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
 use crate::book::{with_entry, Book, Held, Planned, Waiting};
-use crate::catch_up::late_share;
 use crate::copy::{Copy, CopyKind};
 use crate::exit::{exit_units, share_left, Share};
 use crate::fills::{split, Fill};
@@ -71,9 +70,8 @@ pub fn on_copy_filled(
 /// The same for an entry that has ended in the book, for example because it did
 /// not show up. No exit waited for it, so units that the lead has closed since
 /// are not part of its share. They are owed at once: `catch_up` gives the exit.
-///
-/// `to_come` are the exits of this follower and key that `plan_exit` has not
-/// worked out yet. They still take their part of the share.
+/// What was closed for an exit that `plan_exit` has not worked out yet is still
+/// part of it, because that exit takes it.
 pub fn on_late_fill(
     book: &Book,
     copy: &Copy,
@@ -81,11 +79,10 @@ pub fn on_late_fill(
     average_price: Decimal,
     multiplier: Decimal,
     day: NaiveDate,
-    to_come: &[Copy],
 ) -> Book {
     let total = (filled_units, average_price);
     count_filled(book, copy, total, multiplier, day, |book, opens| {
-        late_share(book, copy, opens, to_come)
+        book.still_held_of(&copy.id, opens)
     })
 }
 
@@ -127,6 +124,7 @@ fn count_filled(
             let row = Held { shares, ..closed };
             book.with_held(opened(&row, copy, opens, price, multiplier))
                 .with_less_waiting(&copy.id, units)
+                .without_filled(copy, filled_units)
         }
     }
 }
@@ -139,7 +137,7 @@ pub fn on_copy_ended(book: &Book, copy_id: &str) -> Book {
     Book {
         waiting: waiting.cloned().collect(),
         exiting: exiting.cloned().collect(),
-        ..book.clone()
+        ..book.with_exit_taken(copy_id)
     }
 }
 
@@ -166,6 +164,7 @@ pub fn plan_exit(book: &Book, copy: &Copy) -> (Book, i64) {
     };
     let (account, key, order_id) = (&copy.follower, &copy.key, &copy.lead_order_id);
     let book = close_shares(book, account, key, copy.side, order_id, share);
+    let book = book.with_exit_taken(&copy.id);
     let held = units_against(&book, account, key, copy.side);
     let kept = book.held_by(account, key).map_or(Decimal::ZERO, shares_sum);
     let planned = book.planned_for(account, order_id);
@@ -332,6 +331,14 @@ fn with_share(
 }
 
 impl Book {
+    /// Nothing of an entry that has filled completely can fill late.
+    fn without_filled(&self, copy: &Copy, filled_units: i64) -> Book {
+        match filled_units >= copy.units {
+            true => self.with_entry_filled(&copy.id),
+            false => self.clone(),
+        }
+    }
+
     fn with_less_waiting(&self, copy_id: &str, filled: i64) -> Book {
         let waiting = self.waiting.iter().map(|row| match row {
             row if row.copy_id == copy_id => Waiting {

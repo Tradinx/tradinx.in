@@ -3,7 +3,7 @@ use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{doc, serialize_to_bson, Bson, Document};
 use mongodb::ClientSession;
 use serde::Serialize;
-use tradinx_core::{Book, Copy, CopyKind, CopyState, Setup};
+use tradinx_core::{AccountId, Book, Copy, CopyKind, CopyState, Setup};
 
 use crate::india;
 
@@ -76,18 +76,19 @@ impl Store {
             .await
     }
 
-    /// The open copies, and with them those of today that are `Unknown`: their
-    /// orders can still show up.
+    /// The open copies of one follower, and with them those of today that are
+    /// `Unknown`: their orders can still show up.
     pub async fn watched_copies(
         &self,
         user: &str,
+        follower: &AccountId,
         now: DateTime<Utc>,
     ) -> Result<Vec<Copy>, StoreError> {
         let today = doc! { "$gte": bson_date(india::midnight(now)) };
         let unknown = doc! { "state": to_bson(&CopyState::Unknown)?, "created_at": today };
         let any = [doc! { "state": is_open()? }, unknown];
-        self.sorted_copies(doc! { "user": user, "$or": any.to_vec() })
-            .await
+        let filter = doc! { "user": user, "copy.follower": &follower.0, "$or": any.to_vec() };
+        self.sorted_copies(filter).await
     }
 
     /// The entries that were given for a fill of the lead, in a fixed order: a

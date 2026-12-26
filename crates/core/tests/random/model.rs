@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use proptest::prelude::*;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
-use tradinx_core::{AccountId, Book, Copy, CopyKind, LeadOrder, PositionKey, Share};
+use tradinx_core::{AccountId, Book, CatchUp, Copy, CopyKind, LeadOrder, PositionKey, Share, Side};
 
 use crate::world::Checked;
 
@@ -121,6 +121,26 @@ pub struct Model {
     rows: BTreeMap<Id, Row>,
     /// Exits that are not settled, by copy ID.
     open: BTreeMap<String, (Id, Close)>,
+    /// Every entry, by copy ID, as if all of it had filled when it was given.
+    entries: BTreeMap<String, Entry>,
+}
+
+/// One entry on its own, with nothing else held.
+struct Entry {
+    id: Id,
+    order: String,
+    /// What the follower should still hold of one lot.
+    of_one_lot: Decimal,
+    /// The exits that were given after it.
+    exits: BTreeSet<String>,
+}
+
+impl Entry {
+    fn take(&mut self, close: &Close) {
+        if let Some((closed, lots)) = close.taken.get(&self.order) {
+            self.of_one_lot -= self.of_one_lot * Decimal::from(*closed) / Decimal::from(*lots);
+        }
+    }
 }
 
 /// One update as the model sees it.
@@ -149,6 +169,7 @@ impl Model {
             done: BTreeSet::new(),
             rows: BTreeMap::new(),
             open: BTreeMap::new(),
+            entries: BTreeMap::new(),
         }
     }
 
@@ -171,6 +192,74 @@ impl Model {
             match exit {
                 Some(copy) => self.check_exit(&id, copy, &change, *is_idle)?,
                 None => self.check_no_exit(&id, &change, *is_idle)?,
+            }
+            let entries = self.entries.values_mut().filter(|entry| entry.id == id);
+            for entry in entries {
+                match exit {
+                    Some(copy) => drop(entry.exits.insert(copy.id.clone())),
+                    None => entry.take(&change.close),
+                }
+            }
+        }
+        let is_entry = |copy: &&Copy| matches!(copy.kind, CopyKind::Entry { .. });
+        for copy in copies.iter().filter(is_entry) {
+            let entry = Entry {
+                id: (copy.follower.clone(), copy.key.clone()),
+                order: copy.lead_order_id.clone(),
+                of_one_lot: Decimal::ONE,
+                exits: BTreeSet::new(),
+            };
+            self.entries.insert(copy.id.clone(), entry);
+        }
+        Ok(())
+    }
+
+    /// Units of an entry that had ended. What they close of the other side does
+    /// not count for the shares.
+    pub fn fill_late(&mut self, copy: &Copy, filled: i64) {
+        let entry = &self.entries[&copy.id];
+        let row = self.rows.entry(entry.id.clone()).or_default();
+        let (side, lots) = (copy.side.sign(), filled / self.lot);
+        let against = match row.lots.signum() == -side {
+            true => lots.min(row.lots.abs()),
+            false => 0,
+        };
+        if against > 0 && against == row.lots.abs() {
+            row.shares.clear();
+        }
+        row.lots += side * lots;
+        let share = entry.of_one_lot * Decimal::from(lots - against);
+        if share > Decimal::ZERO {
+            *row.shares.entry(entry.order.clone()).or_default() += share;
+        }
+    }
+
+    /// Checks what is owed after a late fill, or after the exit that it waited
+    /// for.
+    pub fn check_catch_up(&mut self, id: &Id, is_idle: bool, answer: &CatchUp) -> Checked {
+        let (side, owed) = self
+            .rows
+            .get(id)
+            .map_or((0, Decimal::ZERO), |row| (row.lots.signum(), row.owed()));
+        let is_later = self.is_leaving(id, side);
+        let is_full = self.leads[&id.1].held_side() != side;
+        let is_due = is_full || owed >= Decimal::ONE;
+        match answer {
+            CatchUp::Later => prop_assert!(side != 0 && !is_idle && is_later),
+            CatchUp::Nothing => {
+                prop_assert!(side == 0 || is_idle || !is_later && !is_due, "owes {owed}");
+            }
+            CatchUp::Exit(due) => {
+                prop_assert!(side != 0 && !is_idle && !is_later && is_due, "owes {owed}");
+                let copy = &due.1;
+                prop_assert_eq!(copy.side, if side > 0 { Side::Sell } else { Side::Buy });
+                let close = Close {
+                    order: String::new(),
+                    side,
+                    taken: BTreeMap::new(),
+                    is_full,
+                };
+                self.open.insert(copy.id.clone(), (id.clone(), close));
             }
         }
         Ok(())
@@ -278,6 +367,11 @@ impl Model {
     /// Checks the units of an exit and counts what filled.
     pub fn settle_exit(&mut self, copy: &Copy, sent: i64, filled: i64) -> Checked {
         let (id, close) = self.open.remove(&copy.id).unwrap();
+        for entry in self.entries.values_mut() {
+            if entry.exits.remove(&copy.id) {
+                entry.take(&close);
+            }
+        }
         let is_done = self.done.contains(&close.order);
         let lead = &self.leads[&id.1];
         let row = self.rows.entry(id).or_default();

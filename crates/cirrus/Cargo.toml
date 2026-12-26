@@ -23,5 +23,5 @@ url.workspace = true
 
 [dev-dependencies]
 rust_decimal_macros.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util", "time"] }
 tradinx-fake-cirrus.workspace = true

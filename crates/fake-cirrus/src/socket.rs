@@ -1,6 +1,6 @@
 //! `GET /v1/stream`: one task per connection.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -8,10 +8,14 @@ use axum::extract::State;
 use axum::response::Response;
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::time::timeout;
 
 use crate::script::{take, Behaviour, Kind};
-use crate::stream::{Out, Sent, CLOSE_NO_ACCESS};
+use crate::stream::{Out, Sent, CLOSE_NO_ACCESS, CLOSE_NO_LOGIN};
 use crate::{lock, Shared};
+
+/// How long a new stream may take to log in.
+const LOGIN_WITHIN: Duration = Duration::from_secs(5);
 
 pub async fn open(State(world): State<Shared>, upgrade: WebSocketUpgrade) -> Response {
     upgrade.on_upgrade(move |socket| serve(socket, world))
@@ -51,8 +55,11 @@ async fn serve(mut socket: WebSocket, world: Shared) {
         world.streams.opened_at.push(Instant::now());
         world.streams.opened_at.len() - 1
     };
-    let Some(first) = next_text(&mut socket, &world, stream).await else {
-        return;
+    let first = timeout(LOGIN_WITHIN, next_text(&mut socket, &world, stream)).await;
+    let first = match first {
+        Ok(Some(first)) => first,
+        Ok(None) => return,
+        Err(_) => return close(socket, CLOSE_NO_LOGIN).await,
     };
     match log_in(&world, &first) {
         Ok(login) => talk(socket, &world, stream, login).await,
@@ -71,7 +78,8 @@ struct Login {
 fn log_in(world: &Shared, first: &Value) -> Result<Login, u16> {
     let mut world = lock(world);
     let token = first["token"].as_str().filter(|_| first["type"] == "auth");
-    let user = token.and_then(|token| world.user_of(token)).cloned();
+    let token = token.unwrap_or_default();
+    let user = world.user_of(token).cloned();
     if let Some(Behaviour::CloseStream { code, .. }) = take(&mut world.script, Kind::Stream) {
         return Err(code);
     }
@@ -80,7 +88,7 @@ fn log_in(world: &Shared, first: &Value) -> Result<Login, u16> {
     for out in world.snapshots(&user, true) {
         queue.send(out).ok();
     }
-    world.streams.add(&user, queue.clone());
+    world.streams.add(&user, token, queue.clone());
     Ok(Login {
         user,
         queue,
@@ -128,6 +136,10 @@ fn answer(world: &Shared, user: &str, asked: &Value, queue: &UnboundedSender<Out
     let all = match asked["type"].as_str() {
         Some("resync") => world.snapshots(user, false),
         Some("subscribe") => {
+            let topics = asked["topics"].as_array();
+            if topics.is_some_and(|topics| topics.contains(&json!("live_pnl"))) {
+                world.streams.subscribe(queue);
+            }
             let subscribed = json!({"type": "subscribed", "topics": asked["topics"]});
             vec![Out::Message(subscribed.to_string())]
         }

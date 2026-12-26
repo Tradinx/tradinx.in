@@ -1,0 +1,149 @@
+//! Positions as the API writes them. It counts money in doubles, so what should
+//! be 0 is often a tiny remainder, and so it is here.
+
+use rust_decimal::Decimal;
+use serde::Serialize;
+use tradinx_core::{Product, Side};
+
+use crate::model::{FakeInstrument, FakeOrder};
+use crate::rows::product_name;
+use crate::world::World;
+
+/// What one account holds of an instrument.
+#[derive(Clone, Debug, Default)]
+pub struct Position {
+    /// Positive long, negative short.
+    pub net: i64,
+    /// Units with the sign of their side, and the price of each fill.
+    fills: Vec<(i64, f64)>,
+}
+
+#[derive(Serialize)]
+pub struct PositionRow<'a> {
+    account: &'a str,
+    instrument_token: &'a str,
+    tradingsymbol: &'a str,
+    product: &'static str,
+    net_qty: i64,
+    buy_qty: i64,
+    sell_qty: i64,
+    buy_value: f64,
+    sell_value: f64,
+    average_price: f64,
+    buy_average_price: f64,
+    sell_average_price: f64,
+    day_pnl: f64,
+    ltp: f64,
+    prev_close: f64,
+    pnl_marked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    multiplier: Option<f64>,
+}
+
+fn double(value: Decimal) -> f64 {
+    value.to_string().parse().expect("a number")
+}
+
+/// A price that has passed through 32 bits on its way: 103.35 becomes
+/// 103.3499984741211.
+fn from_a_tick(price: Decimal) -> f64 {
+    f64::from(double(price) as f32)
+}
+
+/// The units and the value of all fills of one side.
+fn side(position: &Position, side: Side) -> (i64, f64) {
+    let fills = position.fills.iter();
+    let own = fills.filter(|(units, _)| units.signum() == side.sign());
+    own.fold((0, 0.0), |(all, value), (units, price)| {
+        (all + units.abs(), value + units.abs() as f64 * price)
+    })
+}
+
+fn average((units, value): (i64, f64)) -> f64 {
+    match units {
+        0 => 0.0,
+        units => value / units as f64,
+    }
+}
+
+fn profit(position: &Position, instrument: &FakeInstrument) -> f64 {
+    let (now, factor) = (
+        double(instrument.last_price),
+        instrument.multiplier.map_or(1.0, double),
+    );
+    let fills = position.fills.iter();
+    fills
+        .map(|(units, price)| *units as f64 * (now - price) * factor)
+        .sum()
+}
+
+impl Position {
+    fn with(&self, order: &FakeOrder, units: i64) -> Position {
+        let units = order.side.sign() * units;
+        let fill = (units, double(order.price));
+        Position {
+            net: self.net + units,
+            fills: self.fills.iter().copied().chain([fill]).collect(),
+        }
+    }
+}
+
+impl World {
+    pub fn position(&self, account: &str, instrument: &str, product: Product) -> i64 {
+        let key = (account.to_string(), instrument.to_string(), product);
+        self.positions.get(&key).map_or(0, |position| position.net)
+    }
+
+    /// The position after `units` of this order have filled.
+    pub fn move_position(&mut self, order: &FakeOrder, units: i64) {
+        let FakeOrder {
+            account,
+            instrument,
+            product,
+            ..
+        } = order;
+        let key = (account.clone(), instrument.clone(), *product);
+        let before = self.positions.remove(&key).unwrap_or_default();
+        self.positions.insert(key, before.with(order, units));
+    }
+
+    pub fn position_rows<'a>(&'a self, account: &str) -> Vec<PositionRow<'a>> {
+        let all = self.positions.iter();
+        let own = all.filter(|((owner, ..), _)| owner == account);
+        let rows = own.filter_map(|((account, id, product), position)| {
+            let instrument = self.instruments.get(id)?;
+            let (bought, sold) = (side(position, Side::Buy), side(position, Side::Sell));
+            Some(PositionRow {
+                account,
+                instrument_token: id,
+                tradingsymbol: id,
+                product: product_name(*product),
+                net_qty: position.net,
+                buy_qty: bought.0,
+                sell_qty: sold.0,
+                buy_value: bought.1,
+                sell_value: sold.1,
+                average_price: match position.net {
+                    0 => 0.0,
+                    net if net > 0 => average(bought),
+                    _ => average(sold),
+                },
+                buy_average_price: average(bought),
+                sell_average_price: average(sold),
+                day_pnl: profit(position, instrument),
+                ltp: from_a_tick(instrument.last_price),
+                prev_close: from_a_tick(instrument.prev_close),
+                pnl_marked: true,
+                multiplier: instrument.multiplier.map(double),
+            })
+        });
+        rows.collect()
+    }
+
+    /// What an account holds, without what only moves with the price.
+    pub fn holds(&self, account: &str) -> String {
+        let all = self.positions.iter();
+        let own = all.filter(|((owner, ..), _)| owner == account);
+        format!("{:?}", own.collect::<Vec<_>>())
+    }
+}

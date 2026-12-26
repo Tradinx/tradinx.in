@@ -2,18 +2,23 @@
 //!
 //! The time stands still until a test moves it, or until the code waits.
 
+mod accounts;
+mod average;
 #[allow(dead_code)]
 #[path = "../login/browser.rs"]
 mod browser;
 mod checks;
+mod clock;
 mod desk;
 mod feed;
 mod late;
 mod live;
+mod markets;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;
 mod parts;
+mod pricing;
 mod refusals;
 mod sending;
 mod unfilled;

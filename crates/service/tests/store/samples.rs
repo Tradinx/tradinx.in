@@ -6,7 +6,7 @@ use tradinx::store::{Lease, Saved, StoreError};
 use tradinx_core::{
     AccountId, Book, Copy, CopyKind, CopyState, Exiting, Fill, Follower, FollowerState, Held,
     InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey, Product, Refused, Setup,
-    SetupState, Share, Side, Size, SkipReason, Step, Waiting,
+    SetupState, Share, Side, Size, SkipReason, Step, StillHeld, Waiting,
 };
 
 use crate::mongo::TestDb;
@@ -128,6 +128,21 @@ pub fn full_book(setup_id: &str) -> Book {
             key: key("I1"),
             side: Side::Sell,
             is_flat: true,
+        }],
+        still_held: vec![StillHeld {
+            copy_id: "C1".to_string(),
+            account: account("G"),
+            lead_order_id: "20270115-1".to_string(),
+            key: key("I1"),
+            part: dec!(0.6666666666666666666666666667),
+            to_come: vec![(
+                "C2".to_string(),
+                Part {
+                    order_id: "20270115-1".to_string(),
+                    closes: 25,
+                    units_before: 75,
+                },
+            )],
         }],
     }
 }

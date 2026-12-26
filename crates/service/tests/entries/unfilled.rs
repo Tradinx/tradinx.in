@@ -75,6 +75,32 @@ async fn a_cancel_that_crosses_with_a_fill_keeps_the_fill() {
     assert_eq!((desk.held("F1").await, desk.waiting().await), (75, 0));
 }
 
+/// The broker forgets in its last word what has filled.
+#[tokio::test]
+async fn a_cancelled_entry_ends_with_what_was_counted() {
+    let (desk, sent, tag) = resting("forgotten_fill", 150).await;
+    desk.fake().fill(&tag, 75);
+    let partly = desk.rows("F1").await.remove(0);
+    let later = partly.broker_updated_at.unwrap() + chrono::TimeDelta::seconds(1);
+    let cancelled = tradinx_cirrus::OrderData {
+        state: tradinx_core::OrderState::Cancelled,
+        filled_qty: 0,
+        average_price: None,
+        broker_updated_at: Some(later),
+        ..partly.clone()
+    };
+    // The feed can say the older one again.
+    for row in [partly.clone(), cancelled, partly] {
+        desk.update("F1", row).await;
+    }
+    let copy = desk.copy(&sent.id).await;
+    assert_eq!(
+        (copy.state, copy.filled_units),
+        (CopyState::PartlyCopied, 75)
+    );
+    assert_eq!((desk.held("F1").await, desk.waiting().await), (75, 0));
+}
+
 /// It filled just before the cancel arrived, and the feed is slow.
 #[tokio::test]
 async fn a_cancel_that_is_not_possible_reads_the_order_again() {

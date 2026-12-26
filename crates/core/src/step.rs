@@ -121,8 +121,19 @@ impl<'a> Update<'a> {
     fn with_copies(&self, step: &Step) -> Step {
         let followers = || self.setup.followers.iter();
         let step = followers().fold(step.clone(), |step, follower| self.exit(step, follower));
+        let step = self.closed_for_late_fills(step);
         let copying = followers().filter(|follower| self.is_copying(follower));
         copying.fold(step, |step, follower| self.entry(step, follower))
+    }
+
+    /// The entries before this fill hold less of what it closed. Those that it
+    /// gives come after this.
+    fn closed_for_late_fills(&self, step: Step) -> Step {
+        let Some(fill) = self.fill else {
+            return step;
+        };
+        let book = step.book.with_closed(&fill.key, &fill.parts, &step.copies);
+        Step { book, ..step }
     }
 
     fn is_copying(&self, follower: &Follower) -> bool {
@@ -247,7 +258,7 @@ impl<'a> Update<'a> {
                 let copy = copy(limit);
                 let book = Book {
                     waiting: with_last(&book.waiting, self.waiting(&copy)),
-                    ..book
+                    ..book.with_entry_given(&copy)
                 };
                 with_copy(step, book, copy)
             }
@@ -379,6 +390,6 @@ fn with_copy(step: Step, book: Book, copy: Copy) -> Step {
     }
 }
 
-fn with_last<T: Clone>(list: &[T], item: T) -> Vec<T> {
+pub(crate) fn with_last<T: Clone>(list: &[T], item: T) -> Vec<T> {
     list.iter().cloned().chain([item]).collect()
 }

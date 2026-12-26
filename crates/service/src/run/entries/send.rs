@@ -4,19 +4,26 @@
 //! its request leaves, and nothing that is saved as sent is ever taken up
 //! again. And a request is only repeated, with the same key and body, when the
 //! earlier try is known to have placed nothing.
+//!
+//! A third one keeps an old entry from being sent: whatever can take long comes
+//! first, the instrument, the token and the saves, and the clock is read last.
 
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures_util::future::join_all;
-use tradinx_core::{Copy, CopyKind, CopyState};
+use tradinx_core::{Copy, CopyKind, CopyState, Secret};
 
+use super::super::hours::Market;
 use super::super::ids::client_tag;
+use super::super::login::Login;
+use super::super::market::market_of;
 use super::super::Ctx;
-use super::check::check;
+use super::check::Checked;
 use super::request::Request;
 use super::save::{find, skip};
 use crate::store::StoreError;
+use crate::tokens::TokenError;
 
 /// The number of the request that carries all followers of a fill. An entry
 /// that is sent alone uses its place in the fill, from 1.
@@ -89,8 +96,13 @@ impl<'a> Sending<'a> {
             copy.state == CopyState::Pending && has_limit
         };
         let (ready, others): (Vec<_>, Vec<_>) = copies.into_iter().partition(is_ready);
-        let (ready, ended) = self.check_all(ready, Duration::ZERO).await;
-        let (requests, unsaved) = self.requests(ready).await;
+        let (prepared, ended) = self
+            .prepare(&mut Login::default(), ready, Duration::ZERO)
+            .await;
+        let (requests, unsaved) = match prepared {
+            Some(prepared) => self.requests(prepared).await,
+            None => (Vec::new(), Vec::new()),
+        };
         let sent = join_all(requests.into_iter().map(|request| self.run(request))).await;
         let alone = sent.iter().flat_map(|outcome| outcome.alone.clone());
         let alone = join_all(alone.map(|copy| self.send_alone(copy))).await;
@@ -99,31 +111,88 @@ impl<'a> Sending<'a> {
         done.chain(rest.into_iter().flatten()).collect()
     }
 
-    /// Those that may be sent after `wait`, and those that were ended because
-    /// they may not.
-    pub(super) async fn check_all(
+    /// Waits, gets what a request needs, and then checks the entries. None when
+    /// none of them is left. The others have ended.
+    ///
+    /// An entry for which the wait is too long ends before it.
+    pub(super) async fn prepare(
         &self,
+        login: &mut Login,
         copies: Vec<Copy>,
         wait: Duration,
-    ) -> (Vec<Copy>, Vec<Copy>) {
-        let (mut ready, mut ended) = (Vec::new(), Vec::new());
-        for copy in copies {
-            match check(self.ctx, &copy, self.filled_at, wait).await {
-                Ok(Ok(())) => ready.push(copy),
-                Ok(Err(reason)) => ended.push(skip(self.ctx, &copy, reason).await),
-                Err(error) => {
-                    tracing::error!(copy = copy.id, %error, "an entry was not checked");
-                    ended.push(copy);
+    ) -> (Option<Prepared>, Vec<Copy>) {
+        let (mut left, mut ended, mut wait) = (copies, Vec::new(), wait);
+        while let Some(first) = left.first() {
+            let market = market_of(self.ctx, &first.key.instrument).await;
+            let market = market.as_ref();
+            if !wait.is_zero() {
+                let (in_time, late) = self.check_all(left, market, wait).await;
+                ended.extend(late);
+                left = copies_of(&in_time);
+                if left.is_empty() {
+                    break;
+                }
+                self.ctx.clock.pause(wait).await;
+            }
+            match login.token(self.ctx).await {
+                Ok(token) => {
+                    let (ready, late) = self.check_all(left, market, Duration::ZERO).await;
+                    ended.extend(late);
+                    let prepared = Prepared { token, ready };
+                    return (Some(prepared).filter(|it| !it.ready.is_empty()), ended);
+                }
+                Err(TokenError::Unavailable) => wait = self.ctx.timings.retry_wait,
+                Err(TokenError::AccessRemoved) => {
+                    ended.extend(self.without_login(&left).await);
+                    break;
                 }
             }
         }
-        (ready, ended)
+        (None, ended)
+    }
+
+    /// Those that may be sent after `wait`, and those that were ended because
+    /// they may not.
+    async fn check_all(
+        &self,
+        copies: Vec<Copy>,
+        market: Option<&Market>,
+        wait: Duration,
+    ) -> (Vec<Checked>, Vec<Copy>) {
+        let checks = copies.iter().map(|copy| self.check(copy, market, wait));
+        divided(join_all(checks).await)
+    }
+
+    async fn check(
+        &self,
+        copy: &Copy,
+        market: Option<&Market>,
+        wait: Duration,
+    ) -> Result<Checked, Ended> {
+        let checked = match Checked::read(self.ctx, copy, market).await {
+            Ok(checked) => checked,
+            Err(error) => {
+                tracing::error!(copy = copy.id, %error, "an entry was not checked");
+                return Err(Box::new(copy.clone()));
+            }
+        };
+        self.in_time(checked, wait).await
+    }
+
+    /// Reads the clock. Gives the ended copy when it may not be sent `wait` from
+    /// now.
+    pub(super) async fn in_time(&self, checked: Checked, wait: Duration) -> Result<Checked, Ended> {
+        match checked.allows(self.filled_at, self.ctx.clock.now(), wait) {
+            Ok(()) => Ok(checked),
+            Err(reason) => Err(Box::new(skip(self.ctx, &checked.copy, reason).await)),
+        }
     }
 
     /// Saves the entries as sent, all in one request when it is the first of
     /// this fill. Cirrus keeps a key together with the request, so the key of
     /// the first one can never be used for others.
-    async fn requests(&self, copies: Vec<Copy>) -> (Vec<Request>, Vec<Copy>) {
+    async fn requests(&self, prepared: Prepared) -> (Vec<Request>, Vec<Copy>) {
+        let Prepared { token, ready } = prepared;
         let _turn = self.ctx.first_request.lock().await;
         let entries = match self
             .ctx
@@ -134,15 +203,16 @@ impl<'a> Sending<'a> {
             Ok(entries) => entries,
             Err(error) => {
                 tracing::error!(fill = self.fill_id, %error, "entries were not sent");
-                return (Vec::new(), copies);
+                return (Vec::new(), copies_of(&ready));
             }
         };
         let is_first = entries.iter().all(|copy| copy.sent_at.is_none());
-        let groups: Vec<(u32, Vec<Copy>)> = match is_first {
-            true => vec![(TOGETHER, copies)],
+        let groups: Vec<(u32, Vec<Checked>)> = match is_first {
+            true => vec![(TOGETHER, ready)],
             false => {
-                let alone = copies.into_iter();
-                alone.map(|copy| (self.place(&copy), vec![copy])).collect()
+                let alone = ready.into_iter();
+                let alone = alone.map(|entry| (self.place(&entry.copy), vec![entry]));
+                alone.collect()
             }
         };
         let (mut requests, mut unsaved) = (Vec::new(), Vec::new());
@@ -150,7 +220,7 @@ impl<'a> Sending<'a> {
             let (copies, failed) = self.mark_all(copies, attempt).await;
             unsaved.extend(failed);
             if !copies.is_empty() {
-                requests.push(Request::new(copies, attempt));
+                requests.push(Request::new(copies, attempt, token.clone()));
             }
         }
         (requests, unsaved)
@@ -166,12 +236,17 @@ impl<'a> Sending<'a> {
 
     /// Those that are saved as sent now, and those that are not, which must not
     /// be sent.
-    pub(super) async fn mark_all(&self, copies: Vec<Copy>, attempt: u32) -> (Vec<Copy>, Vec<Copy>) {
+    pub(super) async fn mark_all(
+        &self,
+        entries: Vec<Checked>,
+        attempt: u32,
+    ) -> (Vec<Checked>, Vec<Copy>) {
         let (mut marked, mut failed) = (Vec::new(), Vec::new());
-        for copy in copies {
-            match self.mark(&copy, attempt).await {
-                Ok(copy) => marked.push(copy),
+        for entry in entries {
+            match self.mark(&entry.copy, attempt).await {
+                Ok(copy) => marked.push(entry.with(copy)),
                 Err(error) => {
+                    let copy = entry.copy;
                     tracing::warn!(copy = copy.id, %error, "an entry was not saved as sent");
                     failed.push(self.newest(copy).await);
                 }
@@ -203,16 +278,38 @@ impl<'a> Sending<'a> {
     }
 
     async fn send_alone(&self, copy: Copy) -> Vec<Copy> {
-        let (ready, ended) = self.check_all(vec![copy], Duration::ZERO).await;
-        let Some(copy) = ready.first() else {
+        let attempt = self.place(&copy);
+        let mut login = Login::default();
+        let (prepared, ended) = self.prepare(&mut login, vec![copy], Duration::ZERO).await;
+        let Some(Prepared { token, ready }) = prepared else {
             return ended;
         };
-        let attempt = self.place(copy);
         let (copies, failed) = self.mark_all(ready, attempt).await;
         if copies.is_empty() {
             return failed;
         }
         // One entry never leaves others to be sent alone.
-        self.run(Request::new(copies, attempt)).await.done
+        self.run(Request::new(copies, attempt, token)).await.done
     }
+}
+
+/// An entry that may not be sent, as it is saved.
+type Ended = Box<Copy>;
+
+/// Entries that may be sent now, with the token for it.
+pub(super) struct Prepared {
+    pub(super) token: Secret,
+    pub(super) ready: Vec<Checked>,
+}
+
+pub(super) fn copies_of(entries: &[Checked]) -> Vec<Copy> {
+    entries.iter().map(|entry| entry.copy.clone()).collect()
+}
+
+/// Those that are still in time, and those that have ended.
+pub(super) fn divided(results: Vec<Result<Checked, Ended>>) -> (Vec<Checked>, Vec<Copy>) {
+    let (ready, ended): (Vec<_>, Vec<_>) = results.into_iter().partition(Result::is_ok);
+    let ready = ready.into_iter().filter_map(Result::ok).collect();
+    let ended = ended.into_iter().filter_map(Result::err);
+    (ready, ended.map(|copy| *copy).collect())
 }

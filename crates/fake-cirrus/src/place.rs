@@ -265,8 +265,7 @@ pub fn send_slice(world: &mut World, terms: &Terms<'_>, plan: &Plan<'_>) -> Slic
     let unsettled = unknown(plan);
     match unsettled {
         Some(Some(state)) => {
-            world.orders[index].state = state;
-            world.orders[index].order_id = None;
+            world.alter(index, |order| (order.state, order.order_id) = (state, None));
         }
         _ => reach_broker(world, plan, index),
     }

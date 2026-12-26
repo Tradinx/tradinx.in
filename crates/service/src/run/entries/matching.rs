@@ -25,6 +25,8 @@ pub struct EntryProgress {
     /// Over the filled units. Where the broker does not say it, the limit
     /// stands in, which is the worst it can be.
     pub average_price: Option<Decimal>,
+    /// True when the broker has said the price of every filled unit.
+    pub is_priced: bool,
     /// True when nothing can change any more: every order is over, and together
     /// with what was refused they are all that was asked for.
     pub is_finished: bool,
@@ -41,7 +43,8 @@ pub struct EntryProgress {
 /// The units can be too few for a moment, while the parts of a split order
 /// arrive one by one. They are never too many.
 pub fn match_entry(copy: &Copy, orders: &[OrderData]) -> Option<EntryProgress> {
-    let rows = own_rows(copy, orders);
+    let own = own_rows(copy, orders);
+    let rows: Vec<&OrderData> = own.iter().collect();
     if rows.is_empty() && copy.refused.is_empty() {
         return None;
     }
@@ -59,6 +62,7 @@ pub fn match_entry(copy: &Copy, orders: &[OrderData]) -> Option<EntryProgress> {
         open: rows.iter().filter_map(|row| open_order(row)).collect(),
         filled_units: filled.min(copy.units),
         average_price: average(copy, &rows, filled),
+        is_priced: filled <= copy.units && rows.iter().all(|row| is_priced(row)),
         is_finished: is_all_there && rows.iter().all(|row| is_over(row)),
         is_refused: is_all_there && rows.iter().filter(rejected).count() == rows.len(),
         message: text.or_else(|| copy.message.clone()),
@@ -68,7 +72,7 @@ pub fn match_entry(copy: &Copy, orders: &[OrderData]) -> Option<EntryProgress> {
 /// True when `new` says as much or more about the same order than `old`. The
 /// feed can repeat an old state after a newer one. A part has the tag that the
 /// whole order had before it was split, so it always comes after that.
-pub fn is_newer(new: &OrderData, old: &OrderData) -> bool {
+fn is_newer(new: &OrderData, old: &OrderData) -> bool {
     let rank = |row: &OrderData| {
         (
             row.split_from.is_some(),
@@ -82,13 +86,41 @@ pub fn is_newer(new: &OrderData, old: &OrderData) -> bool {
     rank(new).cmp(&rank(old)) != Ordering::Less
 }
 
+/// What is known of an order after both of these states, whichever came first.
+///
+/// Brokers can forget in their last word what has filled. A later end counts all
+/// the same, and the units stay.
+pub fn joined(new: &OrderData, old: &OrderData) -> OrderData {
+    let (more, less) = match is_newer(new, old) {
+        true => (new, old),
+        false => (old, new),
+    };
+    if !is_later_end(less, more) {
+        return more.clone();
+    }
+    OrderData {
+        filled_qty: more.filled_qty,
+        average_price: more.average_price,
+        ..less.clone()
+    }
+}
+
+fn is_later_end(end: &OrderData, open: &OrderData) -> bool {
+    let is_same_kind = end.split_from.is_some() == open.split_from.is_some();
+    let times = end.broker_updated_at.zip(open.broker_updated_at);
+    is_same_kind
+        && end.state.is_final()
+        && !open.state.is_final()
+        && times.is_some_and(|(end, open)| end > open)
+}
+
 /// The tag of the order that this one is a part of.
 fn parent(row: &OrderData) -> Option<&str> {
     row.split_from.as_ref().map(|from| from.order_tag.as_str())
 }
 
-/// The newest row of each order of this entry.
-fn own_rows<'a>(copy: &Copy, orders: &'a [OrderData]) -> Vec<&'a OrderData> {
+/// What is known of each order of this entry.
+fn own_rows(copy: &Copy, orders: &[OrderData]) -> Vec<OrderData> {
     let Some(client_tag) = copy.client_tag.as_deref() else {
         return Vec::new();
     };
@@ -102,25 +134,23 @@ fn own_rows<'a>(copy: &Copy, orders: &'a [OrderData]) -> Vec<&'a OrderData> {
     };
     let newest = of_account()
         .filter(is_own)
-        .fold(Vec::new(), |rows: Vec<&OrderData>, row| {
-            with_row(&rows, row)
-        });
+        .fold(Vec::new(), |rows: Vec<OrderData>, row| with_row(&rows, row));
     // Until its first part arrives, a split order is still there as a whole.
     // Its units would count twice.
     let split: BTreeSet<&str> = newest.iter().filter_map(|row| parent(row)).collect();
     let is_old =
         |row: &&OrderData| row.split_from.is_none() && split.contains(row.order_tag.as_str());
-    newest.into_iter().filter(|row| !is_old(row)).collect()
+    newest.iter().filter(|row| !is_old(row)).cloned().collect()
 }
 
-fn with_row<'a>(rows: &[&'a OrderData], row: &'a OrderData) -> Vec<&'a OrderData> {
-    let is_same = |saved: &&OrderData| saved.order_tag == row.order_tag;
-    if !rows.iter().any(&is_same) {
-        return rows.iter().copied().chain([row]).collect();
+fn with_row(rows: &[OrderData], row: &OrderData) -> Vec<OrderData> {
+    let is_same = |saved: &OrderData| saved.order_tag == row.order_tag;
+    if !rows.iter().any(is_same) {
+        return rows.iter().cloned().chain([row.clone()]).collect();
     }
-    let kept = rows.iter().map(|saved| match saved {
-        saved if is_same(saved) && is_newer(row, saved) => row,
-        saved => saved,
+    let kept = rows.iter().map(|saved| match is_same(saved) {
+        true => joined(row, saved),
+        false => saved.clone(),
     });
     kept.collect()
 }
@@ -193,6 +223,15 @@ fn open_order(row: &OrderData) -> Option<OpenOrder> {
     Some(OpenOrder { order_id, units })
 }
 
+/// The price that the broker has said.
+fn price_of(row: &OrderData) -> Option<Decimal> {
+    row.average_price.filter(|price| *price > Decimal::ZERO)
+}
+
+fn is_priced(row: &OrderData) -> bool {
+    filled_of(row) == 0 || price_of(row).is_some()
+}
+
 fn average(copy: &Copy, rows: &[&OrderData], filled: i64) -> Option<Decimal> {
     if filled <= 0 {
         return None;
@@ -201,10 +240,7 @@ fn average(copy: &Copy, rows: &[&OrderData], filled: i64) -> Option<Decimal> {
         CopyKind::Entry { limit } => limit,
         CopyKind::Exit { .. } => None,
     };
-    let price = |row: &OrderData| {
-        let known = row.average_price.filter(|price| *price > Decimal::ZERO);
-        known.or(limit).unwrap_or(row.price)
-    };
+    let price = |row: &OrderData| price_of(row).or(limit).unwrap_or(row.price);
     let value: Decimal = rows
         .iter()
         .map(|row| Decimal::from(filled_of(row)) * price(row))

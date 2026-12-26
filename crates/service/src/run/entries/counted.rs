@@ -3,8 +3,8 @@
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use tradinx_core::{
-    catch_up, check_state, on_copy_ended, on_copy_filled, on_late_fill, AccountId, Book, Copy,
-    CopyKind, CopyState, FollowerState, Setup, SetupState, SkipReason,
+    catch_up, check_state, on_average_changed, on_copy_ended, on_copy_filled, on_late_fill,
+    AccountId, Book, CatchUp, Copy, CopyState, FollowerState, Setup, SetupState, SkipReason,
 };
 
 use super::answer::merged;
@@ -20,8 +20,6 @@ pub struct Situation<'a> {
     pub book: &'a Book,
     /// None when it was deleted.
     pub setup: Option<&'a Setup>,
-    /// All copies of the user that are not finished.
-    pub open: &'a [Copy],
     /// The factor of the contract's price.
     pub multiplier: Decimal,
     pub now: DateTime<Utc>,
@@ -32,6 +30,8 @@ pub struct Change {
     /// None when it stays as it is.
     pub book: Option<Book>,
     pub exit: Option<Copy>,
+    /// True when more of it filled after it had ended.
+    pub is_late: bool,
     /// True when it filled after it had ended, for a follower that does not
     /// copy any more, so no exit follows.
     pub is_left_open: bool,
@@ -61,17 +61,23 @@ pub fn why_unfilled(copy: &Copy, setup: Option<&Setup>, now: DateTime<Utc>) -> S
 }
 
 /// The copy after its orders were read. Filled units never go down, whatever
-/// the orders say, and an entry that is over changes only when more filled.
+/// the orders say. An entry that is over changes only when more filled, or when
+/// the broker corrects the price.
 pub fn updated(copy: &Copy, progress: &EntryProgress, why: SkipReason) -> Copy {
     let is_more = progress.filled_units > copy.filled_units;
-    if is_over(copy.state) && !is_more {
-        return copy.clone();
-    }
     let filled_units = progress.filled_units.max(copy.filled_units);
-    let average_price = match is_more {
+    // A stand-in never takes the place of a price from the broker.
+    let is_corrected = progress.is_priced && progress.filled_units == copy.filled_units;
+    let average_price = match is_more || is_corrected {
         true => progress.average_price,
         false => copy.average_price,
     };
+    if is_over(copy.state) && !is_more {
+        return Copy {
+            average_price,
+            ..copy.clone()
+        };
+    }
     let state = state_of(copy, progress, filled_units);
     let is_skipped = state == CopyState::Skipped;
     let moved = is_skipped && why == SkipReason::PriceMoved;
@@ -112,7 +118,7 @@ impl Situation<'_> {
         let counted = match after.average_price.filter(|_| is_more) {
             Some(average) if is_waiting => Some(self.filled(&after, average)),
             Some(average) => return self.late(after, average),
-            None => None,
+            None => self.corrected(&after),
         };
         let is_ended = is_waiting && is_over(after.state);
         let book = match is_ended {
@@ -126,6 +132,7 @@ impl Situation<'_> {
             copy: after,
             book,
             exit: None,
+            is_late: false,
             is_left_open: false,
         }
     }
@@ -135,39 +142,49 @@ impl Situation<'_> {
         on_copy_filled(self.book, self.copy, units, average, self.multiplier, day)
     }
 
+    /// The book with another average of the units that it has counted.
+    fn corrected(&self, after: &Copy) -> Option<Book> {
+        let average = after.average_price?;
+        if after.average_price == self.copy.average_price || !self.is_of_this_book() {
+            return None;
+        }
+        let day = india::day(self.copy.sent_at.unwrap_or(self.copy.created_at));
+        Some(on_average_changed(self.book, self.copy, average, day))
+    }
+
+    /// A book that began later has other units, and knows the lead's order only
+    /// as one from before its start.
+    fn is_of_this_book(&self) -> bool {
+        let mut orders = self.book.lead_orders.iter();
+        let found = orders.find(|(id, _)| *id == self.copy.lead_order_id);
+        found.is_some_and(|(_, order)| order.opened_units > 0)
+    }
+
     /// It has ended in the book, so no exit of the lead's closes since then
     /// knew of these units. The exit for them is given here.
     fn late(&self, after: Copy, average: Decimal) -> Change {
-        let is_exit = |copy: &&Copy| {
-            matches!(copy.kind, CopyKind::Exit { .. }) && copy.state == CopyState::Pending
-        };
-        let to_come: Vec<Copy> = self.open.iter().filter(is_exit).cloned().collect();
         let (units, day) = (after.filled_units, india::day(self.now));
-        let book = on_late_fill(
-            self.book,
-            self.copy,
-            units,
-            average,
-            self.multiplier,
-            day,
-            &to_come,
-        );
+        let book = on_late_fill(self.book, self.copy, units, average, self.multiplier, day);
         // A second late fill can follow, so the units are in the ID.
         let id = format!("{}:late:{units}", after.id);
-        let exit = self
-            .setup
-            .and_then(|setup| catch_up(&book, setup, &after.follower, &after.key, &id, self.now));
+        let due = self.setup.map_or(CatchUp::Nothing, |setup| {
+            catch_up(&book, setup, &after.follower, &after.key, &id, self.now)
+        });
         let is_left_open = !self
             .setup
             .is_some_and(|setup| is_copying(setup, &after.follower));
-        let (book, exit) = match exit {
-            Some((book, exit)) => (book, Some(exit)),
-            None => (book, None),
+        let (book, exit) = match due {
+            CatchUp::Exit(due) => (due.0, Some(due.1)),
+            CatchUp::Nothing => (book, None),
+            // The units are in the book. Whoever ends the exit that is on its
+            // way asks `catch_up` again.
+            CatchUp::Later => (book, None),
         };
         Change {
             copy: after,
             book: Some(book),
             exit,
+            is_late: true,
             is_left_open,
         }
     }

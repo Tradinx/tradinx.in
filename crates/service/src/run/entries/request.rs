@@ -4,32 +4,32 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use tradinx_cirrus::{CirrusError, EntryOrder, SliceResult};
-use tradinx_core::{Copy, CopyKind, CopyState, Refused, SkipReason};
+use tradinx_core::{Copy, CopyKind, CopyState, Refused, Secret, SkipReason};
 
 use super::super::ids::entry_key;
 use super::super::login::Login;
 use super::super::NoticeKind;
 use super::answer::{may_have_placed, text_of, Answer};
+use super::check::Checked;
 use super::count::count;
 use super::save::{end_or_log, skip};
-use super::send::Sending;
+use super::send::{copies_of, divided, Prepared, Sending};
 use crate::tokens::TokenError;
 
 pub struct Request {
     /// All are saved as sent.
-    copies: Vec<Copy>,
+    entries: Vec<Checked>,
     /// Is in the key.
     attempt: u32,
+    token: Secret,
     login: Login,
 }
 
 /// What one try of a request led to.
 enum Tried {
-    Done(Vec<Copy>),
+    Over(Outcome),
     /// Nothing was placed. The same may be sent again after this long.
     Again(Duration),
-    /// Nothing was placed, and one of several entries may be the cause.
-    OneByOne,
 }
 
 #[derive(Default)]
@@ -39,11 +39,19 @@ pub struct Outcome {
     pub alone: Vec<Copy>,
 }
 
+impl Outcome {
+    fn done(done: Vec<Copy>) -> Tried {
+        let alone = Vec::new();
+        Tried::Over(Outcome { done, alone })
+    }
+}
+
 impl Request {
-    pub fn new(copies: Vec<Copy>, attempt: u32) -> Request {
+    pub fn new(entries: Vec<Checked>, attempt: u32, token: Secret) -> Request {
         Request {
-            copies,
+            entries,
             attempt,
+            token,
             login: Login::default(),
         }
     }
@@ -55,66 +63,87 @@ impl Sending<'_> {
         let mut request = request;
         loop {
             let wait = match self.attempt(&mut request).await {
-                Tried::Done(done) => {
-                    let alone = Vec::new();
-                    return Outcome { done, alone };
-                }
-                Tried::OneByOne => {
-                    let (done, alone) = (Vec::new(), request.copies);
-                    return Outcome { done, alone };
-                }
+                Tried::Over(outcome) => return outcome,
                 Tried::Again(wait) => wait,
             };
-            let (left, ended) = self.wait(&request, wait).await;
-            if !ended.is_empty() {
-                // The same key may only stand for the same entries.
-                return Outcome {
-                    done: ended,
-                    alone: left,
-                };
-            }
-            request.copies = left;
+            request = match self.again(request, wait).await {
+                Ok(request) => request,
+                Err(outcome) => return outcome,
+            };
         }
     }
 
-    /// Waits before the next try. An entry for which that takes too long ends
-    /// now. Gives those that are saved as sent again, and the others.
-    async fn wait(&self, request: &Request, wait: Duration) -> (Vec<Copy>, Vec<Copy>) {
-        let (left, late) = self.check_all(request.copies.clone(), wait).await;
-        if left.is_empty() {
-            return (left, late);
+    /// Waits before the next try, and saves the entries as sent again.
+    async fn again(&self, request: Request, wait: Duration) -> Result<Request, Outcome> {
+        let Request {
+            entries,
+            attempt,
+            mut login,
+            ..
+        } = request;
+        let copies = copies_of(&entries);
+        let (prepared, ended) = self.prepare(&mut login, copies, wait).await;
+        let Some(Prepared { token, ready }) = prepared else {
+            let alone = Vec::new();
+            return Err(Outcome { done: ended, alone });
+        };
+        let (entries, failed) = match ended.is_empty() {
+            true => self.mark_all(ready, attempt).await,
+            false => (ready, Vec::new()),
+        };
+        let done = [ended, failed].concat();
+        if !done.is_empty() {
+            // The same key may only stand for the same entries.
+            let alone = copies_of(&entries);
+            return Err(Outcome { done, alone });
         }
-        self.ctx.clock.pause(wait).await;
-        let (left, ended) = self.check_all(left, Duration::ZERO).await;
-        let (marked, failed) = self.mark_all(left, request.attempt).await;
-        (marked, [late, ended, failed].concat())
+        Ok(Request {
+            entries,
+            attempt,
+            token,
+            login,
+        })
     }
 
     async fn attempt(&self, request: &mut Request) -> Tried {
         let ctx = self.ctx;
-        let token = match request.login.token(ctx).await {
-            Ok(token) => token,
-            Err(error) => return self.without_login(&request.copies, error).await,
-        };
+        // The save can have taken long too. After this the request leaves.
+        let entries = request.entries.iter().cloned();
+        let checks = entries.map(|entry| self.in_time(entry, Duration::ZERO));
+        let (left, done) = divided(join_all(checks).await);
+        let copies = copies_of(&left);
+        if !done.is_empty() {
+            let alone = copies;
+            return Tried::Over(Outcome { done, alone });
+        }
         let key = entry_key(&ctx.user, self.fill_id, request.attempt);
-        let orders: Vec<EntryOrder> = request.copies.iter().filter_map(order).collect();
-        let error = match ctx.cirrus.place(&token, &key, &orders).await {
-            Ok(results) => return Tried::Done(self.take(&request.copies, &results).await),
+        let orders: Vec<EntryOrder> = copies.iter().filter_map(order).collect();
+        let error = match ctx.cirrus.place(&request.token, &key, &orders).await {
+            Ok(results) => return Outcome::done(self.take(&copies, &results).await),
             Err(error) => error,
         };
         tracing::warn!(fill = self.fill_id, attempt = request.attempt, %error, "entries got no yes");
         match error {
-            CirrusError::Unauthorized => match request.login.refused(ctx, token).await {
-                Ok(wait) => Tried::Again(wait),
-                Err(error) => self.without_login(&request.copies, error).await,
-            },
+            CirrusError::Unauthorized => {
+                let token = request.token.clone();
+                match request.login.refused(ctx, token).await {
+                    Ok(wait) => Tried::Again(wait),
+                    Err(TokenError::Unavailable) => Tried::Again(ctx.timings.retry_wait),
+                    Err(TokenError::AccessRemoved) => {
+                        Outcome::done(self.without_login(&copies).await)
+                    }
+                }
+            }
             error if may_have_placed(&error) => {
-                let copies = request.copies.iter().cloned();
-                Tried::Done(join_all(copies.map(|copy| self.newest(copy))).await)
+                let newest = copies.into_iter().map(|copy| self.newest(copy));
+                Outcome::done(join_all(newest).await)
             }
             error if error.is_retryable() => Tried::Again(self.pause_after(&error)),
-            _ if request.copies.len() > 1 => Tried::OneByOne,
-            error => Tried::Done(self.reject(&request.copies, &text_of(&error)).await),
+            _ if copies.len() > 1 => {
+                let (done, alone) = (Vec::new(), copies);
+                Tried::Over(Outcome { done, alone })
+            }
+            error => Outcome::done(self.reject(&copies, &text_of(&error)).await),
         }
     }
 
@@ -127,16 +156,13 @@ impl Sending<'_> {
         asked.max(self.ctx.timings.retry_wait)
     }
 
-    async fn without_login(&self, copies: &[Copy], error: TokenError) -> Tried {
-        if error == TokenError::Unavailable {
-            return Tried::Again(self.ctx.timings.retry_wait);
-        }
+    pub(super) async fn without_login(&self, copies: &[Copy]) -> Vec<Copy> {
         let ended = copies.iter().map(|copy| async move {
             let ended = skip(self.ctx, copy, SkipReason::LoginNeeded).await;
             self.ctx.tell(&ended, NoticeKind::AccessRemoved);
             ended
         });
-        Tried::Done(join_all(ended).await)
+        join_all(ended).await
     }
 
     async fn reject(&self, copies: &[Copy], text: &str) -> Vec<Copy> {

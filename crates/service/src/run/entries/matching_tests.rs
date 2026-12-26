@@ -312,3 +312,30 @@ fn the_newest_row_is_the_one_that_says_most() {
         "the last one wins when nothing differs"
     );
 }
+
+/// The last word of the broker can say fewer units than it did before.
+#[test]
+fn a_later_end_ends_an_order_and_keeps_its_units() {
+    let partly = row("T1", 150, 75, PartiallyFilled);
+    let end = |state, seconds| {
+        let mut end = row("T1", 150, 0, state);
+        end.broker_updated_at = Some(at() + TimeDelta::seconds(seconds));
+        end
+    };
+    for state in [Cancelled, Rejected] {
+        let end = end(state, 1);
+        for rows in [
+            vec![partly.clone(), end.clone()],
+            vec![end.clone(), partly.clone()],
+            vec![partly.clone(), end.clone(), partly.clone()],
+        ] {
+            let progress = match_entry(&entry(150), &rows).unwrap();
+            assert_eq!((progress.filled_units, progress.is_finished), (75, true));
+            assert_eq!(progress.average_price, Some(dec!(100)));
+            assert_eq!((progress.open, progress.is_refused), (vec![], false));
+        }
+    }
+    // One that is not later is an old state.
+    let old = end(Cancelled, 0);
+    assert_eq!(seen(&entry(150), &[partly, old]), (75, false));
+}

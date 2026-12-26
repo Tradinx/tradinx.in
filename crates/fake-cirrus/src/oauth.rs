@@ -10,7 +10,6 @@ use url::Url;
 
 use crate::reply::{oauth_failure, plain, success, Reply};
 use crate::script::Behaviour;
-use crate::stream::CLOSE_NO_ACCESS;
 use crate::world::World;
 
 const CODE_LASTS: Duration = Duration::from_secs(60);
@@ -144,7 +143,6 @@ impl World {
         self.oauth.refreshes.retain(|_, known| known.user != user);
         self.oauth.codes.retain(|_, grant| grant.user != user);
         self.drop_issued_tokens(user);
-        self.streams.close(user, CLOSE_NO_ACCESS);
     }
 
     pub fn disconnect_all(&mut self) {

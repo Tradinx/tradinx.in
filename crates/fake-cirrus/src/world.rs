@@ -3,16 +3,17 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use tradinx_core::{OrderState, Product, Side};
 
 use crate::control::broker_id;
 use crate::model::{FakeAccount, FakeInstrument, FakeOrder, Recorded, Split};
 use crate::oauth::{OAuth, Tokens};
+use crate::positions::Position;
 use crate::reply::{failure, Reply};
 use crate::script::Behaviour;
-use crate::stream::{Streams, CLOSE_NO_ACCESS};
+use crate::stream::Streams;
 
 /// How long an answer is remembered under its key.
 const KEY_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
@@ -33,7 +34,7 @@ pub struct World {
     pub accounts: BTreeMap<String, (String, FakeAccount)>,
     pub instruments: BTreeMap<String, FakeInstrument>,
     pub orders: Vec<FakeOrder>,
-    pub positions: BTreeMap<(String, String, Product), i64>,
+    pub positions: BTreeMap<(String, String, Product), Position>,
     pub keys: HashMap<(String, String), Key>,
     pub script: VecDeque<Behaviour>,
     pub requests: Vec<Recorded>,
@@ -72,10 +73,12 @@ impl World {
 
     pub fn drop_issued_tokens(&mut self, user: &str) {
         self.tokens.drop_issued(user);
+        self.end_refused_streams();
     }
 
     pub fn revoke(&mut self, token: &str) {
         self.tokens.remove(token);
+        self.end_refused_streams();
     }
 
     pub fn add_account(&mut self, user: &str, account: FakeAccount) {
@@ -96,7 +99,7 @@ impl World {
             Behaviour::RevokeAccess => {
                 self.tokens.clear();
                 self.disconnect_all();
-                self.streams.close_all(CLOSE_NO_ACCESS);
+                self.end_refused_streams();
             }
             Behaviour::DropStream => self.streams.drop_all(),
             Behaviour::SkipSeq => self.streams.skip_all(),
@@ -106,6 +109,7 @@ impl World {
 
     pub fn pass_time(&mut self, time: Duration) {
         self.now += time;
+        self.end_refused_streams();
         let now = self.now;
         self.keys
             .retain(|_, key| key.answer.is_none() || now - key.used_at < KEY_LIFETIME);
@@ -133,35 +137,31 @@ impl World {
             .map(|(_, account)| account)
     }
 
-    pub fn position(&self, account: &str, instrument: &str, product: Product) -> i64 {
-        let key = (account.to_string(), instrument.to_string(), product);
-        self.positions.get(&key).copied().unwrap_or(0)
-    }
-
     /// Fills up to `units` of an order and moves the position with it.
     pub fn fill(&mut self, index: usize, units: i64) {
-        let Some(order) = self.orders.get_mut(index) else {
-            return;
-        };
-        let units = units.clamp(0, order.open_units());
-        order.filled += units;
-        order.state = match order.filled {
-            0 => OrderState::Open,
-            filled if filled < order.quantity => OrderState::PartiallyFilled,
-            _ => OrderState::Filled,
-        };
-        let key = (
-            order.account.clone(),
-            order.instrument.clone(),
-            order.product,
-        );
-        *self.positions.entry(key).or_insert(0) += order.side.sign() * units;
+        let units = units.clamp(0, self.orders[index].open_units());
+        self.alter(index, |order| {
+            order.filled += units;
+            order.state = working_state(order.filled, order.quantity);
+        });
+        let order = self.orders[index].clone();
+        self.move_position(&order, units);
+    }
+
+    /// Changes an order at the broker, which writes down when.
+    pub fn alter(&mut self, index: usize, change: impl FnOnce(&mut FakeOrder)) {
+        let now = self.time_of_day();
+        let order = &mut self.orders[index];
+        change(order);
+        // Later than before, also when the clock of the test stands still.
+        order.updated_at = now.max(order.updated_at + TimeDelta::milliseconds(1));
     }
 
     /// Puts an open order in the book and returns its place there.
     pub fn open_order(&mut self, new: NewOrder<'_>) -> usize {
         self.sequence += 1;
         let tag = order_tag(self.sequence);
+        let now = self.time_of_day();
         self.orders.push(FakeOrder {
             order_id: Some(broker_id(&tag)),
             order_tag: tag,
@@ -175,7 +175,8 @@ impl World {
             price: new.price,
             filled: 0,
             state: OrderState::Open,
-            created_at: self.time_of_day(),
+            created_at: now,
+            updated_at: now,
             app: None,
             split_from: None,
             hides_price: false,
@@ -188,17 +189,20 @@ impl World {
     }
 
     /// The broker makes two orders out of this one. The first keeps the tag,
-    /// and the ID of the placed order is gone. Returns the tag of the second.
+    /// and the ID of the placed order is gone. What has filled is in the first,
+    /// as far as it fits. Returns the tag of the second.
     pub fn split(&mut self, index: usize, first: i64) -> String {
         self.sequence += 1;
         let tag = order_tag(self.sequence);
         let placed = self.orders[index].clone();
         assert!((1..placed.quantity).contains(&first), "not a part of it");
-        assert_eq!(placed.filled, 0, "it has filled already");
-        let part = |tag: &str, id: String, quantity| FakeOrder {
+        assert!(!placed.state.is_final(), "the order is finished");
+        let part = |tag: &str, id: String, quantity, filled| FakeOrder {
             order_tag: tag.into(),
             order_id: Some(id),
             quantity,
+            filled,
+            state: working_state(filled, quantity),
             split_from: Some(Split {
                 order_id: placed.order_id.clone(),
                 order_tag: placed.order_tag.clone(),
@@ -207,9 +211,12 @@ impl World {
             ..placed.clone()
         };
         let first_id = format!("{}-1", broker_id(&placed.order_tag));
-        self.orders[index] = part(&placed.order_tag, first_id, first);
-        let second = part(&tag, broker_id(&tag), placed.quantity - first);
-        self.orders.push(second);
+        let filled = placed.filled.min(first);
+        let whole = part(&placed.order_tag, first_id, first, filled);
+        let (units, filled) = (placed.quantity - first, placed.filled - filled);
+        self.orders.push(part(&tag, broker_id(&tag), units, filled));
+        self.alter(index, |order| *order = whole);
+        self.alter(self.orders.len() - 1, |_| {});
         tag
     }
 
@@ -234,6 +241,14 @@ impl World {
         });
         self.fill(index, quantity);
         broker_id(&self.orders[index].order_tag)
+    }
+}
+
+fn working_state(filled: i64, quantity: i64) -> OrderState {
+    match filled {
+        0 => OrderState::Open,
+        filled if filled < quantity => OrderState::PartiallyFilled,
+        _ => OrderState::Filled,
     }
 }
 

@@ -10,7 +10,7 @@ use rust_decimal::Decimal;
 use tradinx_cirrus::{OrderData, PositionRow};
 use tradinx_core::{AccountId, InstrumentId};
 
-use super::entries::is_newer;
+use super::entries::joined;
 use super::ids::PREFIX;
 use crate::india;
 
@@ -29,9 +29,11 @@ struct Inner {
     rows: BTreeMap<AccountId, Rows>,
     multipliers: BTreeMap<(AccountId, InstrumentId), Decimal>,
     /// Client tags whose orders could not be counted yet.
-    uncounted: BTreeSet<(AccountId, String)>,
+    uncounted: BTreeMap<AccountId, BTreeSet<String>>,
     cancels: BTreeMap<String, Cancels>,
     read_at: BTreeMap<AccountId, DateTime<Utc>>,
+    /// Entries that were given up.
+    given_up: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -86,12 +88,13 @@ impl Known {
     }
 
     pub fn count_later(&self, account: &AccountId, client_tag: &str) {
-        let tag = (account.clone(), client_tag.to_string());
-        self.inner().uncounted.insert(tag);
+        let mut inner = self.inner();
+        let tags = inner.uncounted.entry(account.clone()).or_default();
+        tags.insert(client_tag.to_string());
     }
 
-    pub fn to_count(&self) -> BTreeSet<(AccountId, String)> {
-        std::mem::take(&mut self.inner().uncounted)
+    pub fn to_count(&self, account: &AccountId) -> BTreeSet<String> {
+        self.inner().uncounted.remove(account).unwrap_or_default()
     }
 
     /// Asks to cancel an entry now. Gives how often it was cancelled before, or
@@ -115,6 +118,11 @@ impl Known {
         };
         inner.cancels.insert(copy_id.to_string(), cancels);
         Some(count)
+    }
+
+    /// True once per entry.
+    pub fn is_first_give_up(&self, copy_id: &str) -> bool {
+        self.inner().given_up.insert(copy_id.to_string())
     }
 
     /// True when the order book of the account was not read for this long, and
@@ -144,10 +152,9 @@ fn is_own(row: &OrderData) -> bool {
 }
 
 fn with_row(mut rows: Rows, row: &OrderData) -> Rows {
-    let is_news = |saved: &OrderData| is_newer(row, saved);
-    if rows.get(&row.order_tag).is_none_or(is_news) {
-        rows.insert(row.order_tag.clone(), row.clone());
-    }
+    let saved = rows.get(&row.order_tag);
+    let known = saved.map_or_else(|| row.clone(), |saved| joined(row, saved));
+    rows.insert(row.order_tag.clone(), known);
     rows
 }
 

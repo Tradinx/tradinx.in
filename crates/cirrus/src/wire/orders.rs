@@ -73,7 +73,7 @@ pub struct OrderData {
     pub state: OrderState,
     pub filled_qty: i64,
     /// 0 means not known, like None.
-    #[serde(default, with = "number::option")]
+    #[serde(default, with = "number::shown")]
     pub average_price: Option<Decimal>,
     pub status_message: Option<String>,
     pub broker_updated_at: Option<DateTime<Utc>>,
@@ -99,16 +99,16 @@ pub struct PositionRow {
     pub product: ProductCode,
     /// Above 0 for long, below 0 for short.
     pub net_qty: i64,
-    #[serde(with = "number")]
-    pub average_price: Decimal,
+    #[serde(default, with = "number::shown")]
+    pub average_price: Option<Decimal>,
     /// value = units x price x multiplier. None means 1.
     #[serde(default, with = "number::option")]
     pub multiplier: Option<Decimal>,
-    #[serde(default, with = "number::option")]
+    #[serde(default, with = "number::shown")]
     pub day_pnl: Option<Decimal>,
-    #[serde(default, with = "number::option")]
+    #[serde(default, with = "number::shown")]
     pub ltp: Option<Decimal>,
-    #[serde(default, with = "number::option")]
+    #[serde(default, with = "number::shown")]
     pub prev_close: Option<Decimal>,
     /// `YYYY-MM-DD`
     pub expiry: Option<String>,

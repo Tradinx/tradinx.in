@@ -17,28 +17,30 @@ impl World {
 
     pub fn settle(&mut self, order_tag: &str, settlement: Settlement) {
         let index = self.tagged(order_tag);
-        let order = &mut self.orders[index];
+        let order = &self.orders[index];
         assert!(order.order_id.is_none(), "the order is already settled");
         if settlement == Settlement::NeverPlaced {
             self.orders.remove(index);
             return;
         }
-        order.order_id = Some(broker_id(order_tag));
-        order.state = OrderState::Open;
         let units = order.quantity;
+        self.alter(index, |order| {
+            order.order_id = Some(broker_id(order_tag));
+            order.state = OrderState::Open;
+        });
         self.placed += 1;
         match settlement {
             Settlement::Filled => self.fill(index, units),
-            Settlement::Rejected => self.orders[index].state = OrderState::Rejected,
+            Settlement::Rejected => self.alter(index, |order| order.state = OrderState::Rejected),
             Settlement::Resting | Settlement::NeverPlaced => {}
         }
     }
 
     pub fn reject(&mut self, order_tag: &str) {
         let index = self.tagged(order_tag);
-        let order = &mut self.orders[index];
-        assert!(!order.state.is_final(), "the order is finished");
-        order.state = OrderState::Rejected;
+        let state = self.orders[index].state;
+        assert!(!state.is_final(), "the order is finished");
+        self.alter(index, |order| order.state = OrderState::Rejected);
     }
 
     pub fn fill_later(&mut self, order_tag: &str, units: i64) {

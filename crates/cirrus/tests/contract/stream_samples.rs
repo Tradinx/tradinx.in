@@ -35,7 +35,7 @@ fn position(full: bool) -> PositionRow {
         tradingsymbol: "x".into(),
         product: ProductCode::Mis,
         net_qty: -1,
-        average_price: dec!(1.5),
+        average_price: full.then_some(dec!(1.5)),
         multiplier: full.then_some(dec!(1.5)),
         day_pnl: full.then_some(dec!(1.5)),
         ltp: full.then_some(dec!(1.5)),

@@ -3,12 +3,13 @@
 use proptest::prelude::*;
 use rust_decimal::Decimal;
 use tradinx_core::{
-    catch_up, on_copy_ended, on_late_fill, Book, Copy, CopyKind, CopyState, LeadOrder, Setup, Side,
+    catch_up, on_copy_ended, on_late_fill, Book, CatchUp, Copy, CopyKind, CopyState, LeadOrder,
+    Setup, Side,
 };
 
 use crate::common::*;
-use crate::events::copier;
-use crate::world::Checked;
+use crate::events::*;
+use crate::world::*;
 
 /// One finished order of the lead, and what happens after it.
 #[derive(Clone, Debug)]
@@ -107,12 +108,14 @@ impl Late {
     fn catch_up(&mut self, name: &str) -> Checked {
         let id = format!("{name}:{}", self.book.planned.len() + self.exits.len());
         let (f, key) = (account("F"), key("I1"));
-        if let Some((book, exit)) = catch_up(&self.book, &self.setup, &f, &key, &id, now()) {
+        let due = catch_up(&self.book, &self.setup, &f, &key, &id, now());
+        if let CatchUp::Exit(due) = due {
+            let (book, exit) = *due;
             self.book = book;
             self.exits.push(exit);
             let again = catch_up(&self.book, &self.setup, &f, &key, &id, now());
             let is_flat = self.book.exiting.last().is_some_and(|row| row.is_flat);
-            prop_assert!(!is_flat || again.is_none(), "two full exits");
+            prop_assert!(!is_flat || again == CatchUp::Later, "two full exits");
         }
         Ok(())
     }
@@ -125,8 +128,7 @@ impl Late {
             self.has_crossed |= held * entry.side.sign() < 0;
             let (price, day) = (Decimal::ONE_HUNDRED, today());
             let (units, one) = (entry.units, Decimal::ONE);
-            let to_come = &self.exits;
-            self.book = on_late_fill(&self.book, &entry, units, price, one, day, to_come);
+            self.book = on_late_fill(&self.book, &entry, units, price, one, day);
             self.catch_up(&entry.id)?;
         }
         Ok(())
@@ -159,5 +161,39 @@ proptest! {
             late.send_exits()?;
         }
         late.check_settled()?;
+    }
+
+    // `World` compares every late fill, and what is owed after it, with the
+    // second model. The orders fill in parts and come back after a close.
+    #[test]
+    fn late_fills_match_a_second_model(
+        events in with_late_entries(rough_events(12)), setup in any_setup(), nets in nets(),
+        lot in lot_size(),
+    ) {
+        for instruments in [1, 2] {
+            let updates = updates(&events, instruments, lot);
+            let mut world = World::new(setup.clone(), nets, lot);
+            play(&mut world, &updates, World::check_flat)?;
+            world.end()?;
+            world.check_flat()?;
+        }
+    }
+
+    // With everything filled in the end, a 1x follower holds what the lead has
+    // opened since the start, however late it was.
+    #[test]
+    fn a_late_one_to_one_follower_ends_with_the_lead_units(
+        events in with_late_entries(events(4)), nets in nets(), lot in lot_size(),
+    ) {
+        let updates = updates(&events, 1, lot);
+        let mut world = World::new(copier(), nets, lot);
+        play(&mut world, &updates, |_| Ok(()))?;
+        world.end()?;
+        let layers = world.book.lead_layers.iter();
+        let own = layers.filter(|layer| layer.key == key("I1") && !layer.order_id.is_empty());
+        let opened: i64 = own.map(|layer| layer.units).sum();
+        let held = held_by_f(&world.book);
+        prop_assert!(world.has_lost || held.abs() == opened, "{held} of {opened}");
+        prop_assert!(held * net(&world.book, &key("I1")) >= 0);
     }
 }

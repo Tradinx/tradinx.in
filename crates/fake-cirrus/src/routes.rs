@@ -81,6 +81,29 @@ fn read(
         .unwrap_or_else(|refusal| refusal)
 }
 
+/// A read with the behaviour scripted for it.
+async fn scripted_read(
+    world: &Shared,
+    headers: &HeaderMap,
+    answer: impl FnOnce(&mut World, &str) -> Result<Reply, Reply>,
+) -> Reply {
+    let mut gate = None;
+    let reply = read(world, headers, |world, user| {
+        match take(&mut world.script, Kind::Read) {
+            Some(Behaviour::RefuseReads { code, .. }) => {
+                return Err(failure(code, "refused by the script", None));
+            }
+            Some(Behaviour::HoldRead(found)) => gate = Some(found),
+            _ => {}
+        }
+        answer(world, user)
+    });
+    if let Some(gate) = gate {
+        gate.hold().await;
+    }
+    reply
+}
+
 async fn profile(State(world): State<Shared>, headers: HeaderMap) -> Reply {
     read(&world, &headers, |_, user| Ok(oauth::profile(user)))
 }
@@ -94,7 +117,7 @@ async fn instrument(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Reply {
-    read(&world, &headers, |w, _| orders::instrument(w, &id))
+    scripted_read(&world, &headers, |w, _| orders::instrument(w, &id)).await
 }
 
 fn query_pairs(query: Option<String>) -> HashMap<String, String> {
@@ -122,9 +145,10 @@ async fn portfolio(
     headers: HeaderMap,
 ) -> Reply {
     let query = query_pairs(query);
-    read(&world, &headers, |w, user| {
+    scripted_read(&world, &headers, |w, user| {
         orders::books(w, user, &kind, &query)
     })
+    .await
 }
 
 /// What stands between a finished request and its answer.

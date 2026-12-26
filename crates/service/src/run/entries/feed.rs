@@ -43,9 +43,9 @@ async fn try_count_tag(ctx: &Ctx, account: &AccountId, tag: &str) -> Result<(), 
 }
 
 /// Counts again what could not be saved.
-pub async fn count_missed(ctx: &Ctx) {
-    for (account, tag) in ctx.known.to_count() {
-        count_tag(ctx, &account, &tag).await;
+pub async fn count_missed(ctx: &Ctx, account: &AccountId) {
+    for tag in ctx.known.to_count(account) {
+        count_tag(ctx, account, &tag).await;
     }
 }
 

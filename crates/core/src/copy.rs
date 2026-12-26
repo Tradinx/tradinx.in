@@ -64,6 +64,7 @@ pub struct Copy {
     pub order_ids: Vec<String>,
     /// The parts that were refused. A large order is sent in parts, and
     /// without this the units would never add up.
+    #[serde(default)]
     pub refused: Vec<Refused>,
     pub filled_units: i64,
     pub average_price: Option<Decimal>,

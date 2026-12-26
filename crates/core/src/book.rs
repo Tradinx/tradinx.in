@@ -5,6 +5,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::layers::{at_start, Layer};
+use crate::still_held::StillHeld;
 use crate::types::{AccountId, OrderState, PositionKey, Segment, Side};
 
 /// An order of the lead as its broker reports it.
@@ -181,6 +182,9 @@ pub struct Book {
     pub planned: Vec<Planned>,
     pub waiting: Vec<Waiting>,
     pub exiting: Vec<Exiting>,
+    /// The entries of which the lead still holds something.
+    #[serde(default)]
+    pub still_held: Vec<StillHeld>,
 }
 
 impl Book {
@@ -197,6 +201,7 @@ impl Book {
             planned: Vec::new(),
             waiting: Vec::new(),
             exiting: Vec::new(),
+            still_held: Vec::new(),
         };
         // An order without an ID cannot be saved. If it was already filled and
         // gets an ID later, it will look like a new fill.

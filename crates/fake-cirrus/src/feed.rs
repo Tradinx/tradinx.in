@@ -4,6 +4,7 @@
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
 
 use crate::stream::{Out, Sent};
 use crate::FakeCirrus;
@@ -75,11 +76,19 @@ impl FakeCirrus {
         })
     }
 
+    /// The last price moves. Only streams that asked for `live_pnl` are told.
+    pub fn move_price(&self, instrument: &str, price: Decimal) {
+        self.change(|world| {
+            let found = world.instruments.get_mut(instrument);
+            found.expect("a known instrument").last_price = price;
+        });
+    }
+
     /// The broker does not say at what price this order fills.
     pub fn hide_price(&self, order_tag: &str) {
         self.change(|world| {
             let index = world.tagged(order_tag);
-            world.orders[index].hides_price = true;
+            world.alter(index, |order| order.hides_price = true);
         });
     }
 }

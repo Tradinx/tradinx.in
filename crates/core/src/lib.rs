@@ -2,6 +2,7 @@
 //!
 //! No network, clock or database here. Time is always passed in.
 
+mod average;
 mod book;
 mod catch_up;
 mod copy;
@@ -15,10 +16,12 @@ mod pnl;
 mod secret;
 mod setup;
 mod step;
+mod still_held;
 mod types;
 
+pub use average::on_average_changed;
 pub use book::{Book, Exiting, Held, LeadOrder, LeadProgress, Planned, Waiting};
-pub use catch_up::catch_up;
+pub use catch_up::{catch_up, CatchUp};
 pub use copy::{Copy, CopyKind, CopyState, Refused};
 pub use entry::{
     check_delay, check_entry, check_state, entry_lots, limit_price, Conditions, Exposure,
@@ -33,4 +36,5 @@ pub use pnl::{day_pnl, start_day};
 pub use secret::Secret;
 pub use setup::{validate, Follower, FollowerState, Setup, SetupError, SetupState, Size};
 pub use step::{on_lead_order, Step};
+pub use still_held::StillHeld;
 pub use types::{AccountId, InstrumentId, OrderState, PositionKey, Product, Segment, Side};

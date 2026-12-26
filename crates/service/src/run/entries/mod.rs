@@ -5,7 +5,7 @@
 //! 3. `take_orders` counts what the feed says about their orders, and
 //!    `take_positions` keeps what the feed says about contracts.
 //! 4. `follow_entries` cancels what does not fill and gives up what does not
-//!    show up. Call it every second.
+//!    show up. Call it every second, for each account on its own.
 //! 5. `settle_entry` ends one before its time.
 
 mod answer;
@@ -22,6 +22,6 @@ mod send;
 
 pub use feed::{take_orders, take_positions};
 pub use follow::{follow_entries, settle_entry};
-pub use matching::{is_newer, match_entry, EntryProgress, OpenOrder};
+pub use matching::{joined, match_entry, EntryProgress, OpenOrder};
 pub use price::{price_entries, saved_price};
 pub use send::send_entries;

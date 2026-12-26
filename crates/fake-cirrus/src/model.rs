@@ -12,6 +12,9 @@ pub struct FakeAccount {
     pub updates: Option<&'static str>,
     /// The user's own factor, for requests that ask for it.
     pub multiplier: Decimal,
+    /// The kind of its data that is only from an earlier day, for example
+    /// `positions`. Orders never are.
+    pub stale_kind: Option<&'static str>,
 }
 
 impl FakeAccount {
@@ -24,6 +27,7 @@ impl FakeAccount {
             status: "ready",
             updates: Some("stream"),
             multiplier: Decimal::ONE,
+            stale_kind: None,
         }
     }
 
@@ -41,7 +45,13 @@ pub struct FakeInstrument {
     pub freeze_qty: Option<i64>,
     /// The price a market order fills at.
     pub last_price: Decimal,
+    pub prev_close: Decimal,
     pub exchange: String,
+    /// The type, for example `FUTIDX`. The field `instrument` of the API.
+    pub kind: Option<String>,
+    pub underlying_symbol: Option<String>,
+    /// `YYYY-MM-DD`
+    pub expiry: Option<String>,
     /// Of its price, on the position rows.
     pub multiplier: Option<Decimal>,
 }
@@ -55,7 +65,11 @@ impl FakeInstrument {
             tick_size: Decimal::new(5, 2),
             freeze_qty: None,
             last_price,
+            prev_close: last_price,
             exchange: "TEST".into(),
+            kind: None,
+            underlying_symbol: None,
+            expiry: None,
             multiplier: None,
         }
     }
@@ -88,6 +102,8 @@ pub struct FakeOrder {
     pub filled: i64,
     pub state: OrderState,
     pub created_at: DateTime<Utc>,
+    /// The time of the last change at the broker. No two changes have the same.
+    pub updated_at: DateTime<Utc>,
     /// The app that placed it.
     pub app: Option<String>,
     pub split_from: Option<Split>,

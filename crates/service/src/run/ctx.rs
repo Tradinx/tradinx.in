@@ -9,6 +9,7 @@ use tradinx_cirrus::Cirrus;
 use tradinx_core::{AccountId, Copy, PositionKey};
 
 use super::known::Known;
+use super::market::Markets;
 use crate::clock::Clock;
 use crate::store::{Lease, Store};
 use crate::tokens::Tokens;
@@ -90,6 +91,7 @@ pub struct Ctx {
     pub user: String,
     parts: Arc<Parts>,
     pub(super) known: Arc<Known>,
+    pub(super) markets: Arc<Markets>,
     /// Held while it is decided which request of a fill is the first.
     pub(super) first_request: Arc<Mutex<()>>,
 }
@@ -100,6 +102,7 @@ impl Ctx {
             user: user.to_string(),
             parts: Arc::new(parts.clone()),
             known: Arc::default(),
+            markets: Arc::default(),
             first_request: Arc::default(),
         }
     }

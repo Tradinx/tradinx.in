@@ -43,6 +43,9 @@ pub struct Event {
     pub turn: Option<(usize, FollowerState)>,
     /// Another state for the whole setup before it.
     pub setup_turn: Option<SetupState>,
+    /// Entries that are sent after it are given up. They fill as `filled` says,
+    /// and the rest this many events later.
+    pub late_by: Option<usize>,
 }
 
 /// An update that arrives on time and is settled at once.
@@ -59,6 +62,7 @@ fn plain(order: usize) -> Event {
         filled: FULL,
         turn: None,
         setup_turn: None,
+        late_by: None,
     }
 }
 
@@ -115,6 +119,31 @@ pub fn rough_events(orders: usize) -> impl Strategy<Value = Vec<Event>> {
                 ..event
             })
             .collect()
+    })
+}
+
+/// The same events with entries that are given up and fill later.
+pub fn with_late_entries(
+    events: impl Strategy<Value = Vec<Event>>,
+) -> impl Strategy<Value = Vec<Event>> {
+    let late = prop::option::weighted(
+        0.4,
+        (0..8usize, prop_oneof![2 => Just(0i64), 1 => 0..10i64]),
+    );
+    (events, prop::collection::vec(late, MOST_EVENTS)).prop_map(|(events, late)| {
+        let pairs = events.into_iter().zip(late);
+        let events = pairs.map(|(event, late)| match late {
+            Some((by, entry)) => Event {
+                late_by: Some(by),
+                filled: Tenths {
+                    entry,
+                    ..event.filled
+                },
+                ..event
+            },
+            None => event,
+        });
+        events.collect()
     })
 }
 

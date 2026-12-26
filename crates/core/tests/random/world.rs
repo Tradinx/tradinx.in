@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
 use tradinx_core::{
-    is_within_maximum, AccountId, Book, Copy, CopyKind, CopyState, Follower, FollowerState,
-    LeadOrder, PositionKey, Setup, SetupState, Size, SkipReason, Step,
+    catch_up, is_within_maximum, on_late_fill, AccountId, Book, CatchUp, Copy, CopyKind, CopyState,
+    Follower, FollowerState, LeadOrder, PositionKey, Setup, SetupState, Size, SkipReason, Step,
 };
 
 use crate::common::*;
@@ -28,6 +28,17 @@ pub struct World {
     excused: BTreeSet<(AccountId, PositionKey)>,
     /// Followers with an exit that did not fill completely, at any time.
     refused: BTreeSet<AccountId>,
+    /// How many events there were.
+    at: usize,
+    late_by: Option<usize>,
+    /// Entries that were given up, as they were then, and when more of them
+    /// fills.
+    given_up: Vec<(usize, Copy)>,
+    /// Followers and keys to ask again for when their full exit has ended.
+    owing: BTreeSet<(AccountId, PositionKey)>,
+    /// True once a late fill met units of the other side, or such units kept an
+    /// entry from being sent. Nothing buys back what is missing then.
+    pub has_lost: bool,
 }
 
 pub type Checked = Result<(), TestCaseError>;
@@ -47,6 +58,11 @@ impl World {
             entered: BTreeMap::new(),
             excused: BTreeSet::new(),
             refused: BTreeSet::new(),
+            at: 0,
+            late_by: None,
+            given_up: Vec::new(),
+            owing: BTreeSet::new(),
+            has_lost: false,
         }
     }
 
@@ -54,6 +70,8 @@ impl World {
     /// entries: the one that was sent keeps what filled, the ones behind an exit
     /// were not sent yet.
     pub fn turn(&mut self, event: &Event) -> Checked {
+        self.at += 1;
+        self.late_by = event.late_by;
         if let Some(state) = &event.setup_turn {
             self.setup.state = state.clone();
         }
@@ -187,19 +205,108 @@ impl World {
     fn send(&mut self, place: usize, tenths: Tenths) -> Checked {
         let copy = &self.queue[place];
         if matches!(copy.kind, CopyKind::Exit { .. }) {
-            return self.finish(place, tenths.exit);
+            return self.finish(place, tenths.exit).map(drop);
         }
         if self.is_within_maximum(copy) {
-            return self.finish(place, tenths.entry);
+            let copy = copy.clone();
+            let units = self.finish(place, tenths.entry)?;
+            self.has_lost |= units.is_none();
+            self.give_up(copy, units);
+            return Ok(());
         }
         // Only an exit that did not fill can take the room of an entry.
         let is_explained = self.refused.contains(&copy.follower);
         prop_assert!(is_explained, "dropped {}", copy.id);
-        self.finish(place, 0)
+        self.finish(place, 0).map(drop)
+    }
+
+    /// More of an entry can fill later, if it was sent at all.
+    fn give_up(&mut self, copy: Copy, filled: Option<i64>) {
+        let (Some(by), Some(units)) = (self.late_by, filled) else {
+            return;
+        };
+        if units < copy.units {
+            let average = (units > 0).then_some(Decimal::ONE_HUNDRED);
+            let entry = Copy {
+                filled_units: units,
+                average_price: average,
+                ..copy
+            };
+            self.given_up.push((self.at + by, entry));
+        }
+    }
+
+    /// Half of what is missing of each entry fills whose time has come, and the
+    /// rest with the next event.
+    pub fn fill_late(&mut self) -> Checked {
+        let is_due = |entry: &(usize, Copy)| entry.0 <= self.at;
+        let (due, later) = self.given_up.drain(..).partition(is_due);
+        self.given_up = later;
+        let due: Vec<(usize, Copy)> = due;
+        for (_, entry) in due {
+            let missing = (entry.units - entry.filled_units) / entry.lot_size;
+            let units = (missing - missing / 2) * entry.lot_size;
+            let total = entry.filled_units + units;
+            let before = held(&self.book, &entry.follower.0, &entry.key);
+            self.has_lost |= before * entry.side.sign() < 0;
+            let (price, one) = (Decimal::ONE_HUNDRED, Decimal::ONE);
+            self.book = on_late_fill(&self.book, &entry, total, price, one, today());
+            self.model.fill_late(&entry, units);
+            self.model.compare(&self.book)?;
+            self.refused.insert(entry.follower.clone());
+            self.catch_up((entry.follower.clone(), entry.key.clone()))?;
+            if total < entry.units {
+                let entry = Copy {
+                    filled_units: total,
+                    average_price: Some(price),
+                    ..entry
+                };
+                self.given_up.push((self.at + 1, entry));
+            }
+        }
+        Ok(())
+    }
+
+    /// Everything that is still to come, comes.
+    pub fn end(&mut self) -> Checked {
+        while !self.given_up.is_empty() || !self.queue.is_empty() {
+            self.at = usize::MAX / 2;
+            self.late_by = None;
+            for entry in &mut self.given_up {
+                entry.0 = 0;
+            }
+            self.fill_late()?;
+            while !self.queue.is_empty() {
+                self.settle(0, FULL)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn catch_up(&mut self, id: (AccountId, PositionKey)) -> Checked {
+        let name = format!("late:{}", self.ids.len());
+        let answer = catch_up(&self.book, &self.setup, &id.0, &id.1, &name, now());
+        let is_idle = self.followers().contains(&(id.0.clone(), true));
+        self.model.check_catch_up(&id, is_idle, &answer)?;
+        if is_idle {
+            self.excused.insert(id.clone());
+        }
+        match answer {
+            CatchUp::Nothing => {}
+            CatchUp::Later => drop(self.owing.insert(id)),
+            CatchUp::Exit(due) => {
+                let (book, exit) = *due;
+                self.ids.insert(name);
+                self.book = book;
+                self.queue.push(exit);
+            }
+        }
+        Ok(())
     }
 
     /// Ends the copy at this place in the queue, with this much of it filled.
-    fn finish(&mut self, place: usize, tenths: i64) -> Checked {
+    /// The filled units, or None when it was not sent.
+    fn finish(&mut self, place: usize, tenths: i64) -> Result<Option<i64>, TestCaseError> {
         let copy = self.queue.remove(place);
         let before = held(&self.book, &copy.follower.0, &copy.key);
         let is_exit = matches!(copy.kind, CopyKind::Exit { .. });
@@ -212,12 +319,18 @@ impl World {
             self.model.settle_exit(&copy, sent, units)?;
             if units < sent {
                 self.refused.insert(copy.follower.clone());
-                self.excused.insert((copy.follower, copy.key));
+                self.excused
+                    .insert((copy.follower.clone(), copy.key.clone()));
             }
         } else {
             self.model.settle_entry(&copy, units);
         }
-        self.model.compare(&self.book)
+        self.model.compare(&self.book)?;
+        let id = (copy.follower, copy.key);
+        if is_exit && self.owing.remove(&id) {
+            self.catch_up(id)?;
+        }
+        Ok((sent > 0).then_some(units))
     }
 
     fn is_within_maximum(&self, entry: &Copy) -> bool {
@@ -294,6 +407,8 @@ pub fn play(
         }
         check(world)?;
         world.settle_after(event)?;
+        check(world)?;
+        world.fill_late()?;
         check(world)?;
     }
     while !world.queue.is_empty() {

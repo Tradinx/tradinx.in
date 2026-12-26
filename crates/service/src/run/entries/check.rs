@@ -6,72 +6,80 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use tradinx_core::{
-    check_delay, check_state, holds_other_side, is_within_maximum, Book, Copy, InstrumentId, Setup,
-    SkipReason,
+    check_delay, check_state, holds_other_side, is_within_maximum, Book, Copy, Setup, SkipReason,
 };
 
-use super::super::hours::{is_open, Hours};
-use super::super::login::with_login;
+use super::super::hours::{is_open, Market, Purpose};
 use super::super::Ctx;
 use super::save::{is_waiting, Tries};
 use crate::store::StoreError;
 
-/// For the exchange of an instrument.
-const MOST_LOOKUPS: u32 = 3;
-
-/// The newest setup and book.
-struct Newest {
+/// An entry with everything that decides whether it may be sent. Only the time
+/// goes on, so it can be checked again without waiting for anything.
+#[derive(Clone)]
+pub struct Checked {
+    pub copy: Copy,
     setup: Option<Setup>,
     book: Option<Book>,
+    /// None when it is not known.
+    market: Option<Market>,
 }
 
-/// Whether the entry may be sent `wait` from now. `filled_at` is the time of
-/// the lead's fill.
-pub async fn check(
-    ctx: &Ctx,
-    copy: &Copy,
-    filled_at: Option<DateTime<Utc>>,
-    wait: Duration,
-) -> Result<Result<(), SkipReason>, StoreError> {
-    let newest = read(ctx, copy).await?;
-    let wait = TimeDelta::from_std(wait).unwrap_or(TimeDelta::MAX);
-    let at = ctx.clock.now().checked_add_signed(wait);
-    // A time that does not exist is too late.
-    let at = at.unwrap_or(DateTime::<Utc>::MAX_UTC);
-    if let Err(reason) = newest.allows(copy, filled_at, at) {
-        return Ok(Err(reason));
-    }
-    Ok(match is_market_open(ctx, &copy.key.instrument, at).await {
-        true => Ok(()),
-        // Cirrus could keep the order for the next day.
-        false => Err(SkipReason::TooLate),
-    })
-}
-
-async fn read(ctx: &Ctx, copy: &Copy) -> Result<Newest, StoreError> {
-    let mut tries = Tries::default();
-    loop {
-        match read_once(ctx, copy).await {
-            Err(error) if tries.go_on(ctx, &error).await => {}
-            result => return result,
+impl Checked {
+    /// Reads the newest setup and book.
+    pub async fn read(
+        ctx: &Ctx,
+        copy: &Copy,
+        market: Option<&Market>,
+    ) -> Result<Checked, StoreError> {
+        let mut tries = Tries::default();
+        loop {
+            match Checked::read_once(ctx, copy, market).await {
+                Err(error) if tries.go_on(ctx, &error).await => {}
+                result => return result,
+            }
         }
     }
-}
 
-async fn read_once(ctx: &Ctx, copy: &Copy) -> Result<Newest, StoreError> {
-    Ok(Newest {
-        setup: ctx.store.setup(&ctx.user, &copy.setup_id).await?,
-        book: ctx.store.book(&ctx.user, &copy.setup_id).await?,
-    })
-}
-
-impl Newest {
-    fn allows(
-        &self,
+    async fn read_once(
+        ctx: &Ctx,
         copy: &Copy,
+        market: Option<&Market>,
+    ) -> Result<Checked, StoreError> {
+        Ok(Checked {
+            copy: copy.clone(),
+            setup: ctx.store.setup(&ctx.user, &copy.setup_id).await?,
+            book: ctx.store.book(&ctx.user, &copy.setup_id).await?,
+            market: market.cloned(),
+        })
+    }
+
+    /// The same for the copy as it is saved now.
+    pub fn with(self, copy: Copy) -> Checked {
+        Checked { copy, ..self }
+    }
+
+    /// Whether the entry may be sent `wait` after `now`. `filled_at` is the time
+    /// of the lead's fill.
+    pub fn allows(
+        &self,
+        filled_at: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+        wait: Duration,
+    ) -> Result<(), SkipReason> {
+        let wait = TimeDelta::from_std(wait).ok();
+        // A time that does not exist is too late.
+        let at = wait.and_then(|wait| now.checked_add_signed(wait));
+        let at = at.ok_or(SkipReason::TooLate)?;
+        self.allows_at(filled_at, at)
+    }
+
+    fn allows_at(
+        &self,
         filled_at: Option<DateTime<Utc>>,
         at: DateTime<Utc>,
     ) -> Result<(), SkipReason> {
+        let copy = &self.copy;
         let setup = self.setup.as_ref().ok_or(SkipReason::SetupPaused)?;
         let mut followers = setup.followers.iter();
         let found = followers.find(|row| row.account == copy.follower);
@@ -87,32 +95,11 @@ impl Newest {
         if !is_within_maximum(book, copy, follower.max_lots) {
             return Err(SkipReason::MaxLots);
         }
-        check_delay(follower, filled_at, at)
-    }
-}
-
-/// The exchange is only asked for when it matters. When Cirrus does not say it,
-/// the market counts as closed.
-async fn is_market_open(ctx: &Ctx, instrument: &InstrumentId, at: DateTime<Utc>) -> bool {
-    match Hours::at(at) {
-        Hours::Open => true,
-        Hours::Closed => false,
-        Hours::CommoditiesOnly => {
-            let exchange = exchange_of(ctx, instrument).await;
-            exchange.is_some_and(|exchange| is_open(&exchange, at))
+        check_delay(follower, filled_at, at)?;
+        match is_open(self.market.as_ref(), Purpose::Entry, at) {
+            true => Ok(()),
+            // Cirrus could keep the order for the next day.
+            false => Err(SkipReason::TooLate),
         }
     }
-}
-
-async fn exchange_of(ctx: &Ctx, instrument: &InstrumentId) -> Option<String> {
-    let cirrus = &ctx.cirrus;
-    for _ in 0..MOST_LOOKUPS {
-        let call = |token| async move { cirrus.instrument(&token, instrument).await };
-        match with_login(ctx, call).await {
-            Ok(row) => return Some(row.exchange),
-            Err(error) => tracing::warn!(%error, "the exchange of an instrument is not known"),
-        }
-        ctx.clock.pause(ctx.timings.retry_wait).await;
-    }
-    None
 }

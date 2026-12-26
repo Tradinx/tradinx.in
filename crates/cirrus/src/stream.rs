@@ -2,6 +2,7 @@
 //! again by itself, for as long as the user's access lasts.
 
 mod reader;
+mod refusals;
 mod socket;
 mod waits;
 
@@ -19,6 +20,7 @@ use url::Url;
 use crate::transport::is_safe;
 use crate::wire::{auth_message, resync_message, subscribe_message, OrderData, PositionRow};
 use reader::{Next, Reader};
+use refusals::{Advice, Refusals};
 use socket::{connect, stream_client, Socket};
 use waits::Waits;
 
@@ -82,7 +84,8 @@ pub enum NoToken {
 pub trait TokenSource: Send + Sync + 'static {
     fn token(&self) -> impl Future<Output = Result<Secret, NoToken>> + Send;
 
-    /// Another token for one that Cirrus refused twice.
+    /// Another token for one that Cirrus refused twice. Asked at most once a
+    /// minute.
     fn renew(&self, refused: &Secret) -> impl Future<Output = Result<Secret, NoToken>> + Send;
 }
 
@@ -101,6 +104,8 @@ pub struct FeedTimings {
     /// Before a refused token is tried once more. A wrong refusal must not end
     /// the user's access.
     pub login_wait: Duration,
+    /// Between two requests for another token.
+    pub renew_every: Duration,
 }
 
 impl Default for FeedTimings {
@@ -112,6 +117,7 @@ impl Default for FeedTimings {
             first_wait: Duration::from_secs(1),
             longest_wait: Duration::from_secs(30),
             login_wait: Duration::from_secs(3),
+            renew_every: Duration::from_secs(60),
         }
     }
 }
@@ -194,7 +200,7 @@ impl<T: TokenSource> Feed<T> {
             return self.tell_lost(false).await;
         };
         let mut waits = Waits::new(self.timings.first_wait, self.timings.longest_wait);
-        let (mut refusals, mut is_told, mut renewed) = (0, false, None);
+        let (mut refusals, mut is_told, mut renewed) = (Refusals::default(), false, None);
         loop {
             let token = match renewed.take() {
                 Some(token) => Ok(token),
@@ -206,10 +212,11 @@ impl<T: TokenSource> Feed<T> {
                 Err(NoToken::Unavailable) => End::early(false),
             };
             if end.was_logged_in {
-                (refusals, is_told) = (0, false);
+                is_told = false;
             }
             if end.was_ready {
                 waits.start_again();
+                refusals.start_again();
             }
             if !is_told {
                 self.tell_lost(false).await;
@@ -217,7 +224,6 @@ impl<T: TokenSource> Feed<T> {
             }
             let wait = match token {
                 Ok(token) if end.is_refused => {
-                    refusals += 1;
                     match self.refused(&mut refusals, &token, &mut waits).await {
                         Login::Again(wait, next) => {
                             renewed = next;
@@ -232,20 +238,16 @@ impl<T: TokenSource> Feed<T> {
         }
     }
 
-    /// `refusals` counts them in a row, with this one.
-    async fn refused(&self, refusals: &mut u32, token: &Secret, waits: &mut Waits) -> Login {
-        match refusals {
-            1 => Login::Again(self.timings.login_wait, None),
-            2 => match self.tokens.renew(token).await {
+    async fn refused(&self, refusals: &mut Refusals, token: &Secret, waits: &mut Waits) -> Login {
+        let advice = refusals.refused(token, Instant::now(), self.timings.renew_every);
+        match advice {
+            Advice::TryAgain => Login::Again(self.timings.login_wait, None),
+            Advice::Wait => Login::Again(waits.next(), None),
+            Advice::Renew => match self.tokens.renew(token).await {
                 Ok(token) => Login::Again(Duration::ZERO, Some(token)),
                 Err(NoToken::AccessRemoved) => Login::Over,
-                Err(NoToken::Unavailable) => {
-                    // The next refusal asks for a new one again.
-                    *refusals = 1;
-                    Login::Again(waits.next(), None)
-                }
+                Err(NoToken::Unavailable) => Login::Again(waits.next(), None),
             },
-            _ => Login::Over,
         }
     }
 

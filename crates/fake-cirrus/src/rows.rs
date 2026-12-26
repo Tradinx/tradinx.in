@@ -1,5 +1,6 @@
-//! Orders and positions as the API writes them.
+//! Orders as the API writes them.
 
+use chrono::SecondsFormat;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use tradinx_core::{OrderState, Product, Side};
@@ -45,28 +46,6 @@ struct SplitRow<'a> {
     quantity: i64,
 }
 
-#[derive(Serialize)]
-pub struct PositionRow<'a> {
-    account: &'a str,
-    instrument_token: &'a str,
-    tradingsymbol: &'a str,
-    product: &'static str,
-    net_qty: i64,
-    buy_qty: i64,
-    sell_qty: i64,
-    buy_value: u32,
-    sell_value: u32,
-    #[serde(with = "crate::number")]
-    average_price: Decimal,
-    buy_average_price: u32,
-    sell_average_price: u32,
-    #[serde(
-        with = "crate::number::option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    multiplier: Option<Decimal>,
-}
-
 fn state_name(state: OrderState) -> &'static str {
     match state {
         OrderState::Submitted => "SUBMITTED",
@@ -81,7 +60,7 @@ fn state_name(state: OrderState) -> &'static str {
     }
 }
 
-fn product_name(product: Product) -> &'static str {
+pub fn product_name(product: Product) -> &'static str {
     match product {
         Product::Mis => "MIS",
         Product::Carryforward => "CARRYFORWARD",
@@ -98,6 +77,13 @@ fn average_price(order: &FakeOrder) -> Option<Decimal> {
         _ if order.hides_price => Some(Decimal::ZERO),
         _ => Some(order.price),
     }
+}
+
+/// With the parts of a second in which two changes can differ.
+fn broker_time(order: &FakeOrder) -> String {
+    order
+        .updated_at
+        .to_rfc3339_opts(SecondsFormat::Micros, true)
 }
 
 impl World {
@@ -133,7 +119,7 @@ impl World {
             filled_qty: order.filled,
             average_price: average_price(order),
             status_message: (order.state == OrderState::Rejected).then_some("rejected later"),
-            broker_updated_at: Some(order.created_at.to_rfc3339()),
+            broker_updated_at: Some(broker_time(order)),
             created_at: order.created_at.to_rfc3339(),
             status_history: [],
         }
@@ -144,29 +130,5 @@ impl World {
         let orders = self.orders.iter().rev();
         let orders = orders.filter(|order| order.account == account);
         orders.map(|order| self.order_row(order)).collect()
-    }
-
-    pub fn position_rows<'a>(&'a self, account: &str) -> Vec<PositionRow<'a>> {
-        let rows = self.positions.iter();
-        let rows = rows.filter(|((owner, ..), _)| owner == account);
-        let rows = rows.map(|((account, id, product), net)| {
-            let instrument = self.instruments.get(id);
-            PositionRow {
-                account,
-                instrument_token: id,
-                tradingsymbol: id,
-                product: product_name(*product),
-                net_qty: *net,
-                buy_qty: 0,
-                sell_qty: 0,
-                buy_value: 0,
-                sell_value: 0,
-                average_price: instrument.map_or(Decimal::ZERO, |found| found.last_price),
-                buy_average_price: 0,
-                sell_average_price: 0,
-                multiplier: instrument.and_then(|found| found.multiplier),
-            }
-        });
-        rows.collect()
     }
 }
