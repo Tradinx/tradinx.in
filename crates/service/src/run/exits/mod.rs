@@ -6,7 +6,8 @@
 //!    held. Then its units are worked out, once.
 //! 3. It is sent, and sent again after a clear refusal, up to a limit. While it
 //!    is not clear what became of a request, only the same request is repeated.
-//! 4. When it ends, whatever is owed by then becomes the next exit.
+//! 4. When it ends, whatever is owed by then becomes the next exit. Units of an
+//!    exit that nobody knows the end of are in doubt, and wait until it is known.
 //! 5. `follow_exits` picks up exits that nobody runs, and looks for the orders
 //!    of those that nobody knows the end of. Call it every second, for each
 //!    account on its own.
@@ -14,18 +15,23 @@
 mod answer;
 mod ask;
 mod count;
+mod ending;
 mod finish;
 mod follow;
 mod lanes;
 mod position;
 mod prepare;
+mod progress;
+mod repeat;
 mod run;
 #[cfg(test)]
 mod samples;
 mod save;
 mod search;
 mod send;
+mod settle;
 mod texts;
+mod told;
 mod watch;
 
 pub(super) use count::count_order;

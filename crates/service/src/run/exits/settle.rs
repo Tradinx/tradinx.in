@@ -1,0 +1,114 @@
+//! Finding out that a lost exit was never placed.
+//!
+//! Cirrus remembers a key for ten minutes. Until then the request could still
+//! be carried out. After that, a whole order book without any order that could
+//! have come out of it shows that there is none, and its units can be exited
+//! again.
+
+use std::time::Duration;
+
+use tradinx_cirrus::OrderData;
+use tradinx_core::{Copy, CopyState};
+
+use super::super::entries::feed::read_order_rows;
+use super::super::entries::matching::{filled_of, is_over};
+use super::super::entries::save::{find, Tries};
+use super::super::known::has_passed;
+use super::super::orders::product;
+use super::super::Ctx;
+use super::count::save_known;
+use super::position::ask_to_refresh;
+use super::progress::{is_of, is_side};
+use super::search::{is_known, search_given_up, CLOCKS_DIFFER_BY};
+use crate::store::StoreError;
+
+/// After the first send of the last try.
+const FORGOTTEN_AFTER: Duration = Duration::from_secs(10 * 60);
+/// Between two looks at the same exit.
+const LOOK_EVERY: Duration = Duration::from_secs(15);
+/// What Cirrus reads from the broker arrives a few seconds after it was asked
+/// for.
+const REFRESH_TAKES: Duration = Duration::from_secs(5);
+
+const NEVER_PLACED: &str = "It never reached the broker.";
+
+/// Looks into a lost exit when that is due. It goes on by itself.
+pub fn settle_when_due(ctx: &Ctx, exit: &Copy) {
+    let now = ctx.clock.now();
+    let last = exit.tries.last();
+    let is_forgotten = last.is_some_and(|last| has_passed(last.sent_at, FORGOTTEN_AFTER, now));
+    if !is_forgotten || !ctx.known.look_into_now(&exit.id, LOOK_EVERY, now) {
+        return;
+    }
+    let (ctx, id) = (ctx.clone(), exit.id.clone());
+    tokio::spawn(async move {
+        if let Err(error) = settle(&ctx, &id).await {
+            tracing::error!(copy = id, %error, "a lost exit was not settled");
+        }
+    });
+}
+
+async fn settle(ctx: &Ctx, copy_id: &str) -> Result<(), StoreError> {
+    let exit = find(ctx, copy_id).await?;
+    if !ask_to_refresh(ctx, &exit).await {
+        return Ok(());
+    }
+    ctx.clock.pause(REFRESH_TAKES).await;
+    // A read that did not work proves nothing.
+    let Some(rows) = read_order_rows(ctx, &exit.follower).await else {
+        return Ok(());
+    };
+    search_given_up(ctx, &exit).await?;
+    let mut tries = Tries::default();
+    loop {
+        match end_never_placed(ctx, copy_id, &rows).await {
+            Err(error) if tries.go_on(ctx, &error).await => {}
+            result => return result,
+        }
+    }
+}
+
+async fn end_never_placed(ctx: &Ctx, id: &str, rows: &[OrderData]) -> Result<(), StoreError> {
+    let exit = find(ctx, id).await?;
+    if exit.state != CopyState::Unknown {
+        return Ok(());
+    }
+    for row in rows {
+        if could_be(ctx, &exit, row).await? {
+            return Ok(());
+        }
+    }
+    let ended = Copy {
+        state: match exit.filled_units {
+            0 => CopyState::Rejected,
+            _ => CopyState::PartlyCopied,
+        },
+        message: Some(NEVER_PLACED.to_string()),
+        ..exit.clone()
+    };
+    save_known(ctx, &exit, ended).await.map(|_| ())
+}
+
+/// True when the units of this exit may have been closed by this order, or may
+/// still be. When in doubt it is true: the units would be sold twice.
+async fn could_be(ctx: &Ctx, exit: &Copy, row: &OrderData) -> Result<bool, StoreError> {
+    if is_of(exit, row) {
+        // What it has filled is counted.
+        return Ok(!is_over(row));
+    }
+    let Some(last) = exit.tries.last() else {
+        return Ok(false);
+    };
+    let other_app = |app: &str| app != ctx.own_app;
+    let is_other = row.instrument_token != exit.key.instrument
+        || product(row.product).is_ok_and(|product| product != exit.key.product)
+        || !is_side(exit, row)
+        || row.created_at < last.sent_at - CLOCKS_DIFFER_BY
+        || row.client_tag.is_some()
+        || row.partner_client_id.as_deref().is_some_and(other_app)
+        || is_over(row) && filled_of(row) == 0;
+    if is_other {
+        return Ok(false);
+    }
+    Ok(!is_known(ctx, exit, [row].into_iter()).await?)
+}

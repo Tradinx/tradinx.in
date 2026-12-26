@@ -7,7 +7,8 @@ use tradinx_core::{Copy, CopyKind, CopyState};
 use super::super::entries::save::find;
 use super::super::entries::send_entries;
 use super::super::Ctx;
-use super::finish::{finish, why_dropped, Ending, Finished};
+use super::ending::{why_dropped, Ending};
+use super::finish::{ended_before, finish, Finished};
 use super::lanes::{Entered, Turn};
 use super::prepare::{plan, settle_before};
 use super::send::send;
@@ -60,8 +61,7 @@ async fn send_after(ctx: Ctx, entry: Copy, turn: Turn) -> Copy {
 /// when nobody waits for the answer. One that is running already is not run
 /// twice.
 ///
-/// It comes back open when it could not be saved. `follow_exits` goes on with
-/// it.
+/// It only comes back open when this process may not write any more.
 pub fn run_exit(ctx: &Ctx, copy: &Copy) -> impl Future<Output = Copy> + Send + 'static {
     let entered = ctx.lanes.enter(copy);
     let (owner, id) = (ctx.clone(), copy.id.clone());
@@ -71,6 +71,11 @@ pub fn run_exit(ctx: &Ctx, copy: &Copy) -> impl Future<Output = Copy> + Send + '
         log_broken(running.await);
         find(&ctx, &copy.id).await.unwrap_or(copy)
     }
+}
+
+/// The same without waiting for the end.
+pub fn start_exit(ctx: &Ctx, copy: &Copy) {
+    drop(run_exit(ctx, copy));
 }
 
 fn log_broken(result: Result<(), tokio::task::JoinError>) {
@@ -87,38 +92,53 @@ async fn run_line(ctx: &Ctx, id: String, entered: Entered) {
             Entered::Running(turn) => return turn.wait().await,
         };
         place.wait().await;
-        let next = match work(ctx, &id).await {
-            Ok(finished) => finished.and_then(|finished| finished.next),
-            Err(error) => {
-                tracing::error!(copy = id, %error, "an exit stopped before its end");
-                None
-            }
-        };
-        let Some(next) = next else {
+        let Some(next) = run_to_the_end(ctx, &id).await else {
             return;
         };
-        // Before this place is given up, so that no entry gets between them.
+        // This place is held until the next one is taken, so an entry that comes
+        // now waits for the next exit too. One that was waiting for this place
+        // goes on, and looks again at what is held before it is sent.
         entered = ctx.lanes.enter(&next);
         id = next.id;
     }
 }
 
-/// None when somebody else has ended it.
-async fn work(ctx: &Ctx, id: &str) -> Result<Option<Finished>, StoreError> {
+/// Goes on until the end of the exit is saved, however long the database is
+/// away: whatever comes behind it must not overtake it. Only another process
+/// that has taken over ends it before. Gives the exit that is due next.
+async fn run_to_the_end(ctx: &Ctx, id: &str) -> Option<Copy> {
+    loop {
+        match work(ctx, id).await {
+            Ok(Finished::Ended(next)) => return next.map(|next| *next),
+            Ok(Finished::LookAgain) => {}
+            Err(error @ (StoreError::LeaseLost | StoreError::NotFound)) => {
+                tracing::error!(copy = id, %error, "an exit stopped before its end");
+                return None;
+            }
+            Err(error) => {
+                tracing::error!(copy = id, %error, "an exit waits for the database");
+                ctx.clock.pause(ctx.timings.retry_wait).await;
+            }
+        }
+    }
+}
+
+async fn work(ctx: &Ctx, id: &str) -> Result<Finished, StoreError> {
     let exit = find(ctx, id).await?;
     if exit.state == CopyState::Pending {
         let setup = ctx.store.setup(&ctx.user, &exit.setup_id).await?;
         if let Some(reason) = why_dropped(&exit, setup.as_ref()) {
-            return finish(ctx, &exit, Ending::Dropped(reason)).await.map(Some);
+            return finish(ctx, &exit, Ending::Dropped(reason)).await;
         }
         settle_before(ctx, &exit).await?;
         if let Some(finished) = plan(ctx, &exit).await? {
-            return Ok(Some(finished));
+            return Ok(finished);
         }
     }
-    if find(ctx, id).await?.state != CopyState::Sent {
-        return Ok(None);
+    let exit = find(ctx, id).await?;
+    if exit.state != CopyState::Sent {
+        return ended_before(ctx, &exit).await;
     }
     let (exit, ending) = send(ctx, id).await?;
-    finish(ctx, &exit, ending).await.map(Some)
+    finish(ctx, &exit, ending).await
 }

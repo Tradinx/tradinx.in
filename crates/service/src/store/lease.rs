@@ -112,6 +112,14 @@ impl Store {
         Ok(())
     }
 
+    /// Fails when another holder has the lease, or when it ends soon. Ask right
+    /// before a request that must not leave twice.
+    pub async fn check_lease(&self, lease: &Lease) -> Result<(), StoreError> {
+        let leases = self.leases();
+        let row = limited(async { leases.find_one(doc! { "_id": ID }).await }).await?;
+        check_time_left((self.clock)(), end_of(row, lease)?)
+    }
+
     /// When the lease ends, as this transaction sees it.
     pub(super) async fn lease_end(
         &self,
@@ -120,15 +128,19 @@ impl Store {
     ) -> Result<DateTime<Utc>, Failure> {
         let leases = self.leases();
         let row = leases.find_one(doc! { "_id": ID }).session(session).await?;
-        let is_mine =
-            |row: &LeaseRow| row.holder.as_ref() == Some(&lease.holder) && row.term == lease.term;
-        let row = row.filter(is_mine).ok_or(StoreError::LeaseLost)?;
-        Ok(row.expires_at.to_system_time().into())
+        Ok(end_of(row, lease)?)
     }
 
     fn leases(&self) -> Collection<LeaseRow> {
         self.db.collection(COLLECTION)
     }
+}
+
+fn end_of(row: Option<LeaseRow>, lease: &Lease) -> Result<DateTime<Utc>, StoreError> {
+    let is_mine =
+        |row: &LeaseRow| row.holder.as_ref() == Some(&lease.holder) && row.term == lease.term;
+    let row = row.filter(is_mine).ok_or(StoreError::LeaseLost)?;
+    Ok(row.expires_at.to_system_time().into())
 }
 
 pub(super) fn check_time_left(now: DateTime<Utc>, end: DateTime<Utc>) -> Result<(), StoreError> {

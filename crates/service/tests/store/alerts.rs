@@ -24,8 +24,73 @@ fn solved(kinds: &[AlertKind]) -> Solved {
         kinds: kinds.to_vec(),
         account: account("F"),
         key: Some(key("I1")),
+        setup_id: None,
         copy_id: None,
     }
+}
+
+/// The alert of one copy.
+fn of_copy(kind: AlertKind, copy_id: &str) -> Alert {
+    Alert {
+        copy_id: Some(copy_id.into()),
+        text: format!("About {copy_id}."),
+        ..alert(kind)
+    }
+}
+
+async fn texts(db: &TestDb) -> Vec<String> {
+    let open = db.store.open_alerts(USER).await.unwrap();
+    open.into_iter().map(|row| row.alert.text).collect()
+}
+
+/// The text names all that is still open, and nothing that is over.
+#[tokio::test]
+async fn an_alert_is_open_until_all_its_copies_are_solved() {
+    let db = TestDb::new("alert_copies").await;
+    let (store, kind) = (&db.store, AlertKind::UnknownResult);
+    for id in ["C1", "C2", "C1"] {
+        store.raise_alert(USER, &of_copy(kind, id)).await.unwrap();
+    }
+    assert_eq!(texts(&db).await, ["About C2.\nAbout C1."]);
+    let saved = store.open_alerts(USER).await.unwrap().remove(0);
+    assert_eq!(
+        (saved.count, saved.copy_ids),
+        (3, vec!["C2".into(), "C1".into()])
+    );
+
+    let one = |id: &str| Solved {
+        copy_id: Some(id.into()),
+        ..solved(&[kind])
+    };
+    store.solve_alerts(USER, &one("C1")).await.unwrap();
+    assert_eq!(texts(&db).await, ["About C2."]);
+    let saved = store.open_alerts(USER).await.unwrap().remove(0);
+    assert_eq!(saved.alert.copy_id.as_deref(), Some("C2"));
+    store.solve_alerts(USER, &one("C2")).await.unwrap();
+    assert!(texts(&db).await.is_empty());
+}
+
+/// Two setups can copy into the same account.
+#[tokio::test]
+async fn a_setup_solves_only_its_own_part_of_an_alert() {
+    let db = TestDb::new("alert_setups").await;
+    let (store, kind) = (&db.store, AlertKind::ExitNeeded);
+    let other = Alert {
+        setup_id: Some("S2".into()),
+        ..of_copy(kind, "C2")
+    };
+    for one in [of_copy(kind, "C1"), other, of_copy(kind, "C3")] {
+        store.raise_alert(USER, &one).await.unwrap();
+    }
+    assert_eq!(texts(&db).await, ["About C2.\nAbout C3."]);
+    let of_setup = |id: &str| Solved {
+        setup_id: Some(id.into()),
+        ..solved(&[kind])
+    };
+    store.solve_alerts(USER, &of_setup("S1")).await.unwrap();
+    assert_eq!(texts(&db).await, ["About C2."]);
+    store.solve_alerts(USER, &of_setup("S2")).await.unwrap();
+    assert!(texts(&db).await.is_empty());
 }
 
 #[tokio::test]
@@ -214,7 +279,7 @@ async fn alerts_are_saved_with_their_copy_or_not_at_all() {
 }
 
 #[tokio::test]
-async fn an_exit_is_found_by_the_tag_and_the_id_of_its_orders() {
+async fn exits_are_found_by_the_tags_and_ids_of_their_orders() {
     let (db, lease, _, copies) = with_copies("exit_by_order").await;
     let store = &db.store;
     let after = Copy {
@@ -225,15 +290,27 @@ async fn an_exit_is_found_by_the_tag_and_the_id_of_its_orders() {
     store.save_change(&lease, USER, &change).await.unwrap();
     let follower = &after.follower;
     for name in ["T1", "T2", "T3", "B4"] {
-        let found = store.copy_by_order(USER, follower, &[name]).await.unwrap();
-        assert_eq!(found.as_ref(), Some(&after), "{name}");
+        let found = store
+            .copies_by_order(USER, follower, &[name])
+            .await
+            .unwrap();
+        assert_eq!(found, std::slice::from_ref(&after), "{name}");
     }
-    let found = store.copy_by_order(USER, follower, &["T9", "B4"]).await;
-    assert_eq!(found, Ok(Some(after.clone())));
-    assert_eq!(store.copy_by_order(USER, follower, &["T9"]).await, Ok(None));
-    assert_eq!(store.copy_by_order("U2", follower, &["T1"]).await, Ok(None));
+    let found = store.copies_by_order(USER, follower, &["T9", "B4"]).await;
+    assert_eq!(found, Ok(vec![after.clone()]));
+    assert_eq!(
+        store.copies_by_order(USER, follower, &["T9"]).await,
+        Ok(vec![])
+    );
+    assert_eq!(
+        store.copies_by_order("U2", follower, &["T1"]).await,
+        Ok(vec![])
+    );
     let other = account("G");
-    assert_eq!(store.copy_by_order(USER, &other, &["T1"]).await, Ok(None));
+    assert_eq!(
+        store.copies_by_order(USER, &other, &["T1"]).await,
+        Ok(vec![])
+    );
 }
 
 fn exit_try(tags: &[&str], ids: &[&str]) -> ExitTry {

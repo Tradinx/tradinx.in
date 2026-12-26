@@ -55,11 +55,11 @@ pub fn access_removed(copy: &Copy) -> Alert {
     alert(copy, AlertKind::AccessRemoved, text)
 }
 
-/// `units` filled after the follower stopped copying.
+/// `units` filled late, and the follower had stopped copying by then.
 pub fn left_open(copy: &Copy, units: i64) -> Alert {
     let text = format!(
-        "{} filled late, after this account had stopped copying. Nothing exits them. Exit them \
-         yourself if you do not want them.",
+        "{} are still open after this account has stopped copying, because an order filled \
+         late. Nothing exits them. Exit them yourself if you do not want them.",
         units_of(copy, units)
     );
     alert(copy, AlertKind::LateFillNotExited, text)

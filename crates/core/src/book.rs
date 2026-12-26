@@ -257,7 +257,7 @@ impl Book {
         }
     }
 
-    pub(crate) fn held_by(&self, account: &AccountId, key: &PositionKey) -> Option<&Held> {
+    pub fn held_by(&self, account: &AccountId, key: &PositionKey) -> Option<&Held> {
         self.held
             .iter()
             .find(|row| row.account == *account && row.key == *key)

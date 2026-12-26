@@ -4,7 +4,8 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use tradinx_core::{
     catch_up, check_state, on_average_changed, on_copy_ended, on_copy_filled, on_late_fill,
-    AccountId, Book, CatchUp, Copy, CopyState, FollowerState, Setup, SetupState, SkipReason,
+    owed_units, AccountId, Book, CatchUp, Copy, CopyState, FollowerState, Setup, SetupState,
+    SkipReason,
 };
 
 use super::super::texts;
@@ -151,6 +152,7 @@ impl Situation<'_> {
             kinds: vec![AlertKind::UnknownResult, AlertKind::StillOpen],
             account: after.follower.clone(),
             key: Some(after.key.clone()),
+            setup_id: Some(after.setup_id.clone()),
             copy_id: Some(after.id.clone()),
         }]
     }
@@ -192,9 +194,10 @@ impl Situation<'_> {
         let is_copying = setup.is_some_and(|setup| is_copying(setup, &after.follower));
         let new_units = after.filled_units - self.copy.filled_units;
         let less = late.holds_less.iter();
+        let owed = owed_units(&late.book, &after.follower, &after.key);
         let raised = match is_copying {
             true => less.map(|less| texts::holds_less(&after, less)).collect(),
-            false => vec![texts::left_open(&after, new_units)],
+            false => vec![texts::left_open(&after, owed.max(new_units))],
         };
         let book = late.book;
         let (book, exit) = match due {
@@ -218,7 +221,7 @@ impl Situation<'_> {
 }
 
 /// True when the follower still gets exits.
-fn is_copying(setup: &Setup, follower: &AccountId) -> bool {
+pub fn is_copying(setup: &Setup, follower: &AccountId) -> bool {
     let mut followers = setup.followers.iter();
     let found = followers.find(|row| row.account == *follower);
     setup.state != SetupState::Off

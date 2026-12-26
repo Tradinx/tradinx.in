@@ -36,52 +36,32 @@ struct Reads {
 /// Keep it until the read is over.
 pub type Reading = OwnedMutexGuard<()>;
 
+/// Positive long, negative short.
+pub type Nets = BTreeMap<PositionKey, i64>;
+
 /// The rows of one account, by order tag.
 type Rows = BTreeMap<String, OrderData>;
-
-/// What an account holds, and when that was heard.
-struct Heard {
-    nets: BTreeMap<PositionKey, i64>,
-    at: u64,
-}
-
-/// A position as Cirrus told it last.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Position {
-    /// Positive long, negative short.
-    pub net: i64,
-    /// True when it came after every fill of it that was counted. It is not
-    /// certain for a position without such a fill, so ask `ask_anew` first.
-    pub is_new: bool,
-}
 
 #[derive(Default)]
 struct Inner {
     rows: BTreeMap<AccountId, Rows>,
     multipliers: BTreeMap<(AccountId, InstrumentId), Decimal>,
-    positions: BTreeMap<AccountId, Heard>,
-    /// When the last fill of a position was counted.
-    counted: BTreeMap<(AccountId, PositionKey), u64>,
-    /// Goes up with everything that is heard or counted, so it tells what came
-    /// first.
-    moment: u64,
+    /// What each account holds, as Cirrus told it last.
+    positions: BTreeMap<AccountId, Nets>,
+    /// The accounts of which a whole order book was heard.
+    complete: BTreeSet<AccountId>,
     /// Client tags whose orders could not be counted yet.
     uncounted: BTreeMap<AccountId, BTreeSet<String>>,
     cancels: BTreeMap<String, Cancels>,
     reads: BTreeMap<AccountId, Reads>,
     /// Entries that were given up.
     given_up: BTreeSet<String>,
+    /// When it was last tried to find out what became of a lost exit.
+    looked_into: BTreeMap<String, DateTime<Utc>>,
 }
 
 #[derive(Default)]
 pub struct Known(Mutex<Inner>);
-
-impl Inner {
-    fn next_moment(&mut self) -> u64 {
-        self.moment += 1;
-        self.moment
-    }
-}
 
 impl Known {
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -109,6 +89,9 @@ impl Known {
         let after = own.fold(kept, with_row);
         let changed = changed_tags(&before, &after);
         inner.rows.insert(account.clone(), after);
+        if is_all {
+            inner.complete.insert(account.clone());
+        }
         changed
     }
 
@@ -124,52 +107,39 @@ impl Known {
             let multiplier = row.multiplier.filter(|factor| *factor > Decimal::ZERO)?;
             Some(((account.clone(), row.instrument_token.clone()), multiplier))
         });
-        let nets = rows.iter().filter_map(|row| {
-            let instrument = row.instrument_token.clone();
-            let product = product(row.product).ok()?;
-            let key = PositionKey {
-                instrument,
-                product,
-            };
-            Some((key, row.net_qty))
-        });
-        let nets = nets.fold(BTreeMap::new(), |mut nets, (key, net)| {
-            *nets.entry(key).or_insert(0) += net;
-            nets
-        });
         let mut inner = self.inner();
         inner.multipliers.extend(known);
-        let at = inner.next_moment();
-        inner.positions.insert(account.clone(), Heard { nets, at });
+        inner.positions.insert(account.clone(), nets_of(rows));
     }
 
-    /// None when Cirrus has not told the positions of the account.
-    pub fn position(&self, account: &AccountId, key: &PositionKey) -> Option<Position> {
+    /// None when Cirrus has not told the positions of the account. It can be old,
+    /// also when it was told just now: Cirrus sends old quantities again with
+    /// each move of a price.
+    pub fn net(&self, account: &AccountId, key: &PositionKey) -> Option<i64> {
         let inner = self.inner();
-        let heard = inner.positions.get(account)?;
-        let counted = inner.counted.get(&(account.clone(), key.clone()));
-        Some(Position {
-            net: heard.nets.get(key).copied().unwrap_or(0),
-            is_new: counted.is_some_and(|counted| heard.at > *counted),
-        })
+        let nets = inner.positions.get(account)?;
+        Some(nets.get(key).copied().unwrap_or(0))
     }
 
-    /// Positions that were heard before this say nothing about a fill that was
-    /// just counted.
-    pub fn fill_counted(&self, account: &AccountId, key: &PositionKey) {
-        let mut inner = self.inner();
-        let at = inner.next_moment();
-        inner.counted.insert((account.clone(), key.clone()), at);
+    /// False until a whole order book of the account was heard, for example
+    /// after a restart.
+    pub fn has_order_book(&self, account: &AccountId) -> bool {
+        self.inner().complete.contains(account)
     }
 
-    /// Without a counted fill nobody knows how old a position is: the last fill
-    /// can be from just before a restart. Then only what is heard from now on
-    /// is new.
-    pub fn ask_anew(&self, account: &AccountId, key: &PositionKey) {
-        let mut inner = self.inner();
-        let at = inner.next_moment();
-        let counted = &mut inner.counted;
-        counted.entry((account.clone(), key.clone())).or_insert(at);
+    /// When the last fill of a position was, by the clock of the broker. None
+    /// when none is known. A fill without a time can be from right now, so it
+    /// counts as later than everything.
+    pub fn last_fill(&self, account: &AccountId, key: &PositionKey) -> Option<DateTime<Utc>> {
+        let inner = self.inner();
+        let rows = inner.rows.get(account)?.values();
+        let filled = rows.filter(|row| {
+            row.filled_qty > 0
+                && row.instrument_token == key.instrument
+                && product(row.product).ok() == Some(key.product)
+        });
+        let at = |row: &OrderData| row.broker_updated_at.unwrap_or(DateTime::<Utc>::MAX_UTC);
+        filled.map(at).max()
     }
 
     /// The factor of a contract's price. 1 until a position shows it.
@@ -217,6 +187,18 @@ impl Known {
         self.inner().given_up.insert(copy_id.to_string())
     }
 
+    /// True when a lost exit should be looked into now, which is at most once
+    /// in `every`.
+    pub fn look_into_now(&self, copy_id: &str, every: Duration, now: DateTime<Utc>) -> bool {
+        let mut inner = self.inner();
+        let last = inner.looked_into.get(copy_id).copied();
+        let is_due = last.is_none_or(|at| has_passed(at, every, now));
+        if is_due {
+            inner.looked_into.insert(copy_id.to_string(), now);
+        }
+        is_due
+    }
+
     /// None while the order book of the account is being read.
     pub fn read_alone(&self, account: &AccountId) -> Option<Reading> {
         let mut inner = self.inner();
@@ -241,6 +223,21 @@ impl Known {
         reads.began_at = Some(now);
         Some(reading)
     }
+}
+
+/// What an account holds of each position.
+pub fn nets_of(rows: &[PositionRow]) -> Nets {
+    let nets = rows.iter().filter_map(|row| {
+        let key = PositionKey {
+            instrument: row.instrument_token.clone(),
+            product: product(row.product).ok()?,
+        };
+        Some((key, row.net_qty))
+    });
+    nets.fold(Nets::new(), |mut nets, (key, net)| {
+        *nets.entry(key).or_insert(0) += net;
+        nets
+    })
 }
 
 /// A time after `now` counts as passed: somebody set the clock back.

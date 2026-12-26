@@ -64,7 +64,7 @@ async fn an_exit_of_a_stopped_follower_is_dropped() {
         );
         assert!(room.exits().is_empty(), "{name}");
         assert!(room.desk.book().await.exiting.is_empty());
-        assert_eq!(room.desk.told(), []);
+        assert_eq!(room.desk.told(), [(exit.id, AlertKind::ExitNeeded)]);
     }
 }
 
@@ -265,8 +265,8 @@ async fn an_alert_holds_no_token() {
 }
 
 /// The setup was switched off and on again, so the book is a new one and knows
-/// nothing of what was held before.
-async fn turned_on_again(room: &Room) {
+/// nothing of what was held before. The lead has bought and sold `traded` units.
+pub async fn turned_on_again(room: &Room, traded: i64) {
     let desk = &room.desk;
     for state in [SetupState::Off, SetupState::On] {
         desk.change_setup(|setup| setup.state = state).await;
@@ -275,8 +275,8 @@ async fn turned_on_again(room: &Room) {
     let (version, lead) = (desk.book().await.version, desk.rows("L1").await);
     assert!(lead.is_empty(), "the lead of these tests has no orders");
     let orders = [
-        lead_order("1", Side::Buy, 75),
-        lead_order("2", Side::Sell, 75),
+        lead_order("1", Side::Buy, traded),
+        lead_order("2", Side::Sell, traded),
     ];
     let new = Book::begin("S1", &orders, &[]);
     let store = &desk.ctx.store;
@@ -288,9 +288,9 @@ async fn turned_on_again(room: &Room) {
 async fn an_exit_of_an_earlier_book_is_not_sent() {
     let room = Room::holding("old_book", &["F1"], 75).await;
     let copies = room.desk.lead("2", Side::Sell, 75).await;
-    turned_on_again(&room).await;
+    turned_on_again(&room, 75).await;
     let exit = room.run(&copies).await.remove(0);
-    let why = Some(SkipReason::SetupPaused);
+    let why = Some(SkipReason::TurnedOnAgain);
     assert_eq!((exit.state, exit.reason), (CopyState::Skipped, why));
     assert!(room.exits().is_empty());
 }
@@ -301,7 +301,7 @@ async fn an_exit_of_an_earlier_book_is_not_sent() {
 async fn a_late_price_changes_only_the_book_that_counted_it() {
     let room = Room::holding("old_price", &["F1"], 75).await;
     room.sell("2", 75).await;
-    turned_on_again(&room).await;
+    turned_on_again(&room, 75).await;
     let before = room.desk.book().await;
     let rows = room.desk.rows("F1").await.into_iter();
     let mut row = rows.max_by_key(|row| row.order_tag.clone()).unwrap();

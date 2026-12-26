@@ -55,9 +55,6 @@ async fn count_once(ctx: &Ctx, copy_id: &str, answer: Option<&Answer>) -> Result
     };
     let change = situation.change(after);
     save(ctx, &situation, &change).await?;
-    if change.copy.filled_units > before.filled_units {
-        ctx.known.fill_counted(&before.follower, &before.key);
-    }
     change
         .alerts
         .raised

@@ -38,6 +38,28 @@ async fn unfilled_after_10_seconds_is_cancelled() {
     assert_eq!((desk.cancels(), desk.told().len()), (1, 0));
 }
 
+/// Otherwise a crash between the two would leave nobody to say it.
+#[tokio::test]
+async fn a_lost_entry_is_given_up_together_with_its_alert() {
+    let mut desk = Desk::new("lost_with_alert", &["F1"]).await;
+    let state = tradinx_core::OrderState::Submitted;
+    desk.fake().script(Behaviour::UnknownSlice { state });
+    let sent = desk.sent(75).await.remove(0);
+    let db = &desk.world.db;
+    db.refuse_inserts("alerts", true).await;
+    desk.follow_for(61).await;
+    assert_eq!(desk.copy(&sent.id).await.state, CopyState::Sent);
+
+    desk.world.db.refuse_inserts("alerts", false).await;
+    desk.follow_for(5).await;
+
+    assert_eq!(desk.copy(&sent.id).await.state, CopyState::Unknown);
+    assert_eq!(desk.waiting().await, 0);
+    let open = desk.ctx.store.open_alerts(USER).await.unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(desk.told(), [(sent.id, AlertKind::UnknownResult)]);
+}
+
 #[tokio::test]
 async fn an_entry_that_filled_in_part_is_partly_copied() {
     let (desk, sent, tag) = resting("unfilled_part", 150).await;

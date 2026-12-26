@@ -5,12 +5,20 @@ use mongodb::ClientSession;
 use serde::{Deserialize, Serialize};
 use tradinx_core::{AccountId, PositionKey};
 
-use crate::alerts::{Alert, AlertChanges, AlertKind, SavedAlert, Solved};
+use crate::alerts::{About, Alert, AlertChanges, AlertKind, SavedAlert, Solved};
 
 use super::error::DUPLICATE_KEY;
 use super::rows::{bson_date, date};
 use super::transaction::{Failure, Work};
 use super::{all, error, limited, Store, StoreError};
+
+/// One of the texts of an alert.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Part {
+    copy_id: Option<String>,
+    setup_id: Option<String>,
+    text: String,
+}
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct AlertRow {
@@ -20,9 +28,8 @@ pub(super) struct AlertRow {
     kind: AlertKind,
     account: Option<AccountId>,
     key: Option<PositionKey>,
-    copy_id: Option<String>,
-    setup_id: Option<String>,
-    text: String,
+    /// The newest last. Never empty.
+    parts: Vec<Part>,
     count: i64,
     first_at: BsonDateTime,
     at: BsonDateTime,
@@ -79,17 +86,41 @@ impl Store {
         session: &mut ClientSession,
     ) -> Result<(), Failure> {
         for solved in &changes.solved {
-            let close = doc! { "$set": {
-                "is_open": false,
-                "closed_at": bson_date(now),
-                "write": write,
-            } };
-            let alerts = self.alerts();
-            let update = alerts.update_many(solved_filter(user, solved)?, close);
-            update.session(&mut *session).await?;
+            self.solve(user, solved, write, now, session).await?;
         }
         for alert in &changes.raised {
             self.write_alert(user, alert, write, now, session).await?;
+        }
+        Ok(())
+    }
+
+    async fn solve(
+        &self,
+        user: &str,
+        solved: &Solved,
+        write: ObjectId,
+        now: DateTime<Utc>,
+        session: &mut ClientSession,
+    ) -> Result<(), Failure> {
+        let alerts = self.alerts();
+        let find = alerts.find(solved_filter(user, solved)?);
+        let mut cursor = find.session(&mut *session).await?;
+        let mut rows = Vec::new();
+        while let Some(row) = cursor.next(&mut *session).await {
+            rows.push(row?);
+        }
+        for row in rows {
+            let is_open = |part: &&Part| !is_solved(part, solved);
+            let left: Vec<Part> = row.parts.iter().filter(is_open).cloned().collect();
+            if left == row.parts {
+                continue;
+            }
+            let change = match left.is_empty() {
+                true => doc! { "is_open": false, "closed_at": bson_date(now), "write": write },
+                false => doc! { "parts": to_bson(&left)?, "write": write },
+            };
+            let update = alerts.update_one(doc! { "_id": row.id }, doc! { "$set": change });
+            update.session(&mut *session).await?;
         }
         Ok(())
     }
@@ -109,18 +140,19 @@ impl Store {
             "account": to_bson(&alert.account)?,
             "key": to_bson(&alert.key)?,
         };
+        let alerts = self.alerts();
+        let open = alerts.find_one(same.clone());
+        let open = open.session(&mut *session).await?;
+        let parts = with_part(open.map_or_else(Vec::new, |row| row.parts), alert);
         let new = doc! {
             "$set": {
-                "copy_id": to_bson(&alert.copy_id)?,
-                "setup_id": to_bson(&alert.setup_id)?,
-                "text": &alert.text,
+                "parts": to_bson(&parts)?,
                 "at": bson_date(now),
                 "write": write,
             },
             "$setOnInsert": { "first_at": bson_date(now) },
             "$inc": { "count": 1_i64 },
         };
-        let alerts = self.alerts();
         let update = alerts.update_one(same, new).upsert(true);
         match update.session(session).await {
             // Somebody else has just raised it, so there is one to add to.
@@ -161,6 +193,27 @@ impl Work for SaveAlerts<'_> {
     }
 }
 
+/// The parts with a new one, which takes the place of an older one about the
+/// same.
+fn with_part(parts: Vec<Part>, alert: &Alert) -> Vec<Part> {
+    let is_other = |part: &Part| match alert.kind.about() {
+        About::Copy => part.copy_id != alert.copy_id,
+        About::Setup => part.setup_id != alert.setup_id,
+        About::Account => false,
+    };
+    let new = Part {
+        copy_id: alert.copy_id.clone(),
+        setup_id: alert.setup_id.clone(),
+        text: alert.text.clone(),
+    };
+    parts.into_iter().filter(is_other).chain([new]).collect()
+}
+
+fn is_solved(part: &Part, solved: &Solved) -> bool {
+    let is_meant = |own: &Option<String>, asked: &Option<String>| asked.is_none() || own == asked;
+    is_meant(&part.copy_id, &solved.copy_id) && is_meant(&part.setup_id, &solved.setup_id)
+}
+
 fn solved_filter(user: &str, solved: &Solved) -> Result<Document, StoreError> {
     let kinds = solved.kinds.iter().map(to_bson);
     let kinds = kinds.collect::<Result<Vec<_>, _>>()?;
@@ -173,24 +226,25 @@ fn solved_filter(user: &str, solved: &Solved) -> Result<Document, StoreError> {
     if let Some(key) = &solved.key {
         filter.insert("key", to_bson(key)?);
     }
-    if let Some(copy_id) = &solved.copy_id {
-        filter.insert("copy_id", copy_id);
-    }
     Ok(filter)
 }
 
 fn saved(row: AlertRow) -> SavedAlert {
+    let newest = row.parts.last();
+    let texts: Vec<&str> = row.parts.iter().map(|part| part.text.as_str()).collect();
+    let copy_ids = row.parts.iter().filter_map(|part| part.copy_id.clone());
     SavedAlert {
+        copy_ids: copy_ids.collect(),
         count: row.count,
         first_at: date(row.first_at),
         at: date(row.at),
         alert: Alert {
             kind: row.kind,
-            setup_id: row.setup_id,
+            setup_id: newest.and_then(|part| part.setup_id.clone()),
+            copy_id: newest.and_then(|part| part.copy_id.clone()),
+            text: texts.join("\n"),
             account: row.account,
             key: row.key,
-            copy_id: row.copy_id,
-            text: row.text,
         },
     }
 }

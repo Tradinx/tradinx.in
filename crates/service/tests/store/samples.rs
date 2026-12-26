@@ -84,6 +84,38 @@ fn full_held() -> Held {
     }
 }
 
+fn full_exiting() -> Exiting {
+    Exiting {
+        copy_id: "C2".to_string(),
+        account: account("F"),
+        key: key("I1"),
+        side: Side::Sell,
+        is_flat: true,
+        to_take: Some(Share {
+            parts: Vec::new(),
+            is_flat: true,
+        }),
+    }
+}
+
+fn full_still_held() -> StillHeld {
+    StillHeld {
+        copy_id: "C1".to_string(),
+        account: account("G"),
+        lead_order_id: "20270115-1".to_string(),
+        key: key("I1"),
+        part: dec!(0.6666666666666666666666666667),
+        to_come: vec![(
+            "C2".to_string(),
+            Part {
+                order_id: "20270115-1".to_string(),
+                closes: 25,
+                units_before: 75,
+            },
+        )],
+    }
+}
+
 /// A book that uses every field.
 pub fn full_book(setup_id: &str) -> Book {
     let progress = LeadProgress {
@@ -123,17 +155,7 @@ pub fn full_book(setup_id: &str) -> Book {
             units: 50,
             lot_size: 25,
         }],
-        exiting: vec![Exiting {
-            copy_id: "C2".to_string(),
-            account: account("F"),
-            key: key("I1"),
-            side: Side::Sell,
-            is_flat: true,
-            to_take: Some(Share {
-                parts: Vec::new(),
-                is_flat: true,
-            }),
-        }],
+        exiting: vec![full_exiting()],
         in_doubt: vec![InDoubt {
             copy_id: "C3".to_string(),
             account: account("F"),
@@ -141,21 +163,7 @@ pub fn full_book(setup_id: &str) -> Book {
             side: Side::Buy,
             units: 25,
         }],
-        still_held: vec![StillHeld {
-            copy_id: "C1".to_string(),
-            account: account("G"),
-            lead_order_id: "20270115-1".to_string(),
-            key: key("I1"),
-            part: dec!(0.6666666666666666666666666667),
-            to_come: vec![(
-                "C2".to_string(),
-                Part {
-                    order_id: "20270115-1".to_string(),
-                    closes: 25,
-                    units_before: 75,
-                },
-            )],
-        }],
+        still_held: vec![full_still_held()],
     }
 }
 

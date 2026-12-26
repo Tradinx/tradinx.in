@@ -153,6 +153,25 @@ async fn a_process_that_was_paused_does_not_commit() {
     assert_eq!(save(&db, &lease, &step).await, Saved::New);
 }
 
+/// Asked before a request leaves that must not be sent by two processes.
+#[tokio::test]
+async fn the_holder_can_ask_whether_it_still_has_the_lease() {
+    let db = TestDb::new("ask_lease").await;
+    let lease = db.lease().await;
+    assert_eq!(db.store.check_lease(&lease).await, Ok(()));
+    // No request leaves in the last seconds either.
+    db.clock.advance(25);
+    let refused = db.store.check_lease(&lease).await;
+    assert_eq!(refused, Err(StoreError::LeaseLost));
+
+    db.clock.advance(10);
+    let taken = db.store.take_lease("B", db.clock.now()).await;
+    let new = taken.unwrap().unwrap();
+    assert_eq!(db.store.check_lease(&new).await, Ok(()));
+    let refused = db.store.check_lease(&lease).await;
+    assert_eq!(refused, Err(StoreError::LeaseLost));
+}
+
 #[tokio::test]
 async fn a_released_lease_is_free_at_once() {
     let (db, lease, book) = turned_on("released").await;

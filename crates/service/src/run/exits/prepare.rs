@@ -5,13 +5,14 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use tokio::task::JoinHandle;
-use tradinx_core::{plan_exit, Copy, CopyKind, CopyState};
+use tradinx_core::{plan_exit, Copy, CopyKind, CopyState, SkipReason};
 
 use super::super::entries::count::book_of;
 use super::super::entries::follow::{end_unknown, settle_entry};
 use super::super::entries::save::{find, Tries};
 use super::super::Ctx;
-use super::finish::{ended_before, finish_once, is_exiting, Ending, Finished, NOT_IN_THE_BOOK};
+use super::ending::{is_exiting, Ending};
+use super::finish::{ended_before, finish_once, Finished};
 use crate::store::StoreError;
 
 /// How long an exit waits for the entries before it.
@@ -70,11 +71,17 @@ async fn settle(ctx: &Ctx, entry: &Copy) -> Result<(), StoreError> {
         let passed = ctx.clock.steady().saturating_sub(began);
         left = LONGEST_SETTLING.saturating_sub(passed);
     }
-    let entry = find(ctx, &entry.id).await?;
-    match is_open(entry.state) {
-        true => end_unknown(ctx, &entry).await,
-        false => Ok(()),
+    give_up(ctx, find(ctx, &entry.id).await?).await
+}
+
+/// Goes on until the entry is over or saved as `Unknown`. The feed can change
+/// it at any moment, and an exit must not go on beside one that is still open.
+async fn give_up(ctx: &Ctx, entry: Copy) -> Result<(), StoreError> {
+    let mut entry = entry;
+    while is_open(entry.state) {
+        entry = end_unknown(ctx, &entry).await?;
     }
+    Ok(())
 }
 
 fn is_open(state: CopyState) -> bool {
@@ -111,7 +118,7 @@ pub async fn plan(ctx: &Ctx, exit: &Copy) -> Result<Option<Finished>, StoreError
 async fn plan_once(ctx: &Ctx, exit: &Copy) -> Result<Option<Finished>, StoreError> {
     let book = book_of(ctx, exit).await?;
     if !is_exiting(&book, exit) {
-        let ending = Ending::Dropped(NOT_IN_THE_BOOK);
+        let ending = Ending::Dropped(SkipReason::TurnedOnAgain);
         return finish_once(ctx, exit, &ending).await.map(Some);
     }
     let (book, units) = plan_exit(&book, exit);

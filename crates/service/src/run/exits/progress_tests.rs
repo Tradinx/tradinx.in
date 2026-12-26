@@ -128,3 +128,60 @@ fn a_stand_in_never_replaces_a_price() {
     assert_eq!(counted(hidden), Some(dec!(110)));
     assert_eq!(counted(order("T1", 75, 75)), Some(dec!(100)));
 }
+
+/// A broker counts its IDs from the start again each day, and each segment can
+/// have its own.
+#[test]
+fn an_id_alone_is_not_enough() {
+    let copy = sent(&[], &["B-T1"], 75);
+    let same = order("T1", 75, 75);
+    assert!(is_of(&copy, &same));
+    let next_day = OrderData {
+        created_at: same.created_at + chrono::TimeDelta::days(1),
+        ..same.clone()
+    };
+    let instrument = OrderData {
+        instrument_token: tradinx_core::InstrumentId("I2".into()),
+        ..same.clone()
+    };
+    let product = OrderData {
+        product: ProductCode::Delivery,
+        ..same.clone()
+    };
+    let side = OrderData {
+        side: OrderSide::Buy,
+        ..same.clone()
+    };
+    let account = OrderData {
+        account: tradinx_core::AccountId("G".into()),
+        ..same
+    };
+    for other in [next_day, instrument, product, side, account] {
+        assert!(!is_of(&copy, &other), "{other:?}");
+    }
+}
+
+#[test]
+fn an_unknown_exit_stays_so_until_every_try_is_known() {
+    let state = |second: ExitTry| {
+        let first = sent(&["T1"], &[], 75);
+        let copy = Copy {
+            state: CopyState::Unknown,
+            tries: vec![first.tries[0].clone(), second],
+            ..first
+        };
+        let progress = progress(&copy, &[order("T1", 75, 75)]);
+        updated(&copy, &progress, None).state
+    };
+    let answered = ExitTry {
+        is_answered: true,
+        ..ExitTry::default()
+    };
+    let lost_part = ExitTry {
+        refusal: Some("part_unknown".into()),
+        ..answered.clone()
+    };
+    assert_eq!(state(ExitTry::default()), CopyState::Unknown);
+    assert_eq!(state(lost_part), CopyState::Unknown);
+    assert_eq!(state(answered), CopyState::PartlyCopied);
+}

@@ -2,13 +2,15 @@
 
 use std::time::Duration;
 
+use mongodb::bson::doc;
 use tradinx::alerts::AlertKind;
 use tradinx::run::exits::{run_copies, run_exit};
-use tradinx_core::{CopyState, LeadOrder, Side, SkipReason};
+use tradinx_core::{Copy, CopyState, LeadOrder, Side, SkipReason};
 use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::desk::*;
 use crate::room::*;
+use crate::world::USER;
 
 /// The entry rests with one lot filled. The other lot must not fill any more.
 #[tokio::test]
@@ -83,6 +85,50 @@ async fn an_entry_that_cannot_be_ended_holds_an_exit_up_for_15_seconds() {
     let entry = room.desk.copy(&entry.id).await;
     assert_eq!(end(&entry), (CopyState::Unknown, 150, 75));
     assert_eq!(room.desk.waiting().await, 0);
+}
+
+/// The feed changes the entry in the moment in which it is given up. The exit
+/// must not go on beside an open entry.
+#[tokio::test]
+async fn an_entry_that_changes_while_it_is_given_up_is_still_ended() {
+    let room = Room::new("changed_entry", &["F1"]).await;
+    room.fake().script(Behaviour::FillPart(75));
+    let entry = room.desk.sent(150).await.remove(0);
+    room.tell().await;
+    for _ in 0..100 {
+        let reason = "rate_limited";
+        room.fake().script(Behaviour::RefuseCancel { reason });
+    }
+    let copies = room.desk.lead("2", Side::Sell, 150).await;
+    let db = &room.desk.world.db;
+    // Nothing else is saved while the exit waits for the entry.
+    let slow = doc! {
+        "errorCode": 112,
+        "errorLabels": ["TransientTransactionError"],
+        "blockConnection": true,
+        "blockTimeMS": 500,
+    };
+    let turn = db.fail(doc! { "times": 1 }, "update", slow).await;
+    let apart = db.connect_apart().await;
+
+    let (exits, ()) = tokio::join!(room.run(&copies), async {
+        in_time(db.until_failed(&turn)).await;
+        let before = room.desk.copy(&entry.id).await;
+        let after = Copy {
+            message: Some("Another text.".into()),
+            ..before.clone()
+        };
+        let lease = &room.desk.lease;
+        let saved = apart.save_copy(lease, USER, &before, &after, None).await;
+        saved.unwrap();
+    });
+    db.stop_failing(turn).await;
+
+    assert_eq!(end(&exits[0]), (CopyState::Copied, 75, 75));
+    let entry = room.desk.copy(&entry.id).await;
+    assert_eq!(end(&entry), (CopyState::Unknown, 150, 75));
+    assert_eq!(room.desk.waiting().await, 0);
+    room.text_of(AlertKind::UnknownResult).await;
 }
 
 /// The lead turns from long to short with one order.

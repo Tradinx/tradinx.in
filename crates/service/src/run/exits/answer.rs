@@ -27,6 +27,14 @@ const TURNED_BEFORE: &str = "position_turned_before";
 /// Nobody knows what became of a part, and it has no tag to look for.
 const LOST_PART: &str = "part_unknown";
 
+/// The broker says flat, but its positions may be behind its orders.
+const FLAT_TOO_EARLY: &str = "flat_too_early";
+/// Cirrus asked for a wait that an exit cannot have.
+const WAIT_TOO_LONG: &str = "wait_too_long";
+
+/// A longer one that Cirrus asks for ends the exit, and the user is told.
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
 const ALREADY_FLAT: &str = "already_flat";
 /// The key stands for another request, which may have placed orders.
 const KEY_IN_USE: [&str; 2] = ["request_in_progress", "idempotency_key_reused"];
@@ -58,9 +66,10 @@ pub fn then(code: &str) -> Then {
         TURNED => Then::Turned { was_sent: true },
         TURNED_BEFORE => Then::Turned { was_sent: false },
         CLOSED => Then::Closed,
+        WAIT_TOO_LONG => Then::GiveUp,
         NO_ACCESS => Then::AskForAccess,
         LOST_PART => Then::NobodyKnows,
-        NOT_SENT | NOT_CERTAIN => Then::TryAgain,
+        NOT_SENT | NOT_CERTAIN | FLAT_TOO_EARLY => Then::TryAgain,
         NO_SESSION => Then::LogIn,
         code if LOGIN_NEEDED.contains(&code) => Then::LogIn,
         _ if is_retryable => Then::TryAgain,
@@ -86,6 +95,15 @@ impl Refusal {
         }
     }
 
+    /// What Cirrus said.
+    fn from_cirrus(code: String, text: String, wait: Duration) -> Refusal {
+        if then(&code) == Then::TryAgain && wait > LONGEST_WAIT {
+            let text = format!("Cirrus asked to wait {}: {text}", in_words(wait));
+            return Refusal::own(WAIT_TOO_LONG, &text);
+        }
+        Refusal { code, text, wait }
+    }
+
     pub fn closed() -> Refusal {
         Refusal::own(CLOSED, "The market is closed.")
     }
@@ -102,9 +120,23 @@ impl Refusal {
         Refusal::own(TURNED_BEFORE, "The position is on the other side.")
     }
 
+    pub fn flat_too_early() -> Refusal {
+        let text = "The broker says that nothing is held, but something has only just filled.";
+        Refusal::own(FLAT_TOO_EARLY, text)
+    }
+
     pub fn not_certain() -> Refusal {
         let text = "It is not certain what the account holds, so nothing was sent.";
         Refusal::own(NOT_CERTAIN, text)
+    }
+}
+
+/// Never less than it is.
+fn in_words(time: Duration) -> String {
+    let seconds = time.as_secs() + u64::from(time.subsec_nanos() > 0);
+    match seconds {
+        0..120 => format!("{seconds} seconds"),
+        _ => format!("{} minutes", seconds.div_ceil(60)),
     }
 }
 
@@ -116,6 +148,12 @@ pub enum Asked {
     NoAnswer,
 }
 
+impl Asked {
+    pub fn refused(refusal: Refusal) -> Asked {
+        Asked::Answered(Box::new(Answer::refused(refusal)))
+    }
+}
+
 /// A clear result of one try.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Answer {
@@ -125,14 +163,16 @@ pub struct Answer {
     pub refusal: Option<Refusal>,
     /// What else the user should read.
     note: Option<String>,
+    /// True when a stop or target could not be removed.
+    has_protection_left: bool,
 }
 
 impl Answer {
-    pub fn refused(refusal: Refusal) -> Asked {
-        Asked::Answered(Box::new(Answer {
+    pub fn refused(refusal: Refusal) -> Answer {
+        Answer {
             refusal: Some(refusal),
             ..Answer::default()
-        }))
+        }
     }
 
     /// Orders that were found in the order book.
@@ -145,11 +185,13 @@ impl Answer {
     }
 
     pub fn of(copy: &Copy, result: &ExitResult) -> Answer {
+        let has_protection_left = !result.protection_errors.is_empty();
         if is_turned(copy, result) {
             // Its orders are not ours to follow: they closed something else.
             let refusal = Refusal::own(TURNED, "The position was on the other side.");
             return Answer {
                 refusal: Some(refusal),
+                has_protection_left,
                 ..Answer::default()
             };
         }
@@ -169,11 +211,22 @@ impl Answer {
             placed_units: placed.iter().map(|row| row.quantity).sum(),
             refusal: worst(rows),
             note: note(result),
+            has_protection_left,
         }
     }
 
     pub fn has_orders(&self) -> bool {
         self.placed_units > 0
+    }
+
+    pub fn placed_units(&self) -> i64 {
+        self.placed_units
+    }
+
+    /// True when the broker holds nothing of the position.
+    pub fn is_flat(&self) -> bool {
+        let refusal = self.refusal.as_ref();
+        refusal.is_some_and(|refusal| then(&refusal.code) == Then::Flat)
     }
 
     /// The copy with this answer in its last try.
@@ -187,6 +240,7 @@ impl Answer {
                 order_ids: self.order_ids.clone(),
                 placed_units: self.placed_units,
                 refusal: self.refusal.as_ref().map(|refusal| refusal.code.clone()),
+                has_protection_left: self.has_protection_left,
                 ..one.clone()
             },
             false => one.clone(),
@@ -236,10 +290,10 @@ fn worst(rows: &[SliceResult]) -> Option<Refusal> {
     let refused = rows
         .iter()
         .filter(|row| row.status == SliceStatus::Rejected);
-    let refusals = refused.map(|row| Refusal {
-        code: row.reason.clone().unwrap_or_default(),
-        text: row.message.clone().unwrap_or_default(),
-        wait: wait_of(row.retry_after_ms),
+    let refusals = refused.map(|row| {
+        let text = |text: &Option<String>| text.clone().unwrap_or_default();
+        let wait = wait_of(row.retry_after_ms);
+        Refusal::from_cirrus(text(&row.reason), text(&row.message), wait)
     });
     refusals.max_by_key(|refusal| match then(&refusal.code) {
         Then::TryAgain => (0, refusal.wait),
@@ -271,14 +325,13 @@ pub fn asked(copy: &Copy, result: Result<ExitResult, CirrusError>, is_repeat: bo
             code,
             retry_after_ms,
             ..
-        } => Answer::refused(Refusal {
-            code,
-            text,
-            wait: wait_of(retry_after_ms),
-        }),
-        CirrusError::NotSent(_) => Answer::refused(Refusal::own(NOT_SENT, &text)),
-        CirrusError::Unauthorized => Answer::refused(Refusal::own(NO_ACCESS, &text)),
-        CirrusError::Invalid(_) => Answer::refused(Refusal::own("invalid", &text)),
+        } => {
+            let wait = wait_of(retry_after_ms);
+            Asked::refused(Refusal::from_cirrus(code, text, wait))
+        }
+        CirrusError::NotSent(_) => Asked::refused(Refusal::own(NOT_SENT, &text)),
+        CirrusError::Unauthorized => Asked::refused(Refusal::own(NO_ACCESS, &text)),
+        CirrusError::Invalid(_) => Asked::refused(Refusal::own("invalid", &text)),
     }
 }
 

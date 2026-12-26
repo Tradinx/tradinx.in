@@ -62,6 +62,12 @@ pub async fn count_missed(ctx: &Ctx, account: &AccountId) {
 /// Reads the order book of an account and counts it. False when it is not
 /// known, which says nothing about its orders.
 pub async fn read_orders(ctx: &Ctx, account: &AccountId) -> bool {
+    read_order_rows(ctx, account).await.is_some()
+}
+
+/// The same, with all orders of the account as they were read, also those of
+/// others.
+pub async fn read_order_rows(ctx: &Ctx, account: &AccountId) -> Option<Vec<OrderData>> {
     let cirrus = &ctx.cirrus;
     let read = with_login(
         ctx,
@@ -70,18 +76,18 @@ pub async fn read_orders(ctx: &Ctx, account: &AccountId) -> bool {
     match read.await {
         Ok(Some(orders)) => {
             take_orders(ctx, account, &orders, true).await;
-            true
+            Some(orders)
         }
         Ok(None) => {
             tracing::warn!(
                 account = account.0,
                 "Cirrus does not know the orders of this account"
             );
-            false
+            None
         }
         Err(error) => {
             tracing::warn!(account = account.0, %error, "the orders were not read");
-            false
+            None
         }
     }
 }

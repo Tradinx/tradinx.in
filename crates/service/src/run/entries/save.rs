@@ -3,7 +3,8 @@
 use tradinx_core::{on_copy_ended, Book, Copy, CopyState, SkipReason};
 
 use super::super::Ctx;
-use crate::store::StoreError;
+use crate::alerts::AlertChanges;
+use crate::store::{CopyChange, StoreError};
 
 /// Each time somebody else was faster, so one of them always gets through.
 const MOST_CONFLICTS: u32 = 100;
@@ -48,16 +49,31 @@ pub fn is_waiting(book: &Book, copy: &Copy) -> bool {
 /// copy as it is saved then, which is another one when somebody has changed it
 /// since it was read.
 pub async fn end(ctx: &Ctx, before: &Copy, after: &Copy) -> Result<Copy, StoreError> {
+    end_with(ctx, before, after, &AlertChanges::default()).await
+}
+
+/// The same with alerts, which are saved in the same step.
+pub async fn end_with(
+    ctx: &Ctx,
+    before: &Copy,
+    after: &Copy,
+    alerts: &AlertChanges,
+) -> Result<Copy, StoreError> {
     let mut tries = Tries::default();
     loop {
-        match end_once(ctx, before, after).await {
+        match end_once(ctx, before, after, alerts).await {
             Err(error) if tries.go_on(ctx, &error).await => {}
             result => return result,
         }
     }
 }
 
-async fn end_once(ctx: &Ctx, before: &Copy, after: &Copy) -> Result<Copy, StoreError> {
+async fn end_once(
+    ctx: &Ctx,
+    before: &Copy,
+    after: &Copy,
+    alerts: &AlertChanges,
+) -> Result<Copy, StoreError> {
     let saved = find(ctx, &before.id).await?;
     if saved != *before {
         return Ok(saved);
@@ -66,9 +82,12 @@ async fn end_once(ctx: &Ctx, before: &Copy, after: &Copy) -> Result<Copy, StoreE
     let ended = book
         .filter(|book| is_waiting(book, before))
         .map(|book| on_copy_ended(&book, &before.id));
-    let save = ctx
-        .store
-        .save_copy(&ctx.lease, &ctx.user, before, after, ended.as_ref());
+    let change = CopyChange {
+        book: ended.as_ref(),
+        alerts: Some(alerts),
+        ..CopyChange::new(before, after)
+    };
+    let save = ctx.store.save_change(&ctx.lease, &ctx.user, &change);
     save.await?;
     Ok(after.clone())
 }

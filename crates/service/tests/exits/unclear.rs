@@ -15,6 +15,8 @@ use crate::room::*;
 async fn no_answer_repeats_the_same_key() {
     let room = Room::holding("no_answer", &["F1"], 150).await;
     room.fake().script(Behaviour::DropAnswerAfterPlacing);
+    // Otherwise the order is found before the repeat.
+    room.lose_feed(true);
 
     let exit = room.sell("2", 75).await.remove(0);
 
@@ -25,6 +27,29 @@ async fn no_answer_repeats_the_same_key() {
     assert_eq!(room.sells("F1").len(), 1, "it was placed once");
     assert_eq!(end(&exit), (CopyState::Copied, 75, 75));
     assert_eq!((room.desk.held("F1").await, room.position("F1")), (75, 75));
+}
+
+#[tokio::test]
+async fn an_order_that_the_feed_shows_needs_no_repeat() {
+    let room = Room::holding("found_first", &["F1"], 75).await;
+    room.fake().script(Behaviour::DropAnswerAfterPlacing);
+    let exit = room.sell("2", 75).await.remove(0);
+    assert_eq!(attempts(&room.exits()), ["x0"]);
+    assert_eq!(end(&exit), (CopyState::Copied, 75, 75));
+}
+
+/// The key stays in progress, and the feed is lost. The order shows up in the
+/// order book before the 5 minutes are over.
+#[tokio::test]
+async fn the_order_book_is_read_before_an_exit_is_given_up() {
+    let room = Room::holding("read_last", &["F1"], 75).await;
+    room.fake().script(Behaviour::PlaceUnseen);
+    room.lose_feed(true);
+    room.after(100, |fake| fake.show_orders());
+    let exit = room.sell("2", 75).await.remove(0);
+    assert_eq!(attempts(&room.exits()).len(), 23);
+    assert_eq!(end(&exit), (CopyState::Copied, 75, 75));
+    assert_eq!((room.desk.held("F1").await, room.position("F1")), (0, 0));
 }
 
 /// While the request is at Cirrus, all that a repeat needs is saved already.
@@ -74,7 +99,8 @@ async fn still_no_answer_after_5_minutes_is_unknown() {
     room.open(75).await;
 }
 
-/// A later exit of the lead is not held up, and never sells too much.
+/// A later exit of the lead is not held up. It leaves out the units that may be
+/// sold already.
 #[tokio::test]
 async fn the_next_exit_goes_on_after_an_unknown_one() {
     let room = Room::holding("unknown_next", &["F1"], 150).await;
@@ -85,8 +111,8 @@ async fn the_next_exit_goes_on_after_an_unknown_one() {
     room.fake().clear_script();
     let second = room.sell("3", 75).await.remove(0);
     assert_eq!(first.state, CopyState::Unknown);
-    assert_eq!(end(&second), (CopyState::Copied, 150, 150));
-    assert_eq!((room.desk.held("F1").await, room.position("F1")), (0, 0));
+    assert_eq!(end(&second), (CopyState::Copied, 75, 75));
+    assert_eq!((room.desk.held("F1").await, room.position("F1")), (75, 75));
 }
 
 #[tokio::test]
@@ -167,17 +193,17 @@ async fn orders_that_cannot_be_it_are_left_alone() {
     let code = "broker_outcome_unknown";
     room.fake()
         .script(Behaviour::RefuseTimes { code, times: 99 });
-    let unknown = room.sell("2", 150).await.remove(0);
+    let unknown = room.sell("2", 75).await.remove(0);
     room.fake().clear_script();
     room.by_hand("F1", Side::Sell, 75);
     room.tell().await;
     let other = room.sell("3", 75).await.remove(0);
-    assert_eq!(other.filled_units, 150, "as many as the unknown one");
+    assert_eq!(other.filled_units, 75, "as many as the unknown one");
 
     room.follow().await;
 
     let unknown = room.desk.copy(&unknown.id).await;
-    assert_eq!(end(&unknown), (CopyState::Unknown, 150, 0));
+    assert_eq!(end(&unknown), (CopyState::Unknown, 75, 0));
 }
 
 /// Cirrus has forgotten the key by the time of the repeat, so its refusal is
@@ -185,6 +211,7 @@ async fn orders_that_cannot_be_it_are_left_alone() {
 #[tokio::test]
 async fn a_refused_repeat_looks_for_the_first_order() {
     let room = Room::holding("forgotten", &["F1"], 75).await;
+    room.lose_feed(true);
     room.fake().script(Behaviour::DropAnswerAfterPlacing);
     room.after(1, |fake| fake.forget_keys());
 

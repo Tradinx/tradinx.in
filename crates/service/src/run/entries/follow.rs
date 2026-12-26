@@ -11,7 +11,8 @@ use super::super::{texts, Ctx};
 use super::counted::why_unfilled;
 use super::feed::{count_missed, read_orders};
 use super::matching::{match_entry, OpenOrder};
-use super::save::{end, find, skip};
+use super::save::{end_with, find, skip};
+use crate::alerts::AlertChanges;
 use crate::store::StoreError;
 
 /// When an entry is still open after so many cancels, the user is told.
@@ -172,21 +173,28 @@ async fn give_up(ctx: &Ctx, copy: &Copy) -> Result<(), StoreError> {
     if copy.state != CopyState::Sent || !open_orders(ctx, &copy).is_empty() {
         return Ok(());
     }
-    end_unknown(ctx, &copy).await
+    end_unknown(ctx, &copy).await.map(|_| ())
 }
 
-/// Ends an entry of which nobody knows what became.
-pub async fn end_unknown(ctx: &Ctx, copy: &Copy) -> Result<(), StoreError> {
+/// Ends an entry of which nobody knows what became, together with the alert
+/// that says so. Gives it as it is saved then, which is another one when
+/// somebody has changed it since it was read.
+pub async fn end_unknown(ctx: &Ctx, copy: &Copy) -> Result<Copy, StoreError> {
     let unknown = Copy {
         state: CopyState::Unknown,
         ..copy.clone()
     };
-    let saved = end(ctx, copy, &unknown).await?;
+    let alert = texts::unknown_entry(&unknown);
+    let alerts = AlertChanges {
+        raised: vec![alert.clone()],
+        solved: Vec::new(),
+    };
+    let saved = end_with(ctx, copy, &unknown, &alerts).await?;
     // Two calls at once can both see it end.
     if saved == unknown && ctx.known.is_first_give_up(&copy.id) {
-        ctx.raise(texts::unknown_entry(&unknown)).await;
+        ctx.tell(&alert);
     }
-    Ok(())
+    Ok(saved)
 }
 
 /// Ends an entry before its time: cancels what is open and counts what filled.

@@ -1,69 +1,132 @@
-//! What the account really holds, looked at before every try. An exit at Cirrus
-//! closes whatever position there is, so one that has turned must never be
-//! sent: it is the user's own.
+//! What the account really holds.
+//!
+//! The feed proves nothing about it. Its messages carry no time, and Cirrus
+//! sends old quantities again with each move of a price. So a position that
+//! looks flat is exited all the same: Cirrus reads it from the broker at that
+//! moment, closes no more than there is and says when it is flat. But Cirrus
+//! closes whatever side there is, and one that has turned is the user's own. So
+//! one that looks turned is read first, together with the time it is from.
 
 use std::time::Duration;
 
-use tradinx_core::{Copy, Side};
+use chrono::{DateTime, TimeDelta, Utc};
+use tradinx_core::Copy;
 
+use super::super::entries::feed::read_orders;
+use super::super::known::nets_of;
 use super::super::login::with_login;
 use super::super::Ctx;
+use crate::india;
 
-/// How long to wait for a new position after asking for it.
-const LONGEST_WAIT: Duration = Duration::from_secs(5);
+/// How long to look for a position that is new enough.
+const LONGEST_LOOK: Duration = Duration::from_secs(10);
+const READ_EVERY: Duration = Duration::from_secs(1);
 /// Between two looks at what the feed has brought.
 pub const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// Cirrus writes down when a read of the positions ended. One that began before
+/// a fill can end this long after it.
+const LONGEST_READ: TimeDelta = TimeDelta::seconds(2);
+/// The positions of a broker can be behind its orders for this long.
+const POSITIONS_LAG: TimeDelta = TimeDelta::seconds(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Holds {
-    /// Units that the exit can close. None when it is not certain how many,
-    /// and then Cirrus caps the exit.
-    Expected(Option<i64>),
-    Flat,
+pub enum Proof {
+    /// It is on the side that the exit closes, or flat.
+    NotTurned,
     Turned,
-    /// Flat, turned or not known, but older than the last fill.
-    NotCertain,
+    /// Nobody can say.
+    None,
 }
 
-/// As it is known now. A position on the expected side is good however old it
-/// is.
-pub fn holds(ctx: &Ctx, copy: &Copy) -> Holds {
-    let Some(position) = ctx.known.position(&copy.follower, &copy.key) else {
-        return Holds::NotCertain;
+/// True when the last thing that the feed said is the other side. It can be
+/// old.
+pub fn looks_turned(ctx: &Ctx, copy: &Copy) -> bool {
+    let net = ctx.known.net(&copy.follower, &copy.key);
+    net.is_some_and(|net| is_turned(copy, net))
+}
+
+fn is_turned(copy: &Copy, net: i64) -> bool {
+    net.signum() == copy.side.sign()
+}
+
+/// Reads the position until it is certainly from after the last fill.
+pub async fn prove(ctx: &Ctx, copy: &Copy) -> Proof {
+    let Some(filled_at) = last_fill(ctx, copy).await else {
+        return Proof::None;
     };
-    let units = match copy.side {
-        Side::Sell => position.net,
-        Side::Buy => -position.net,
-    };
-    match units {
-        1.. => Holds::Expected(position.is_new.then_some(units)),
-        _ if !position.is_new => Holds::NotCertain,
-        0 => Holds::Flat,
-        _ => Holds::Turned,
+    let began = ctx.clock.steady();
+    // The time of the position after which a new one was asked for last.
+    let mut asked_after = None;
+    loop {
+        let (read_at, net) = read(ctx, copy).await;
+        if read_at.is_some_and(|at| at - filled_at > LONGEST_READ) {
+            return match is_turned(copy, net) {
+                true => Proof::Turned,
+                false => Proof::NotTurned,
+            };
+        }
+        if asked_after != Some(read_at) {
+            asked_after = Some(read_at);
+            // The answer can take long, and the new position can be there
+            // before it.
+            tokio::spawn(refresh(ctx.clone(), copy.clone()));
+        }
+        if ctx.clock.steady().saturating_sub(began) >= LONGEST_LOOK {
+            return Proof::None;
+        }
+        ctx.clock.pause(READ_EVERY).await;
     }
 }
 
-/// The same, but when it is not certain, Cirrus is asked once to read the
-/// position again.
-pub async fn certain_holds(ctx: &Ctx, copy: &Copy) -> Holds {
-    let now = holds(ctx, copy);
-    if now != Holds::NotCertain {
-        return now;
+/// The position as Cirrus has it, and when that was read from the broker.
+async fn read(ctx: &Ctx, copy: &Copy) -> (Option<DateTime<Utc>>, i64) {
+    let (cirrus, account) = (&ctx.cirrus, &copy.follower);
+    let call = |token| async move { cirrus.positions(&token, account).await };
+    match with_login(ctx, call).await {
+        Ok(Some(positions)) => {
+            let net = nets_of(&positions.data).get(&copy.key).copied();
+            (positions.updated_at, net.unwrap_or(0))
+        }
+        Ok(None) => (None, 0),
+        Err(error) => {
+            tracing::warn!(copy = copy.id, %error, "the position was not read");
+            (None, 0)
+        }
     }
-    ctx.known.ask_anew(&copy.follower, &copy.key);
+}
+
+async fn refresh(ctx: Ctx, copy: Copy) {
+    ask_to_refresh(&ctx, &copy).await;
+}
+
+/// Asks Cirrus to read the account from the broker again. False when it did not
+/// take that.
+pub async fn ask_to_refresh(ctx: &Ctx, copy: &Copy) -> bool {
     let (cirrus, account) = (&ctx.cirrus, &copy.follower);
     let ask = |token| async move { cirrus.refresh(&token, account).await };
-    if let Err(error) = with_login(ctx, ask).await {
-        // The feed may bring a new one all the same.
-        tracing::warn!(copy = copy.id, %error, "the position was not read again");
+    let asked = with_login(ctx, ask).await;
+    if let Err(error) = &asked {
+        tracing::warn!(copy = copy.id, %error, "the account was not read again");
     }
-    let began = ctx.clock.steady();
-    loop {
-        let now = holds(ctx, copy);
-        let passed = ctx.clock.steady().saturating_sub(began);
-        if now != Holds::NotCertain || passed >= LONGEST_WAIT {
-            return now;
-        }
-        ctx.clock.pause(LOOK_EVERY).await;
+    asked.is_ok()
+}
+
+/// When the last fill of the position was. The start of the day when there was
+/// none today, and None when nobody knows.
+async fn last_fill(ctx: &Ctx, copy: &Copy) -> Option<DateTime<Utc>> {
+    let (known, account) = (&ctx.known, &copy.follower);
+    if !known.has_order_book(account) && !read_orders(ctx, account).await {
+        return None;
     }
+    let filled_at = known.last_fill(account, &copy.key);
+    Some(filled_at.unwrap_or_else(|| india::midnight(ctx.clock.now())))
+}
+
+/// True when the broker's positions had time to take in the last fill before
+/// the last try was sent.
+pub async fn is_long_after_fill(ctx: &Ctx, copy: &Copy) -> bool {
+    let sent_at = copy.tries.last().map(|last| last.sent_at);
+    let filled_at = last_fill(ctx, copy).await;
+    let times = sent_at.zip(filled_at);
+    times.is_some_and(|(sent_at, filled_at)| sent_at - filled_at > POSITIONS_LAG)
 }

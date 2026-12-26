@@ -3,70 +3,99 @@
 use std::time::Duration;
 
 use tradinx_cirrus::{CirrusError, ExitOrder};
-use tradinx_core::Copy;
+use tradinx_core::{Copy, ExitTry};
 
 use super::super::hours::{is_open, Market, Purpose};
 use super::super::ids::exit_key;
+use super::super::known::has_passed;
 use super::super::login::Login;
 use super::super::market::market_by_now;
 use super::super::Ctx;
-use super::answer::{asked, Answer, Asked, Refusal};
-use super::position::{holds, Holds};
+use super::answer::{asked, Asked, Refusal};
+use super::position::looks_turned;
+use crate::store::StoreError;
 use crate::tokens::TokenError;
 
 /// The same token twice, and a new one once.
 const MOST_CALLS: usize = 3;
+/// After its first send. Then nobody knows what became of it.
+const LONGEST_UNCLEAR: Duration = Duration::from_secs(5 * 60);
 
-/// Sends the last try of this exit, which is saved. The same copy always gives
-/// the same key and body. The clock is read last: nothing leaves once the
-/// market is closed.
-pub async fn ask(
-    ctx: &Ctx,
-    copy: &Copy,
-    login: &mut Login,
-    market: Option<Market>,
-    is_repeat: bool,
-) -> Asked {
-    let Some(last) = copy.tries.last() else {
-        return Asked::NoAnswer;
-    };
-    let order = ExitOrder {
-        account: copy.follower.clone(),
-        instrument_token: copy.key.instrument.clone(),
-        product: copy.key.product,
-        quantity: last.units,
-    };
-    let key = exit_key(&ctx.user, &copy.id, copy.attempt);
-    // After a request without an answer, nothing but its answer is clear.
-    let refused = |refusal| match is_repeat {
-        true => Asked::NoAnswer,
-        false => Answer::refused(refusal),
-    };
-    let mut market = market;
-    for _ in 0..MOST_CALLS {
-        let token = match login.token(ctx).await {
-            Ok(token) => token,
-            Err(error) => return refused(without_login(error)),
+/// True when a try without an answer is not repeated any more.
+pub fn is_too_late(ctx: &Ctx, last: &ExitTry) -> bool {
+    has_passed(last.sent_at, LONGEST_UNCLEAR, ctx.clock.now())
+}
+
+/// The last try of an exit. It is saved, and the same copy always gives the same
+/// key and body.
+pub struct Request<'a> {
+    pub ctx: &'a Ctx,
+    pub copy: &'a Copy,
+    pub market: Option<Market>,
+    /// True after a request that had no answer. Then nothing but its answer is
+    /// clear.
+    pub is_repeat: bool,
+    /// True when it was just proven that the position has not turned.
+    pub is_proven: bool,
+}
+
+impl Request<'_> {
+    /// Sends it. What can take long comes first, and the clock is read last. It
+    /// fails when this process may not send any more, or when nobody can say.
+    pub async fn send(self, login: &mut Login) -> Result<Asked, StoreError> {
+        let (ctx, copy) = (self.ctx, self.copy);
+        let Some(last) = copy.tries.last() else {
+            return Ok(Asked::NoAnswer);
         };
-        market = market_by_now(ctx, &copy.key.instrument, market).await;
-        if !is_open(market.as_ref(), Purpose::Exit, ctx.clock.now()) {
-            return refused(Refusal::closed());
+        let order = ExitOrder {
+            account: copy.follower.clone(),
+            instrument_token: copy.key.instrument.clone(),
+            product: copy.key.product,
+            quantity: last.units,
+        };
+        let key = exit_key(&ctx.user, &copy.id, copy.attempt);
+        let mut market = self.market.clone();
+        for _ in 0..MOST_CALLS {
+            let token = match login.token(ctx).await {
+                Ok(token) => token,
+                Err(error) => return Ok(self.refused(without_login(error))),
+            };
+            market = market_by_now(ctx, &copy.key.instrument, market).await;
+            ctx.store.check_lease(&ctx.lease).await?;
+            if let Some(refusal) = self.last_look(last, market.as_ref()) {
+                return Ok(self.refused(refusal));
+            }
+            let result = ctx.cirrus.exit(&token, &key, &order).await;
+            if !matches!(result, Err(CirrusError::Unauthorized)) {
+                return Ok(asked(copy, result, self.is_repeat));
+            }
+            match login.refused(ctx, token).await {
+                Ok(Duration::ZERO) => {}
+                Ok(wait) => ctx.clock.pause(wait).await,
+                Err(error) => return Ok(self.refused(without_login(error))),
+            }
         }
+        Ok(asked(copy, Err(CirrusError::Unauthorized), self.is_repeat))
+    }
+
+    /// Why it does not leave now. Nothing is waited for here.
+    fn last_look(&self, last: &ExitTry, market: Option<&Market>) -> Option<Refusal> {
+        if !is_open(market, Purpose::Exit, self.ctx.clock.now()) {
+            return Some(Refusal::closed());
+        }
+        // Cirrus forgets the key some time after this, and would exit again.
+        let is_too_late = self.is_repeat && is_too_late(self.ctx, last);
         // It can have turned while the token was fetched.
-        if holds(ctx, copy) == Holds::Turned {
-            return refused(Refusal::turned());
-        }
-        let result = ctx.cirrus.exit(&token, &key, &order).await;
-        if !matches!(result, Err(CirrusError::Unauthorized)) {
-            return asked(copy, result, is_repeat);
-        }
-        match login.refused(ctx, token).await {
-            Ok(Duration::ZERO) => {}
-            Ok(wait) => ctx.clock.pause(wait).await,
-            Err(error) => return refused(without_login(error)),
+        let is_uncertain = !self.is_proven && looks_turned(self.ctx, self.copy);
+        (is_too_late || is_uncertain).then(Refusal::not_certain)
+    }
+
+    fn refused(&self, refusal: Refusal) -> Asked {
+        match self.is_repeat {
+            true => Asked::NoAnswer,
+            false => Asked::refused(refusal),
         }
     }
-    asked(copy, Err(CirrusError::Unauthorized), is_repeat)
 }
 
 fn without_login(error: TokenError) -> Refusal {

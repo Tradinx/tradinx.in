@@ -10,11 +10,11 @@ use tokio::time::timeout;
 use tradinx::alerts::{AlertKind, SavedAlert};
 use tradinx::run::entries::{take_orders, take_positions};
 use tradinx::run::exits::{follow_exits, run_copies};
-use tradinx::run::Ctx;
-use tradinx::store::Store;
+use tradinx::run::{Ctx, Parts};
+use tradinx::store::{Lease, Store};
 use tradinx_cirrus::ExitOrder;
-use tradinx_core::{Copy, CopyKind, CopyState, Secret, Setup, Side};
-use tradinx_fake_cirrus::{FakeCirrus, FakeOrder, Recorded};
+use tradinx_core::{Copy, CopyKind, CopyState, OrderState, Secret, Setup, Side};
+use tradinx_fake_cirrus::{Behaviour, FakeCirrus, FakeOrder, Recorded};
 
 use crate::desk::*;
 use crate::world::USER;
@@ -34,17 +34,15 @@ struct Feed {
     followers: Vec<String>,
     /// The feed brings nothing.
     is_lost: AtomicBool,
-    /// Whoever waits now never goes on, as if the service had stopped.
-    is_dead: AtomicBool,
     /// Each with the time at which it happens.
     acts: Mutex<Vec<(chrono::DateTime<chrono::Utc>, Act)>>,
+    lease: Lease,
+    /// When another copy of the service takes over.
+    lease_ends_at: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
 }
 
 impl Feed {
     async fn bring(&self) {
-        if self.is_dead.load(Ordering::SeqCst) {
-            pending::<()>().await;
-        }
         let now = self.clock.now();
         let due: Vec<Act> = {
             let mut acts = self.acts.lock().unwrap();
@@ -53,20 +51,34 @@ impl Feed {
             due.into_iter().map(|(_, act)| act).collect()
         };
         due.into_iter().for_each(|act| act(&self.fake));
-        self.store.take_lease(HOLDER, now).await.unwrap();
+        self.renew_lease(now).await;
         self.tell().await;
+    }
+
+    async fn renew_lease(&self, now: chrono::DateTime<chrono::Utc>) {
+        let ends_at = *self.lease_ends_at.lock().unwrap();
+        if ends_at.is_none_or(|at| now < at) {
+            self.store.take_lease(HOLDER, now).await.unwrap();
+            return;
+        }
+        // Nothing happens when it was given up before.
+        self.store.release_lease(&self.lease).await.unwrap();
+        self.store.take_lease("B", now).await.unwrap();
     }
 
     async fn tell(&self) {
         let ctx = self.ctx.lock().unwrap().clone();
-        let Some(ctx) = ctx.filter(|_| !self.is_lost.load(Ordering::SeqCst)) else {
-            return;
-        };
+        if let Some(ctx) = ctx.filter(|_| !self.is_lost.load(Ordering::SeqCst)) {
+            self.tell_to(&ctx).await;
+        }
+    }
+
+    async fn tell_to(&self, ctx: &Ctx) {
         for name in &self.followers {
             let orders: Vec<_> = serde_json::from_str(&self.fake.order_rows(name)).unwrap();
             let rows: Vec<_> = serde_json::from_str(&self.fake.position_rows(name)).unwrap();
-            take_positions(&ctx, &account(name), &rows);
-            take_orders(&ctx, &account(name), &orders, true).await;
+            take_positions(ctx, &account(name), &rows);
+            take_orders(ctx, &account(name), &orders, true).await;
         }
     }
 }
@@ -74,6 +86,26 @@ impl Feed {
 pub struct Room {
     pub desk: Desk,
     feed: Arc<Feed>,
+    /// Whether the service that runs now has stopped. Each start gets its own,
+    /// so one that has stopped never goes on beside the next.
+    is_stopped: Arc<AtomicBool>,
+}
+
+/// Whoever waits brings the feed, and never goes on once this service has
+/// stopped.
+fn waits_with(desk: &mut Desk, feed: &Arc<Feed>) -> Arc<AtomicBool> {
+    let is_stopped = Arc::new(AtomicBool::new(false));
+    let (feed, stopped) = (feed.clone(), is_stopped.clone());
+    desk.on_pause(move || {
+        let (feed, stopped) = (feed.clone(), stopped.clone());
+        async move {
+            if stopped.load(Ordering::SeqCst) {
+                pending::<()>().await;
+            }
+            feed.bring().await;
+        }
+    });
+    is_stopped
 }
 
 impl Room {
@@ -94,20 +126,22 @@ impl Room {
         let feed = Arc::new(Feed {
             ctx: Mutex::default(),
             fake: desk.world.fake.clone(),
-            store: desk.ctx.store.clone(),
+            // The feed goes on when a test breaks the store of the service.
+            store: desk.world.db.connect_apart().await,
+            lease: desk.lease.clone(),
+            lease_ends_at: Mutex::default(),
             clock: desk.world.db.clock.clone(),
             followers,
             is_lost: AtomicBool::new(false),
-            is_dead: AtomicBool::new(false),
             acts: Mutex::default(),
         });
-        let bringing = feed.clone();
-        desk.on_pause(move || {
-            let feed = bringing.clone();
-            async move { feed.bring().await }
-        });
+        let is_stopped = waits_with(&mut desk, &feed);
         *feed.ctx.lock().unwrap() = Some(desk.ctx.clone());
-        Room { desk, feed }
+        Room {
+            desk,
+            feed,
+            is_stopped,
+        }
     }
 
     /// The followers of `name` hold `units` that the lead has bought.
@@ -134,18 +168,34 @@ impl Room {
         self.feed.tell().await;
     }
 
+    /// The same while the store of the service fails.
+    pub async fn tell_apart(&self) {
+        let parts = Parts {
+            store: self.desk.world.db.connect_apart().await,
+            ..self.desk.parts.clone()
+        };
+        self.feed.tell_to(&Ctx::for_user(&parts, USER)).await;
+    }
+
     pub fn lose_feed(&self, is_lost: bool) {
         self.feed.is_lost.store(is_lost, Ordering::SeqCst);
     }
 
+    /// Another copy of the service takes over when so many seconds have passed.
+    pub fn lose_lease_after(&self, seconds: i64) {
+        let at = self.feed.clock.now() + chrono::TimeDelta::seconds(seconds);
+        *self.feed.lease_ends_at.lock().unwrap() = Some(at);
+    }
+
     /// Whoever waits from now on never goes on.
     pub fn stop_service(&self) {
-        self.feed.is_dead.store(true, Ordering::SeqCst);
+        self.is_stopped.store(true, Ordering::SeqCst);
     }
 
     /// Nothing of the feed is remembered, and nothing runs.
     pub fn restart(&mut self) {
-        self.feed.is_dead.store(false, Ordering::SeqCst);
+        self.stop_service();
+        self.is_stopped = waits_with(&mut self.desk, &self.feed);
         self.desk.restart();
         *self.feed.ctx.lock().unwrap() = Some(self.desk.ctx.clone());
     }
@@ -186,6 +236,29 @@ impl Room {
         }
     }
 
+    /// Follows the exits until nobody wonders any more what became of this one.
+    pub async fn follow_until_known(&self, copy_id: &str) -> Copy {
+        let known = async {
+            loop {
+                let copy = self.desk.copy(copy_id).await;
+                if copy.state != CopyState::Unknown {
+                    return copy;
+                }
+                self.follow().await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        in_time(known).await
+    }
+
+    /// Follows the exits for as long as something could still come of it.
+    pub async fn follow_for(&self, rounds: u32) {
+        for _ in 0..rounds {
+            self.follow().await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     pub async fn open_exits(&self) -> Vec<Copy> {
         let open = self.desk.ctx.store.open_copies(USER).await.unwrap();
         let is_exit = |copy: &Copy| matches!(copy.kind, CopyKind::Exit { .. });
@@ -200,6 +273,22 @@ impl Room {
     pub fn refreshes(&self) -> usize {
         let path = "/v1/portfolio/refresh";
         self.desk.requests_to("POST", path).len()
+    }
+
+    /// The units that exits of this app have sold in the account.
+    pub fn sold(&self, follower: &str) -> i64 {
+        let sells = self.sells(follower).into_iter();
+        let own = sells.filter(|row| row.app.is_some());
+        own.map(|row| row.filled).sum()
+    }
+
+    /// The one open alert of a kind.
+    pub async fn text_of(&self, kind: AlertKind) -> String {
+        let alerts = self.alerts().await;
+        let mut texts = alerts.iter().filter(|row| row.alert.kind == kind);
+        let text = texts.next().map(|row| row.alert.text.clone());
+        assert!(texts.next().is_none(), "several alerts of {kind:?}");
+        text.unwrap_or_else(|| panic!("no alert of {kind:?} in {alerts:?}"))
     }
 
     /// The orders of a follower that sell.
@@ -241,6 +330,23 @@ impl Room {
         let alerts = self.alerts().await;
         alerts.iter().map(|row| row.alert.kind).collect()
     }
+}
+
+/// F1 holds 75 units. Nobody knows what became of the entry for 75 more, whose
+/// order has this tag. The lead holds 150.
+pub async fn with_a_lost_entry(name: &str) -> (Room, String) {
+    let room = Room::new(name, &["F1"]).await;
+    let state = OrderState::Submitted;
+    room.fake().script(Behaviour::UnknownSlice { state });
+    let lost = room.desk.sent(75).await.remove(0);
+    room.desk.follow_for(61).await;
+    assert_eq!(room.desk.copy(&lost.id).await.state, CopyState::Unknown);
+    let tag = room.desk.orders_of("F1")[0].order_tag.clone();
+    let more = room.desk.lead("2", Side::Buy, 75).await;
+    room.desk.send(&more).await;
+    room.tell().await;
+    assert_eq!(room.desk.held("F1").await, 75);
+    (room, tag)
 }
 
 pub async fn in_time<T>(work: impl std::future::Future<Output = T>) -> T {

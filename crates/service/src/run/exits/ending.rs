@@ -1,0 +1,169 @@
+//! Why an exit ends, and what its copy says then.
+
+use tradinx_core::{Book, Copy, CopyState, FollowerState, Setup, SetupState, SkipReason};
+
+use super::answer::{then, Then};
+use super::progress::Progress;
+use crate::alerts::AlertKind;
+
+pub enum Ending {
+    /// All of it filled.
+    Done,
+    /// No whole lot is due. Holds the book with the plan, which is not saved.
+    NothingToSend(Box<Book>),
+    /// Its units left the book before they were sent.
+    ClosedBefore,
+    /// The account holds nothing any more.
+    Flat,
+    /// The account holds the other side. Says whether something was sent.
+    Turned { was_sent: bool },
+    /// The follower or the setup was stopped before it was sent.
+    Dropped(SkipReason),
+    /// Nothing of it is on its way, and it is not tried again.
+    Failed { kind: AlertKind, why: String },
+    /// Nobody knows what became of it.
+    Unknown,
+}
+
+impl Ending {
+    pub fn failed(why: String) -> Ending {
+        let kind = AlertKind::ExitNeeded;
+        Ending::Failed { kind, why }
+    }
+
+    /// True when it says that the copied units are not in the account any more.
+    pub fn are_units_gone(&self) -> bool {
+        matches!(self, Ending::Flat | Ending::Turned { .. })
+    }
+}
+
+pub fn is_exiting(book: &Book, copy: &Copy) -> bool {
+    book.exiting.iter().any(|row| row.copy_id == copy.id)
+}
+
+/// How often a fill of its position was counted.
+pub fn fills_of(book: &Book, copy: &Copy) -> u64 {
+    let held = book.held_by(&copy.follower, &copy.key);
+    held.map_or(0, |row| row.fills)
+}
+
+/// True when no fill was counted since the last try. Otherwise what Cirrus said
+/// of the position then is not about all units that are in the book now.
+pub fn is_seen_as_now(book: &Book, copy: &Copy) -> bool {
+    let last = copy.tries.last();
+    last.is_some_and(|last| last.fills == fills_of(book, copy))
+}
+
+/// Why the exits of this copy's follower are not sent any more. A pause only
+/// stops entries.
+pub fn why_dropped(copy: &Copy, setup: Option<&Setup>) -> Option<SkipReason> {
+    let Some(setup) = setup.filter(|setup| setup.state != SetupState::Off) else {
+        return Some(SkipReason::SetupPaused);
+    };
+    let mut followers = setup.followers.iter();
+    let Some(follower) = followers.find(|row| row.account == copy.follower) else {
+        return Some(SkipReason::FollowerStopped);
+    };
+    (follower.state == FollowerState::Stopped).then_some(SkipReason::FollowerStopped)
+}
+
+/// What the last try leads to, once its orders are over. None when there is
+/// something left to try. `is_last` says that there is no other try after it,
+/// and `is_seen_as_now` see there.
+pub fn after_try(
+    copy: &Copy,
+    progress: &Progress,
+    is_last: bool,
+    is_seen_as_now: bool,
+) -> Option<Ending> {
+    if copy.filled_units >= copy.units {
+        return Some(Ending::Done);
+    }
+    if !progress.is_finished {
+        return Some(Ending::Unknown);
+    }
+    if let Some(why) = &progress.rejected {
+        return Some(Ending::failed(why.clone()));
+    }
+    let why = || copy.message.clone().unwrap_or_default();
+    let failed = |kind| Some(Ending::Failed { kind, why: why() });
+    let last = copy.tries.last()?;
+    let refused = match last.refusal.as_deref().map(then) {
+        None | Some(Then::TryAgain) => None,
+        Some(Then::GiveUp | Then::Closed) => failed(AlertKind::ExitNeeded),
+        Some(Then::LogIn) => failed(AlertKind::LoginNeeded),
+        Some(Then::AskForAccess) => failed(AlertKind::AccessRemoved),
+        // Nothing is known of the units that were counted since.
+        Some(Then::Flat | Then::Turned { .. }) if !is_seen_as_now => None,
+        Some(Then::Flat) => Some(Ending::Flat),
+        Some(Then::Turned { was_sent }) => Some(Ending::Turned { was_sent }),
+        Some(Then::NobodyKnows) => Some(Ending::Unknown),
+    };
+    let spent = || match last.refusal {
+        Some(_) => why(),
+        None => format!("It did not fill in {} tries.", copy.tries.len()),
+    };
+    refused.or_else(|| is_last.then(|| Ending::failed(spent())))
+}
+
+/// The copy with its end.
+pub fn ended(copy: &Copy, ending: &Ending) -> Copy {
+    let is_partly = copy.filled_units > 0;
+    let unsent = match ending {
+        Ending::Failed { .. } => CopyState::Rejected,
+        _ => CopyState::Skipped,
+    };
+    Copy {
+        state: match ending {
+            Ending::Unknown => CopyState::Unknown,
+            Ending::Done => CopyState::Copied,
+            _ if is_partly => CopyState::PartlyCopied,
+            _ => unsent,
+        },
+        reason: match ending {
+            Ending::NothingToSend(_) => Some(SkipReason::BelowOneLot),
+            Ending::ClosedBefore => Some(SkipReason::ClosedBefore),
+            Ending::Flat => Some(SkipReason::AlreadyFlat),
+            Ending::Turned { .. } => Some(SkipReason::PositionTurned),
+            Ending::Dropped(reason) => Some(*reason),
+            Ending::Done | Ending::Failed { .. } | Ending::Unknown => None,
+        },
+        message: match ending {
+            Ending::Failed { why, .. } => Some(why.clone()),
+            _ => copy.message.clone(),
+        },
+        ..copy.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tradinx_core::ExitTry;
+
+    use super::super::progress::progress;
+    use super::super::samples::exit;
+    use super::*;
+
+    /// Units that were counted after the try may still be there.
+    #[test]
+    fn flat_and_turned_count_only_while_no_fill_was_counted_since() {
+        for code in ["already_flat", "position_turned"] {
+            let last = ExitTry {
+                is_answered: true,
+                refusal: Some(code.into()),
+                ..ExitTry::default()
+            };
+            let copy = Copy {
+                tries: vec![last],
+                ..exit()
+            };
+            let ending = |is_last, is_seen_as_now| {
+                after_try(&copy, &progress(&copy, &[]), is_last, is_seen_as_now)
+            };
+            assert!(ending(false, true).unwrap().are_units_gone(), "{code}");
+            assert!(ending(false, false).is_none(), "{code} is asked again");
+            let failed = ending(true, false).unwrap();
+            assert!(matches!(failed, Ending::Failed { .. }), "{code}");
+        }
+    }
+}

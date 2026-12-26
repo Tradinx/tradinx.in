@@ -63,8 +63,9 @@ async fn a_try_with_an_answer_is_followed_after_a_restart() {
 #[tokio::test]
 async fn the_plan_is_made_once() {
     let mut room = Room::new("planned_once", &["F1"]).await;
-    // The position is older than the entry and says flat, so the exit waits
-    // for a new one after it was planned.
+    // The feed still tells the position from before the entry, on the other
+    // side. So the exit waits for a new one after it was planned.
+    room.by_hand("F1", Side::Sell, 75);
     room.fake().lag_positions("F1");
     room.tell().await;
     room.desk.sent(225).await;
@@ -89,7 +90,7 @@ async fn the_plan_is_made_once() {
             .sum::<rust_decimal::Decimal>()
     };
     assert_eq!((share(&planned), share(&book)), (150.into(), 75.into()));
-    assert_eq!((room.desk.held("F1").await, room.position("F1")), (75, 75));
+    assert_eq!((room.desk.held("F1").await, room.position("F1")), (75, 0));
 }
 
 /// Another process has taken over.

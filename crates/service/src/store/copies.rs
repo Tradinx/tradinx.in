@@ -69,21 +69,22 @@ impl Store {
             .await
     }
 
-    /// The exit in this account with an order that has one of these tags or
-    /// broker IDs.
-    pub async fn copy_by_order(
+    /// The exits in this account with an order that has one of these tags or
+    /// broker IDs. A broker uses its IDs again on another day, so there can be
+    /// several, and the caller must look which one it is.
+    pub async fn copies_by_order(
         &self,
         user: &str,
         follower: &AccountId,
         names: &[&str],
-    ) -> Result<Option<Copy>, StoreError> {
+    ) -> Result<Vec<Copy>, StoreError> {
         let is_one = doc! { "$in": names };
         let any = [
             doc! { "copy.tries.order_tags": is_one.clone() },
             doc! { "copy.tries.order_ids": is_one },
         ];
         let filter = doc! { "user": user, "copy.follower": &follower.0, "$or": any.to_vec() };
-        self.one_copy(filter).await
+        self.sorted_copies(filter).await
     }
 
     async fn one_copy(&self, filter: Document) -> Result<Option<Copy>, StoreError> {

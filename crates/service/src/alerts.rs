@@ -27,9 +27,46 @@ pub enum AlertKind {
     /// An entry filled after it was given up, and no exit follows, because the
     /// follower does not copy any more.
     LateFillNotExited,
+    /// Cirrus could not remove a stop or target of a position that was exited.
+    /// It can still open a new one.
+    ProtectionLeft,
+    /// An order of an exit that was lost has shown up, and it closed more than
+    /// was copied.
+    ExitedTooMuch,
 }
 
-/// A problem. Two with the same kind, account and key are the same one.
+/// What one text of an alert is about. A newer text takes the place of an older
+/// one about the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum About {
+    /// One entry or exit. The others stay open when it is solved.
+    Copy,
+    /// All units of a setup.
+    Setup,
+    /// The whole account.
+    Account,
+}
+
+impl AlertKind {
+    pub fn about(self) -> About {
+        match self {
+            AlertKind::UnknownResult
+            | AlertKind::StillOpen
+            | AlertKind::ProtectionLeft
+            | AlertKind::ExitedTooMuch => About::Copy,
+            AlertKind::LoginNeeded | AlertKind::AccessRemoved => About::Account,
+            AlertKind::ExitNeeded
+            | AlertKind::PositionTurned
+            | AlertKind::DailyLoss
+            | AlertKind::PositionChanged
+            | AlertKind::HoldsLess
+            | AlertKind::LateFillNotExited => About::Setup,
+        }
+    }
+}
+
+/// A problem. Two with the same kind, account and key are the same one, and it
+/// is open until everything that it is about is solved.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Alert {
     pub kind: AlertKind,
@@ -45,21 +82,25 @@ pub struct Alert {
 /// An alert as it is saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedAlert {
-    /// As it was raised last.
+    /// As it was raised last. Its text names all that is still open.
     pub alert: Alert,
+    /// All copies that it is still about, the newest last.
+    pub copy_ids: Vec<String>,
     /// How often it was raised since it is open.
     pub count: i64,
     pub first_at: DateTime<Utc>,
     pub at: DateTime<Utc>,
 }
 
-/// Which open alerts are closed, because the problem is over.
+/// What is over. An open alert about it closes when it is about nothing else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Solved {
     pub kinds: Vec<AlertKind>,
     pub account: AccountId,
     /// None for every key of the account.
     pub key: Option<PositionKey>,
+    /// None for every setup.
+    pub setup_id: Option<String>,
     /// None for every copy.
     pub copy_id: Option<String>,
 }

@@ -11,7 +11,7 @@
 pub(super) mod answer;
 mod check;
 pub(super) mod count;
-mod counted;
+pub(super) mod counted;
 pub(super) mod feed;
 pub(super) mod follow;
 pub(super) mod matching;

@@ -143,6 +143,31 @@ fn cirrus_can_ask_for_a_longer_wait() {
     assert_eq!(answer.refusal.unwrap().wait, Duration::from_secs(7));
 }
 
+/// Longer than a minute is too long for an exit, and the user reads how long.
+#[test]
+fn a_wait_that_is_too_long_ends_the_exit() {
+    let after = |wait: u64| {
+        let slice = SliceResult {
+            retry_after_ms: Some(wait),
+            ..slice(SliceStatus::Rejected, None, Some("rate_limited"))
+        };
+        let refusal = Answer::of(&exit(), &result(vec![slice])).refusal.unwrap();
+        (then(&refusal.code), refusal.text)
+    };
+    assert_eq!(after(60_000).0, Then::TryAgain);
+    let cases = [
+        (60_001, "61 seconds"),
+        (119_000, "119 seconds"),
+        (120_001, "3 minutes"),
+        (1_800_000, "30 minutes"),
+    ];
+    for (wait, words) in cases {
+        let (then, text) = after(wait);
+        let wanted = format!("Cirrus asked to wait {words}: text of rate_limited");
+        assert_eq!((then, text), (Then::GiveUp, wanted));
+    }
+}
+
 /// After a request without an answer only an answer about the key is clear.
 #[test]
 fn a_repeat_is_unclear_longer_than_a_first_request() {
@@ -177,5 +202,6 @@ fn stops_that_stay_are_told() {
         ..result(vec![slice(SliceStatus::Accepted, Some("T1"), None)])
     };
     let copy = Answer::of(&exit(), &left).on(&exit());
+    assert!(copy.tries[0].has_protection_left);
     assert!(copy.message.unwrap().ends_with("still fire: stop at 95"));
 }

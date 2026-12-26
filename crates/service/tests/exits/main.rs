@@ -10,14 +10,18 @@ mod browser;
 mod desk;
 mod endings;
 mod late;
+mod lost;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;
 mod order;
+mod owed;
 mod positions;
+mod proof;
 mod refusals;
 mod restart;
 mod room;
+mod stops;
 mod unclear;
 #[allow(dead_code)]
 #[path = "../login/world.rs"]

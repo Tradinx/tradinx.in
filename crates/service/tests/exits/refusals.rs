@@ -78,18 +78,19 @@ async fn an_exit_goes_through_after_a_refusal() {
 #[tokio::test]
 async fn what_the_user_must_solve_is_not_tried_again() {
     let codes = [
-        ("invalid_request", AlertKind::ExitNeeded),
-        ("partial_lot_position", AlertKind::ExitNeeded),
-        ("broker_login_required", AlertKind::LoginNeeded),
+        ("invalid_request", None),
+        ("partial_lot_position", None),
+        ("broker_login_required", Some(AlertKind::LoginNeeded)),
     ];
-    for (code, kind) in codes {
+    for (code, login) in codes {
         let room = Room::holding(code, &["F1"], 75).await;
         room.fake()
             .script(Behaviour::RefuseTimes { code, times: 1 });
         let exit = room.sell("2", 75).await.remove(0);
         assert_eq!(exit.state, CopyState::Rejected, "{code}");
         assert_eq!(room.exits().len(), 1, "{code}");
-        assert_eq!(room.alert_kinds().await, [kind]);
+        let kinds: Vec<_> = login.into_iter().chain([AlertKind::ExitNeeded]).collect();
+        assert_eq!(room.alert_kinds().await, kinds);
         assert_eq!(room.desk.held("F1").await, 75);
     }
 }
@@ -149,9 +150,9 @@ async fn a_refused_slice_can_need_a_login() {
     let exit = room.sell("2", 150).await.remove(0);
     assert_eq!(end(&exit), (CopyState::PartlyCopied, 150, 75));
     assert_eq!(room.exits().len(), 1);
-    let alert = room.alerts().await.remove(0).alert;
-    assert_eq!(alert.kind, AlertKind::LoginNeeded);
-    assert!(alert.text.contains("75 units of I1"), "{}", alert.text);
+    room.text_of(AlertKind::LoginNeeded).await;
+    let text = room.text_of(AlertKind::ExitNeeded).await;
+    assert!(text.contains("75 units of I1"), "{text}");
     assert_eq!(room.desk.held("F1").await, 75);
 }
 
@@ -255,5 +256,6 @@ async fn a_user_who_ended_the_access_is_told() {
     room.fake().disconnect(crate::world::USER);
     let exit = room.sell("2", 75).await.remove(0);
     assert_eq!(end(&exit), (CopyState::Rejected, 75, 0));
-    assert_eq!(room.alert_kinds().await, [AlertKind::AccessRemoved]);
+    let kinds = [AlertKind::AccessRemoved, AlertKind::ExitNeeded];
+    assert_eq!(room.alert_kinds().await, kinds);
 }

@@ -7,8 +7,9 @@ use tradinx_core::Copy;
 use super::super::entries::feed::read_orders;
 use super::super::entries::follow::{cancel, read_when_due};
 use super::super::Ctx;
-use super::count::{count_exit, progress, Progress};
+use super::count::count_exit;
 use super::position::LOOK_EVERY;
+use super::progress::{progress, Progress};
 use crate::store::StoreError;
 
 /// An exit that has not filled by then is cancelled, and sent again.
