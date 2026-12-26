@@ -234,3 +234,28 @@ async fn a_token_written_with_escapes_is_hidden_too() {
         assert_eq!(message, r#"a "bad" token *** here"#);
     }
 }
+
+/// No wait that a server names can overflow, and none is read as no wait.
+#[tokio::test]
+async fn a_wait_without_end_is_a_day() {
+    const DAY_MS: Option<u64> = Some(24 * 60 * 60 * 1000);
+    for (wait, expected) in [
+        ("7", Some(7_000)),
+        ("90000", DAY_MS),
+        ("18446744073709551615", DAY_MS),
+        ("99999999999999999999999999", DAY_MS),
+        ("soon", None),
+        ("-1", None),
+    ] {
+        let status = format!("429 Too Many Requests\r\nRetry-After: {wait}");
+        let body = error_body("rate_limited", "slow down");
+        let server = Server::start(answer(&status, &body)).await;
+        let error = client(server.url.clone()).accounts(&token()).await;
+        match error.unwrap_err() {
+            CirrusError::Refused { retry_after_ms, .. } => {
+                assert_eq!(retry_after_ms, expected, "{wait}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+}

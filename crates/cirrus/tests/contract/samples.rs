@@ -173,6 +173,7 @@ pub fn answers() -> Vec<Sample> {
         success("Success_ExitResult", exit_result),
         success("Success_OrderData", order),
         success("Success_PortfolioResponse", stream_samples::books),
+        success("Success_PortfolioResponse", stream_samples::positions),
         success("Success_AmendResult", amend),
         success("Success_PortfolioRefresh", |_| Refreshing { requested: 1 }),
         success("Success_UserProfile", |_| Profile {

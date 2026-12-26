@@ -128,6 +128,22 @@ pub struct AccountOrders {
     pub data: Vec<OrderData>,
 }
 
+/// `data` of the positions, with `missing` as for the order book.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PositionBooks {
+    pub accounts: Vec<AccountPositions>,
+    pub missing: Vec<MissingAccount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AccountPositions {
+    pub account: AccountId,
+    /// When Cirrus last read them from the broker. The stamp is of the end of
+    /// that read, so a fill just before it can still be missing.
+    pub updated_at: Option<DateTime<Utc>>,
+    pub data: Vec<PositionRow>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MissingAccount {
     pub account: AccountId,

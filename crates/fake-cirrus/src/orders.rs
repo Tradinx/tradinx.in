@@ -8,7 +8,6 @@ use tradinx_core::OrderState;
 
 use crate::model::FakeOrder;
 use crate::reply::{accepted, failure, success, Reply};
-use crate::rows::OrderRow;
 use crate::script::Behaviour;
 use crate::world::World;
 
@@ -111,16 +110,16 @@ fn matching(world: &World, user: &str, id: &str, account: Option<&str>) -> Vec<u
         .iter()
         .enumerate()
         .filter(|(_, o)| world.owned(user, &o.account).is_ok())
-        .filter(|(_, o)| account.is_none_or(|a| a == o.account) && named(o))
+        .filter(|(_, o)| account.is_none_or(|a| a == o.account) && named(o) && !o.is_unseen)
         .map(|(index, _)| index)
         .collect()
 }
 
 #[derive(Serialize)]
-struct Book<'a> {
+struct Book<'a, T> {
     account: &'a str,
-    updated_at: Option<&'a str>,
-    data: Vec<OrderRow<'a>>,
+    updated_at: Option<String>,
+    data: Vec<T>,
 }
 
 #[derive(Serialize)]
@@ -131,19 +130,19 @@ struct NoBook<'a> {
 }
 
 #[derive(Serialize)]
-struct Books<'a> {
-    accounts: Vec<Book<'a>>,
+struct Books<'a, T> {
+    accounts: Vec<Book<'a, T>>,
     missing: Vec<NoBook<'a>>,
 }
 
-/// `GET /v1/portfolio/orders`. The other kinds are not here.
+/// `GET /v1/portfolio/orders` and `positions`. The other kinds are not here.
 pub fn books(
     world: &World,
     user: &str,
     kind: &str,
     query: &HashMap<String, String>,
 ) -> Result<Reply, Reply> {
-    if kind != "orders" || query.keys().any(|k| k != "account") {
+    if !["orders", "positions"].contains(&kind) || query.keys().any(|k| k != "account") {
         return Err(failure("invalid_query", "not in this fake", None));
     }
     let asked = query.get("account");
@@ -153,20 +152,29 @@ pub fn books(
     let all = world.accounts_of(user);
     let all = all.filter(|account| asked.is_none_or(|id| *id == account.id));
     let (known, unknown): (Vec<_>, Vec<_>) = all.partition(|account| account.can_trade());
-    let accounts = known.into_iter().map(|account| Book {
-        account: &account.id,
-        updated_at: None,
-        data: world.order_rows(&account.id),
-    });
+    let known = known.into_iter().map(|account| account.id.as_str());
     let missing = unknown.into_iter().map(|account| NoBook {
         account: &account.id,
         code: "no_session",
         reason: "log in to the broker",
     });
-    Ok(success(Books {
-        accounts: accounts.collect(),
-        missing: missing.collect(),
-    }))
+    let missing = missing.collect();
+    if kind == "orders" {
+        let accounts = known.map(|account| Book {
+            account,
+            updated_at: None,
+            data: world.order_rows(account),
+        });
+        let accounts = accounts.collect();
+        return Ok(success(Books { accounts, missing }));
+    }
+    let accounts = known.map(|account| Book {
+        account,
+        updated_at: Some(world.positions_read_at(account).to_rfc3339()),
+        data: world.position_rows(account),
+    });
+    let accounts = accounts.collect();
+    Ok(success(Books { accounts, missing }))
 }
 
 /// `POST /v1/portfolio/refresh`. With `is_lost` nothing comes of it.

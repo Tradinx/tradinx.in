@@ -175,6 +175,8 @@ struct Outcome {
     reply: Reply,
     wait: Option<Wait>,
     drop_answer: bool,
+    /// The key of the request stays in progress.
+    is_dying: bool,
 }
 
 impl Outcome {
@@ -183,6 +185,7 @@ impl Outcome {
             reply,
             wait: None,
             drop_answer: false,
+            is_dying: false,
         }
     }
 
@@ -209,15 +212,22 @@ fn act(
     if let Some(Behaviour::AskToWait { wait, .. }) = behaviour {
         return Outcome::now(limited(wait));
     }
+    let known = world.orders.len();
     let reply = action(world, behaviour.as_ref()).unwrap_or_else(|refusal| refusal);
+    let is_dying = matches!(behaviour, Some(Behaviour::PlaceUnseen));
+    let new = world.orders.iter_mut().skip(known);
+    new.for_each(|order| order.is_unseen = is_dying);
     // The feed can be faster than the answer.
     world.publish();
     Outcome {
         reply,
         drop_answer: matches!(
             behaviour,
-            Some(Behaviour::DropAnswerAfterPlacing | Behaviour::LoseTokens)
+            Some(
+                Behaviour::DropAnswerAfterPlacing | Behaviour::PlaceUnseen | Behaviour::LoseTokens
+            )
         ),
+        is_dying,
         wait: match behaviour {
             Some(Behaviour::SlowAnswer(delay)) => Some(Wait::For(delay)),
             Some(Behaviour::HoldAnswer(gate) | Behaviour::HoldTokens(gate)) => {
@@ -330,7 +340,9 @@ async fn once(
         (key, outcome)
     };
     outcome.wait().await;
-    settle_key(&mut lock(&world), &key, &outcome.reply);
+    if !outcome.is_dying {
+        settle_key(&mut lock(&world), &key, &outcome.reply);
+    }
     outcome
 }
 

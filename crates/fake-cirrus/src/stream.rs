@@ -159,7 +159,8 @@ impl World {
         if self.streams.is_held {
             return;
         }
-        for order in self.orders.clone() {
+        let seen = self.orders.iter().filter(|order| !order.is_unseen);
+        for order in seen.cloned().collect::<Vec<_>>() {
             let row = text(&self.order_row(&order));
             if self.is_news(&order.order_tag, &row) {
                 self.tell_order(&order.account, &row);

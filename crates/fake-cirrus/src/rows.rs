@@ -128,7 +128,7 @@ impl World {
     /// The newest first, as the API lists them.
     pub fn order_rows(&self, account: &str) -> Vec<OrderRow<'_>> {
         let orders = self.orders.iter().rev();
-        let orders = orders.filter(|order| order.account == account);
+        let orders = orders.filter(|order| order.account == account && !order.is_unseen);
         orders.map(|order| self.order_row(order)).collect()
     }
 }

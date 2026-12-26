@@ -61,6 +61,21 @@ impl FakeCirrus {
         self.world().lag_positions(account);
     }
 
+    /// A read of the positions of a lagging account ended at this time, and had
+    /// begun before the last changes.
+    pub fn stamp_positions(&self, account: &str, at: DateTime<Utc>) {
+        self.world().stamp_positions(account, at);
+    }
+
+    /// Cirrus lists the orders that `PlaceUnseen` left out.
+    pub fn show_orders(&self) {
+        self.change(|world| {
+            for order in &mut world.orders {
+                order.is_unseen = false;
+            }
+        });
+    }
+
     /// The positions of an account as Cirrus tells them now.
     pub fn position_rows(&self, account: &str) -> String {
         serde_json::to_string(&self.world().position_rows(account)).expect("JSON")

@@ -109,6 +109,8 @@ pub struct FakeOrder {
     pub split_from: Option<Split>,
     /// The broker does not say at what price it filled.
     pub hides_price: bool,
+    /// The broker has it, and Cirrus does not list it yet.
+    pub is_unseen: bool,
 }
 
 /// An order as it was placed, before the broker made parts of it.

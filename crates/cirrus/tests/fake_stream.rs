@@ -316,3 +316,31 @@ async fn a_refresh_is_only_for_own_accounts_that_can_trade() {
     );
     assert_eq!(sent.query.as_deref(), Some("account=L1"));
 }
+
+/// A price that moves tells the units again as Cirrus knows them, which can be
+/// from before the last fill.
+#[tokio::test]
+async fn a_move_of_the_price_tells_old_units_again() {
+    let fake = fake().await;
+    let mut line = Line::logged_in(&fake, TOKEN).await;
+    line.snapshots().await;
+    line.say(r#"{"type":"subscribe","topics":["live_pnl"]}"#)
+        .await;
+    assert_eq!(line.message().await["type"], "subscribed");
+    lead_trades(&fake, Side::Buy, 75, dec!(100));
+    assert_eq!(line.message().await["type"], "order_update");
+    assert_eq!(line.message().await["type"], "portfolio");
+    fake.lag_positions("L1");
+    lead_trades(&fake, Side::Buy, 75, dec!(100));
+    assert_eq!(line.message().await["type"], "order_update");
+
+    fake.move_price(INSTRUMENT, dec!(120));
+
+    let told = line.message().await;
+    assert_eq!(told["type"], "portfolio");
+    assert_eq!(
+        (&told["account"], &told["data"][0]["net_qty"]),
+        (&"L1".into(), &75.into())
+    );
+    assert_eq!(fake.position("L1", INSTRUMENT, Product::Mis), 150);
+}

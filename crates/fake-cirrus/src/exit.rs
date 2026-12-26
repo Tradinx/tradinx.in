@@ -32,7 +32,7 @@ struct Exited<'a> {
     side: &'static str,
     cancelled_triggers: [String; 0],
     cancelled_brackets: [String; 0],
-    protection_errors: [String; 0],
+    protection_errors: Vec<&'static str>,
     results: Vec<Slice>,
 }
 
@@ -162,7 +162,10 @@ pub fn exit(
         },
         cancelled_triggers: [],
         cancelled_brackets: [],
-        protection_errors: [],
+        protection_errors: match behaviour {
+            Some(Behaviour::LeaveProtection) => vec!["the stop could not be removed"],
+            _ => vec![],
+        },
         results,
     }))
 }

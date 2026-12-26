@@ -18,6 +18,9 @@ use crate::wire::ErrorBody;
 /// Larger answers are not read.
 const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
 
+/// The longest wait that is believed. No number of a server can overflow then.
+const LONGEST_WAIT_SECONDS: u64 = 24 * 60 * 60;
+
 /// The server errors that say nothing was done. After any other one an order
 /// may be at the broker, for example `broker_outcome_unknown`.
 pub const NOTHING_DONE: [&str; 6] = [
@@ -215,14 +218,18 @@ fn read_failure(status: StatusCode, wait_seconds: Option<u64>, body: &[u8]) -> C
         reason: error.reason,
         retry_after_ms: error
             .retry_after_ms
-            .or_else(|| wait_seconds.map(|s| s.saturating_mul(1000))),
+            .or_else(|| wait_seconds.map(|s| s * 1000))
+            .map(|wait| wait.min(LONGEST_WAIT_SECONDS * 1000)),
     }
 }
 
-/// The seconds of `Retry-After`.
+/// The seconds of `Retry-After`. A number that fits no type is still a long
+/// wait, not none.
 pub(crate) fn wait_seconds(response: &Response) -> Option<u64> {
-    let wait = response.headers().get(RETRY_AFTER)?;
-    wait.to_str().ok()?.parse().ok()
+    let wait = response.headers().get(RETRY_AFTER)?.to_str().ok()?;
+    let is_number = !wait.is_empty() && wait.bytes().all(|b| b.is_ascii_digit());
+    let seconds = is_number.then(|| wait.parse().unwrap_or(LONGEST_WAIT_SECONDS));
+    seconds.map(|wait| wait.min(LONGEST_WAIT_SECONDS))
 }
 
 /// Sends the request once and returns the `data` of a successful answer.

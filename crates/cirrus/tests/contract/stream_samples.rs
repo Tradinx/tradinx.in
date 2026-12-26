@@ -44,6 +44,17 @@ fn position(full: bool) -> PositionRow {
     }
 }
 
+pub fn positions(full: bool) -> PositionBooks {
+    PositionBooks {
+        accounts: vec![AccountPositions {
+            account: account(),
+            updated_at: full.then(Default::default),
+            data: vec![position(full)],
+        }],
+        missing: books(full).missing,
+    }
+}
+
 /// The message with its number and type.
 fn message(name: &str, body: impl Serialize) -> Value {
     let head = json!(Head {

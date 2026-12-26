@@ -8,8 +8,9 @@ use crate::error::CirrusError;
 use crate::results::{cancel_outcome, check_exit, complete};
 use crate::transport::{send, Call};
 use crate::wire::{
-    exit_body, place_body, AccountList, AccountView, EntryOrder, ExitOrder, ExitResult,
-    InstrumentRow, OrderBooks, OrderData, Placed, Profile, Refreshing, SliceResult,
+    exit_body, place_body, AccountList, AccountPositions, AccountView, EntryOrder, ExitOrder,
+    ExitResult, InstrumentRow, OrderBooks, OrderData, Placed, PositionBooks, Profile, Refreshing,
+    SliceResult,
 };
 
 /// The API of one Cirrus address. It holds no token: each call gets one.
@@ -173,6 +174,20 @@ impl Cirrus {
         let mut known = books.accounts.into_iter();
         let own = known.find(|book| book.account == *account);
         Ok(own.map(|book| book.data))
+    }
+
+    /// The positions of an account with the time they were read, which the feed
+    /// does not tell. None when Cirrus does not know them.
+    pub async fn positions(
+        &self,
+        token: &Secret,
+        account: &AccountId,
+    ) -> Result<Option<AccountPositions>, CirrusError> {
+        let mut url = self.url(&["v1", "portfolio", "positions"])?;
+        url.query_pairs_mut().append_pair("account", &account.0);
+        let books: PositionBooks = self.get(token, url).await?;
+        let mut known = books.accounts.into_iter();
+        Ok(known.find(|book| book.account == *account))
     }
 
     /// Asks Cirrus to read the positions of an account from the broker again.

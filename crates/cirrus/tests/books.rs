@@ -1,10 +1,13 @@
-//! The order books, and orders that the broker makes several of.
+//! The order books, orders that the broker makes several of, and the positions
+//! with the time they were read.
 
 mod common;
 
+use chrono::{DateTime, TimeDelta, Utc};
 use common::*;
 use rust_decimal_macros::dec;
-use tradinx_cirrus::OrderData;
+use tradinx_cirrus::wire::AccountPositions;
+use tradinx_cirrus::{CirrusError, OrderData};
 use tradinx_core::{AccountId, OrderState, Product, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeAccount, FakeCirrus};
 
@@ -106,4 +109,87 @@ async fn units_are_never_scaled_by_the_multiplier_of_the_account() {
     let scaled = body.replacen('{', r#"{"use_multiplier":true,"#, 1);
     assert_eq!(place(scaled).await.unwrap().status(), 200);
     assert_eq!(fake.position("F1", INSTRUMENT, Product::Mis), 225);
+}
+
+async fn positions(fake: &FakeCirrus, account: &str) -> Option<AccountPositions> {
+    let account = AccountId(account.into());
+    let read = client(fake.url()).positions(&token(), &account).await;
+    read.unwrap()
+}
+
+fn units(read: &AccountPositions) -> Vec<i64> {
+    read.data.iter().map(|row| row.net_qty).collect()
+}
+
+/// They can be older than the last fill, and only the time shows it.
+#[tokio::test]
+async fn positions_come_with_the_time_of_their_read() {
+    let noon: DateTime<Utc> = "2027-01-15T06:30:00Z".parse().unwrap();
+    let fake = fake().await;
+    fake.use_clock(move || noon);
+    fake.lag_positions("L1");
+    fake.use_clock(move || noon + TimeDelta::seconds(5));
+    fake.lead_fill("L1", INSTRUMENT, Product::Mis, Side::Buy, 75, dec!(100));
+
+    let old = positions(&fake, "L1").await.unwrap();
+    client(fake.url())
+        .refresh(&token(), &AccountId("L1".into()))
+        .await
+        .unwrap();
+    let new = positions(&fake, "L1").await.unwrap();
+
+    assert_eq!((units(&old), old.updated_at), (vec![], Some(noon)));
+    let later = Some(noon + TimeDelta::seconds(5));
+    assert_eq!((units(&new), new.updated_at), (vec![75], later));
+    let reads = fake.requests();
+    let read = reads.last().unwrap();
+    assert_eq!(read.path, "/v1/portfolio/positions");
+    assert_eq!(read.query.as_deref(), Some("account=L1"));
+}
+
+#[tokio::test]
+async fn positions_without_a_login_are_not_known() {
+    let fake = fake().await;
+    let logged_out = FakeAccount {
+        status: "login_required",
+        ..FakeAccount::ready("F1")
+    };
+    fake.add_account(USER, logged_out);
+    assert_eq!(positions(&fake, "F1").await, None);
+}
+
+/// Cirrus dies over a request that the broker got.
+#[tokio::test]
+async fn an_exit_that_cirrus_lost_is_in_no_list_at_first() {
+    let fake = fake().await;
+    fake.lead_fill("F1", INSTRUMENT, Product::Mis, Side::Buy, 75, dec!(100));
+    let cirrus = client(fake.url());
+    let sell = exit("F1", 75);
+    fake.script(Behaviour::PlaceUnseen);
+
+    let lost = cirrus.exit(&token(), "key", &sell).await;
+    let again = cirrus.exit(&token(), "key", &sell).await;
+
+    assert!(matches!(lost, Err(CirrusError::NoAnswer(_))), "{lost:?}");
+    let again = refused(again.unwrap_err());
+    assert_eq!(again, (409, "request_in_progress".into()));
+    assert_eq!(fake.position("F1", INSTRUMENT, Product::Mis), 0);
+    assert_eq!(orders(&fake, "F1").await.unwrap().len(), 1);
+
+    fake.forget_keys();
+    fake.show_orders();
+    let new = cirrus.exit(&token(), "key", &sell).await.unwrap_err();
+    assert_eq!(refused(new).1, "already_flat");
+    assert_eq!(orders(&fake, "F1").await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn an_exit_names_the_stops_that_are_left() {
+    let fake = fake().await;
+    fake.lead_fill("F1", INSTRUMENT, Product::Mis, Side::Buy, 75, dec!(100));
+    fake.script(Behaviour::LeaveProtection);
+    let sell = exit("F1", 75);
+    let sent = client(fake.url()).exit(&token(), "key", &sell).await;
+    let sent = sent.unwrap();
+    assert_eq!((sent.exit_qty, sent.protection_errors.len()), (75, 1));
 }

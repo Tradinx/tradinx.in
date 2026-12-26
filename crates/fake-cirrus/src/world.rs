@@ -39,8 +39,8 @@ pub struct World {
     pub orders: Vec<FakeOrder>,
     pub positions: Positions,
     /// The positions of accounts that Cirrus only reads when it is asked to, as
-    /// it has read them.
-    pub read_positions: BTreeMap<String, Positions>,
+    /// it has read them, with the time of that read.
+    pub read_positions: BTreeMap<String, (DateTime<Utc>, Positions)>,
     pub keys: HashMap<(String, String), Key>,
     pub script: VecDeque<Behaviour>,
     pub requests: Vec<Recorded>,
@@ -186,11 +186,12 @@ impl World {
             app: None,
             split_from: None,
             hides_price: false,
+            is_unseen: false,
         });
         self.orders.len() - 1
     }
 
-    fn time_of_day(&self) -> DateTime<Utc> {
+    pub fn time_of_day(&self) -> DateTime<Utc> {
         self.clock.as_ref().map_or_else(Utc::now, |clock| clock())
     }
 

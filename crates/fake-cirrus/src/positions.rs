@@ -1,6 +1,7 @@
 //! Positions as the API writes them. It counts money in doubles, so what should
 //! be 0 is often a tiny remainder, and so it is here.
 
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::Serialize;
 use tradinx_core::{Product, Side};
@@ -110,13 +111,26 @@ impl World {
     /// The positions as Cirrus knows them, which can be older than the fills.
     fn known_positions(&self, account: &str) -> &Positions {
         let read = self.read_positions.get(account);
-        read.unwrap_or(&self.positions)
+        read.map_or(&self.positions, |(_, positions)| positions)
+    }
+
+    /// When Cirrus last read them from the broker.
+    pub fn positions_read_at(&self, account: &str) -> DateTime<Utc> {
+        let read = self.read_positions.get(account);
+        read.map_or_else(|| self.time_of_day(), |(at, _)| *at)
+    }
+
+    /// The positions stay as they were read, and say that it was at this time.
+    /// Panics when the account does not lag.
+    pub fn stamp_positions(&mut self, account: &str, at: DateTime<Utc>) {
+        let read = self.read_positions.get_mut(account);
+        read.expect("an account that lags").0 = at;
     }
 
     /// From now on Cirrus reads the positions of this account only when it is
     /// asked to.
     pub fn lag_positions(&mut self, account: &str) {
-        let now = self.positions.clone();
+        let now = (self.time_of_day(), self.positions.clone());
         self.read_positions.insert(account.into(), now);
     }
 
