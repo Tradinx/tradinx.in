@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::Serialize;
 use tradinx_core::OrderState;
@@ -27,7 +28,7 @@ struct AccountRow<'a> {
     last_login_at: Option<&'a str>,
     session_expires_at: Option<&'a str>,
     seat_assigned: Option<bool>,
-    last_update_at: Option<&'a str>,
+    last_update_at: Option<String>,
     warnings: [String; 0],
 }
 
@@ -55,7 +56,7 @@ pub fn accounts(world: &World, user: &str) -> Reply {
             last_login_at: None,
             session_expires_at: None,
             seat_assigned: None,
-            last_update_at: None,
+            last_update_at: world.orders_read_at(&account.id).map(|at| at.to_rfc3339()),
             warnings: [],
         });
     success(Accounts {
@@ -175,6 +176,25 @@ pub fn books(
     });
     let accounts = accounts.collect();
     Ok(success(Books { accounts, missing }))
+}
+
+impl World {
+    pub fn orders_read_at(&self, account: &str) -> Option<DateTime<Utc>> {
+        self.read_orders.get(account).copied()
+    }
+
+    /// Reads the order book of an account from the broker, unless a test stops
+    /// that. Cirrus then lists what it had missed.
+    pub fn read_orders_again(&mut self, account: &str) {
+        if self.unread_books.contains(account) {
+            return;
+        }
+        let now = self.time_of_day();
+        self.read_orders.insert(account.into(), now);
+        let is_book_short = self.is_book_short;
+        let own = self.orders.iter_mut().filter(|row| row.account == account);
+        own.for_each(|order| order.is_unseen &= is_book_short);
+    }
 }
 
 /// `POST /v1/portfolio/refresh`. With `is_lost` nothing comes of it.

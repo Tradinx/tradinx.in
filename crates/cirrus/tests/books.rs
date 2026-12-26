@@ -193,3 +193,33 @@ async fn an_exit_names_the_stops_that_are_left() {
     let sent = sent.unwrap();
     assert_eq!((sent.exit_qty, sent.protection_errors.len()), (75, 1));
 }
+
+/// Only a read of the order book moves the time, and that brings the orders
+/// that Cirrus had missed.
+#[tokio::test]
+async fn an_account_says_when_its_order_book_was_read() {
+    let fake = fake().await;
+    let noon: DateTime<Utc> = "2027-01-15T06:30:00Z".parse().unwrap();
+    fake.use_clock(move || noon);
+    fake.lead_fill("F1", INSTRUMENT, Product::Mis, Side::Buy, 75, dec!(100));
+    let (cirrus, f1) = (client(fake.url()), AccountId("F1".into()));
+    let read_at = async || {
+        let accounts = cirrus.accounts(&token()).await.unwrap();
+        let own = accounts.into_iter().find(|row| row.account.0 == "F1");
+        own.unwrap().last_update_at
+    };
+    assert_eq!(read_at().await, None);
+    fake.script(Behaviour::PlaceUnseen);
+    let lost = cirrus.exit(&token(), "key", &exit("F1", 75)).await;
+    assert!(lost.is_err());
+
+    fake.stop_order_reads("F1", true);
+    cirrus.refresh(&token(), &f1).await.unwrap();
+    assert_eq!(read_at().await, None);
+    assert_eq!(orders(&fake, "F1").await.unwrap().len(), 1);
+
+    fake.stop_order_reads("F1", false);
+    cirrus.refresh(&token(), &f1).await.unwrap();
+    assert_eq!(read_at().await, Some(noon));
+    assert_eq!(orders(&fake, "F1").await.unwrap().len(), 2);
+}

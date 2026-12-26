@@ -110,7 +110,7 @@ async fn profile(State(world): State<Shared>, headers: HeaderMap) -> Reply {
 }
 
 async fn accounts(State(world): State<Shared>, headers: HeaderMap) -> Reply {
-    read(&world, &headers, |w, user| Ok(orders::accounts(w, user)))
+    scripted_read(&world, &headers, |w, user| Ok(orders::accounts(w, user))).await
 }
 
 async fn instrument(

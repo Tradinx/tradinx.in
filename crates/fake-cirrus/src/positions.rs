@@ -134,9 +134,10 @@ impl World {
         self.read_positions.insert(account.into(), now);
     }
 
-    /// Reads the positions of an account from the broker, and tells them even
-    /// when nothing has changed.
+    /// Reads an account from the broker, and tells the positions even when
+    /// nothing has changed.
     pub fn read_again(&mut self, account: &str) {
+        self.read_orders_again(account);
         if self.read_positions.contains_key(account) {
             self.lag_positions(account);
         }

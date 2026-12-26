@@ -44,6 +44,7 @@ fn account(full: bool) -> AccountView {
             vec![]
         },
         updates: full.then_some(AccountUpdates::Stream),
+        last_update_at: full.then(epoch),
         warnings: full.then(|| "x".into()).into_iter().collect(),
     }
 }

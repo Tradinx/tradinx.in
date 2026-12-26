@@ -1,6 +1,7 @@
 //! The names and values of the API. Unknown fields are ignored and unknown enum
 //! values are read as `Other` or `Unknown`, as the API may add both.
 
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -166,6 +167,8 @@ pub struct AccountView {
     pub status: AccountReadiness,
     pub missing: Vec<MissingField>,
     pub updates: Option<AccountUpdates>,
+    /// When Cirrus last read the order book from the broker.
+    pub last_update_at: Option<DateTime<Utc>>,
     pub warnings: Vec<String>,
 }
 

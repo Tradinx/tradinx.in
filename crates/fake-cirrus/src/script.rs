@@ -26,7 +26,8 @@ pub enum Behaviour {
     DropAnswerAfterPlacing,
     /// Cirrus dies over the request after the broker got the order: there is no
     /// answer, the key stays in progress until `FakeCirrus::forget_keys`, and
-    /// the order is in no list until `FakeCirrus::show_orders`.
+    /// the order is in no list until Cirrus reads the order book anew, or until
+    /// `FakeCirrus::show_orders`.
     PlaceUnseen,
     /// The exit is done, but a stop could not be removed and may still fire.
     LeaveProtection,
@@ -38,8 +39,8 @@ pub enum Behaviour {
     RefuseTimes { code: &'static str, times: u32 },
     /// Refuse this many requests with `rate_limited` and this wait.
     AskToWait { wait: Duration, times: u32 },
-    /// Read an instrument, an order book or positions now, and answer when the gate is
-    /// opened.
+    /// Read the accounts, an instrument, an order book or positions now, and
+    /// answer when the gate is opened.
     HoldRead(Gate),
     /// Refuse this many of those reads with this error code.
     RefuseReads { code: &'static str, times: u32 },
@@ -99,7 +100,7 @@ pub enum Kind {
     /// A place or an exit.
     Order,
     Cancel,
-    /// Of an instrument, an order book or positions.
+    /// Of the accounts, an instrument, an order book or positions.
     Read,
     /// Of the positions.
     Refresh,

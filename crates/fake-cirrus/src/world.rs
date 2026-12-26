@@ -1,6 +1,6 @@
 //! All the state of the fake, in one place.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -41,6 +41,12 @@ pub struct World {
     /// The positions of accounts that Cirrus only reads when it is asked to, as
     /// it has read them, with the time of that read.
     pub read_positions: BTreeMap<String, (DateTime<Utc>, Positions)>,
+    /// When Cirrus last read the order book of an account from the broker.
+    pub read_orders: BTreeMap<String, DateTime<Utc>>,
+    /// The accounts whose order book Cirrus does not read anew.
+    pub unread_books: BTreeSet<String>,
+    /// True while the broker's own order book leaves out the unseen orders.
+    pub is_book_short: bool,
     pub keys: HashMap<(String, String), Key>,
     pub script: VecDeque<Behaviour>,
     pub requests: Vec<Recorded>,

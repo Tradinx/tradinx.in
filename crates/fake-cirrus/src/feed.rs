@@ -68,6 +68,22 @@ impl FakeCirrus {
         self.world().stamp_positions(account, at);
     }
 
+    /// While this is true, Cirrus does not read the order book of this account
+    /// from the broker, also when it is asked to.
+    pub fn stop_order_reads(&self, account: &str, is_stopped: bool) {
+        let mut world = self.world();
+        match is_stopped {
+            true => world.unread_books.insert(account.into()),
+            false => world.unread_books.remove(account),
+        };
+    }
+
+    /// The order book of the broker leaves out the orders of `PlaceUnseen` as
+    /// well, so reading it anew does not bring them.
+    pub fn leave_out_orders(&self) {
+        self.world().is_book_short = true;
+    }
+
     /// Cirrus lists the orders that `PlaceUnseen` left out.
     pub fn show_orders(&self) {
         self.show_some(usize::MAX);
