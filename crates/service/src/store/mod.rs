@@ -3,9 +3,11 @@
 //! MongoDB must run as a replica set, because transactions need one.
 
 mod books;
+mod connections;
 mod copies;
 mod error;
 mod lease;
+mod logins;
 mod rows;
 mod setups;
 mod steps;
@@ -24,8 +26,10 @@ use mongodb::{Client, Collection, Cursor, Database, IndexModel};
 use serde::de::DeserializeOwned;
 use tradinx_core::Secret;
 
+pub(crate) use connections::{Connection, Marks, SealedTokens};
 pub use error::StoreError;
 pub use lease::{Lease, LEASE_RENEW_EVERY};
+pub(crate) use logins::LoginRow;
 pub use steps::Saved;
 
 use rows::{AccountRow, BookRow, CopyRow, FillRow, SetupRow};
@@ -81,6 +85,9 @@ impl Store {
             "fills",
             "setups",
             "setup_accounts",
+            connections::COLLECTION,
+            logins::LOGINS,
+            logins::SESSIONS,
         ] {
             match self.db.create_collection(name).await {
                 Err(error) if error::code(&error) != Some(error::NAMESPACE_EXISTS) => {
@@ -110,6 +117,12 @@ impl Store {
         let expiring = index(doc! { "created_at": 1 }, expiring);
         self.copies().create_index(expiring.clone()).await?;
         self.fills().create_index(expiring).await?;
+        let at_once = IndexOptions::builder().expire_after(Duration::ZERO).build();
+        let at_its_time = index(doc! { "expires_at": 1 }, at_once);
+        for name in [logins::LOGINS, logins::SESSIONS] {
+            let rows = self.db.collection::<Document>(name);
+            rows.create_index(at_its_time.clone()).await?;
+        }
         Ok(())
     }
 

@@ -1,6 +1,7 @@
 //! The listener. It is written out so that a handler can break its connection
 //! without an answer.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::{Extension, Router};
@@ -16,13 +17,52 @@ use url::Url;
 #[derive(Clone)]
 pub struct Cut(pub Arc<Notify>);
 
-pub async fn start(router: Router) -> (Url, JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a free port on this machine");
-    let address = listener.local_addr().expect("the port");
-    let url = Url::parse(&format!("http://{address}/")).expect("a URL");
-    (url, tokio::spawn(accept(listener, router)))
+/// A port of this machine that can be closed and opened again.
+pub struct Server {
+    address: SocketAddr,
+    router: Router,
+    task: JoinHandle<()>,
+}
+
+async fn listen(address: SocketAddr) -> TcpListener {
+    let listener = TcpListener::bind(address).await;
+    listener.expect("a free port on this machine")
+}
+
+impl Server {
+    /// The router gets the address, because some answers name it.
+    pub async fn start(router: impl FnOnce(Url) -> Router) -> (Url, Self) {
+        let listener = listen(SocketAddr::from(([127, 0, 0, 1], 0))).await;
+        let address = listener.local_addr().expect("the port");
+        let url = Url::parse(&format!("http://{address}/")).expect("a URL");
+        let router = router(url.clone());
+        let task = tokio::spawn(accept(listener, router.clone()));
+        let server = Server {
+            address,
+            router,
+            task,
+        };
+        (url, server)
+    }
+
+    /// Breaks every connection. New ones are refused.
+    pub async fn close(&mut self) {
+        self.task.abort();
+        // Until the listener is gone. The error only says that it was aborted.
+        (&mut self.task).await.ok();
+    }
+
+    /// Only after `close`.
+    pub async fn open_again(&mut self) {
+        let listener = listen(self.address).await;
+        self.task = tokio::spawn(accept(listener, self.router.clone()));
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 async fn accept(listener: TcpListener, router: Router) {

@@ -9,6 +9,7 @@ use tradinx_core::{OrderState, Product, Side};
 
 use crate::control::broker_id;
 use crate::model::{FakeAccount, FakeInstrument, FakeOrder, Recorded};
+use crate::oauth::{OAuth, Tokens};
 use crate::reply::{failure, Reply};
 use crate::script::Behaviour;
 
@@ -25,8 +26,8 @@ pub struct Key {
 
 #[derive(Default)]
 pub struct World {
-    /// Access token to user.
-    tokens: BTreeMap<String, String>,
+    tokens: Tokens,
+    pub oauth: OAuth,
     /// Account ID to its user and the account.
     pub accounts: BTreeMap<String, (String, FakeAccount)>,
     pub instruments: BTreeMap<String, FakeInstrument>,
@@ -57,7 +58,16 @@ pub struct NewOrder<'a> {
 
 impl World {
     pub fn add_token(&mut self, user: &str, token: &str) {
-        self.tokens.insert(token.into(), user.into());
+        self.tokens.add(user, token, None);
+    }
+
+    /// A token that a login gave, which ends by itself.
+    pub fn add_issued_token(&mut self, user: &str, token: &str, ends_at: Duration) {
+        self.tokens.add(user, token, Some(ends_at));
+    }
+
+    pub fn drop_issued_tokens(&mut self, user: &str) {
+        self.tokens.drop_issued(user);
     }
 
     pub fn revoke(&mut self, token: &str) {
@@ -74,12 +84,15 @@ impl World {
     }
 
     pub fn user_of(&self, token: &str) -> Option<&String> {
-        self.tokens.get(token)
+        self.tokens.user_of(token, self.now)
     }
 
     pub fn script(&mut self, behaviour: Behaviour) {
         match behaviour {
-            Behaviour::RevokeAccess => self.tokens.clear(),
+            Behaviour::RevokeAccess => {
+                self.tokens.clear();
+                self.disconnect_all();
+            }
             other => self.script.push_back(other),
         }
     }

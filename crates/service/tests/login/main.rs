@@ -1,0 +1,26 @@
+//! Login, sessions and token refresh, against the fake Cirrus and a real
+//! MongoDB. They need Docker.
+
+mod browser;
+mod callback;
+mod crash;
+mod logs;
+#[allow(dead_code)]
+#[path = "../store/mongo.rs"]
+mod mongo;
+mod outage;
+mod process;
+mod refresh;
+mod secrets;
+mod session;
+mod start;
+mod world;
+
+/// What the shared `mongo` needs from the test program.
+mod samples {
+    use chrono::{DateTime, Utc};
+
+    pub fn now() -> DateTime<Utc> {
+        "2027-01-15T05:00:00.123456789Z".parse().unwrap()
+    }
+}

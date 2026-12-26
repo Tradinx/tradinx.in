@@ -1,0 +1,128 @@
+use std::collections::HashMap;
+
+use axum::http::HeaderValue;
+use mongodb::bson::Document;
+
+use crate::world::{World, MINUTE, PUBLIC, SITE, USER};
+
+const STARTS_A_MINUTE: usize = 20;
+
+#[tokio::test]
+async fn start_sends_pkce_state_and_scopes() {
+    let world = World::new("start_sends").await;
+    let mut browser = world.browser();
+
+    let page = browser.open("/auth/start").await;
+
+    let login = page.to();
+    let asked: HashMap<String, String> = login.query_pairs().into_owned().collect();
+    assert_eq!(page.status, 303);
+    assert_eq!(page.headers["cache-control"], "no-store");
+    let expected_page = world.fake.url().join("oauth/authorize").unwrap();
+    assert!(login.as_str().starts_with(expected_page.as_str()));
+    assert_eq!(asked["response_type"], "code");
+    assert_eq!(asked["client_id"], "client-1");
+    assert_eq!(asked["redirect_uri"], format!("{PUBLIC}auth/callback"));
+    assert_eq!(asked["scope"], "read orders triggers");
+    assert_eq!(asked["code_challenge_method"], "S256");
+    assert_eq!(asked["code_challenge"].len(), 43);
+    assert_eq!(asked["state"].len(), 43);
+    assert_eq!(asked.len(), 7);
+    assert!(!login.as_str().contains("offline_access"));
+}
+
+#[tokio::test]
+async fn the_login_cookie_is_locked_down_and_short() {
+    let world = World::new("login_cookie").await;
+
+    let page = world.browser().open("/auth/start").await;
+
+    let cookies = page.set_cookies();
+    assert_eq!(cookies.len(), 1);
+    let (name, rest) = cookies[0].split_once('=').unwrap();
+    let (value, attributes) = rest.split_once("; ").unwrap();
+    assert_eq!(name, "__Host-tradinx_login");
+    assert_eq!(value.len(), 43);
+    assert_eq!(
+        attributes,
+        "HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600"
+    );
+    assert!(!page.to().as_str().contains(value));
+}
+
+#[tokio::test]
+async fn every_start_is_different() {
+    let world = World::new("every_start").await;
+    let mut browser = world.browser();
+
+    let first = browser.open("/auth/start").await.to();
+    let second = browser.open("/auth/start").await.to();
+
+    let value = |url: &url::Url, name: &str| {
+        let found = url.query_pairs().find(|(key, _)| key == name);
+        found.unwrap().1.into_owned()
+    };
+    for name in ["state", "code_challenge"] {
+        assert_ne!(value(&first, name), value(&second, name));
+    }
+}
+
+#[tokio::test]
+async fn starts_are_limited_per_address() {
+    let world = World::with_still_time("starts_limited").await;
+    let mut browser = world.browser();
+    let from = |address: &'static str| HeaderValue::from_static(address);
+
+    for _ in 0..STARTS_A_MINUTE {
+        assert_eq!(browser.open("/auth/start").await.status, 303);
+    }
+    let refused = browser.open("/auth/start").await;
+    assert_eq!(refused.status, 429);
+    assert_eq!(refused.headers["retry-after"], "60");
+    assert_eq!(world.db.count("logins").await, STARTS_A_MINUTE as u64);
+
+    // Behind a proxy on this machine the address is the last one it names. The
+    // ones before it are only what the caller says.
+    let named = "x-forwarded-for";
+    browser.headers.insert(named, from("192.0.2.1"));
+    for _ in 0..STARTS_A_MINUTE {
+        assert_eq!(browser.open("/auth/start").await.status, 303);
+    }
+    browser.headers.insert(named, from("192.0.2.9, 192.0.2.1"));
+    assert_eq!(browser.open("/auth/start").await.status, 429);
+    browser.headers.insert(named, from("192.0.2.1, 192.0.2.9"));
+    assert_eq!(browser.open("/auth/start").await.status, 303);
+
+    world.time.pass(MINUTE);
+    browser.headers.clear();
+    assert_eq!(browser.open("/auth/start").await.status, 303);
+}
+
+#[tokio::test]
+async fn a_start_without_cirrus_goes_back_to_the_site() {
+    let world = World::new("start_outage").await;
+    world.fake.close().await;
+
+    let page = world.browser().open("/auth/start").await;
+
+    assert_eq!(page.to().as_str(), format!("{SITE}?login=failed"));
+    assert_eq!(world.db.count("logins").await, 0);
+}
+
+#[tokio::test]
+async fn old_logins_and_sessions_are_deleted_by_the_database() {
+    let world = World::new("expiring").await;
+    world.logged_in(USER).await;
+
+    for name in ["logins", "sessions"] {
+        let rows = world.db.raw.collection::<Document>(name);
+        let mut indexes = rows.list_indexes().await.unwrap();
+        let mut found = false;
+        while indexes.advance().await.unwrap() {
+            let index = indexes.deserialize_current().unwrap();
+            let after = index.options.and_then(|options| options.expire_after);
+            found |= index.keys.contains_key("expires_at") && after.is_some_and(|t| t.is_zero());
+        }
+        assert!(found, "{name}");
+    }
+}

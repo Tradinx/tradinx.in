@@ -135,6 +135,28 @@
   "webhooks_disabled": 503
  },
  "paths": {
+  "/.well-known/oauth-authorization-server": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OAuthServerMetadata"
+        }
+       }
+      },
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/accounts": {
    "get": {
     "responses": {
@@ -168,6 +190,56 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Success_InstrumentRow"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/oauth/token": {
+   "post": {
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Authorization",
+      "required": false,
+      "schema": {
+       "type": [
+        "string",
+        "null"
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/OAuthTokenRequest"
+       }
+      },
+      "application/x-www-form-urlencoded": {
+       "schema": {
+        "$ref": "#/components/schemas/OAuthTokenRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OAuthTokenResponse"
+        }
+       }
+      },
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string"
         }
        }
       }
@@ -358,6 +430,21 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Success_ExitResult"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/user/profile": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Success_UserProfile"
         }
        }
       }
@@ -819,6 +906,214 @@
     "account",
     "instrument_token",
     "product"
+   ],
+   "type": "object"
+  },
+  "OAuthErrorCode": {
+   "enum": [
+    "invalid_request",
+    "invalid_grant",
+    "invalid_client",
+    "temporarily_unavailable",
+    "unsupported_grant_type",
+    "slow_down",
+    "unauthorized_client",
+    "access_denied",
+    "invalid_scope",
+    "invalid_target"
+   ],
+   "type": "string"
+  },
+  "OAuthErrorResponse": {
+   "properties": {
+    "error": {
+     "$ref": "#/components/schemas/OAuthErrorCode"
+    },
+    "error_description": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "error",
+    "error_description"
+   ],
+   "type": "object"
+  },
+  "OAuthGrantType": {
+   "enum": [
+    "authorization_code",
+    "refresh_token",
+    "urn:ietf:params:oauth:grant-type:token-exchange"
+   ],
+   "type": "string"
+  },
+  "OAuthServerMetadata": {
+   "properties": {
+    "authorization_endpoint": {
+     "type": "string"
+    },
+    "code_challenge_methods_supported": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "grant_types_supported": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "issuer": {
+     "type": "string"
+    },
+    "registration_endpoint": {
+     "type": "string"
+    },
+    "response_types_supported": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "scopes_supported": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "token_endpoint": {
+     "type": "string"
+    },
+    "token_endpoint_auth_methods_supported": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "issuer",
+    "authorization_endpoint",
+    "token_endpoint",
+    "registration_endpoint",
+    "response_types_supported",
+    "grant_types_supported",
+    "code_challenge_methods_supported",
+    "token_endpoint_auth_methods_supported",
+    "scopes_supported"
+   ],
+   "type": "object"
+  },
+  "OAuthTokenRequest": {
+   "properties": {
+    "audience": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "client_id": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "client_secret": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "code": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "code_verifier": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "grant_type": {
+     "$ref": "#/components/schemas/OAuthGrantType"
+    },
+    "redirect_uri": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "refresh_token": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "requested_token_type": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "resource": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "scope": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "subject_token": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "subject_token_type": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "grant_type"
+   ],
+   "type": "object"
+  },
+  "OAuthTokenResponse": {
+   "properties": {
+    "access_token": {
+     "type": "string"
+    },
+    "expires_in": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "refresh_token": {
+     "type": "string"
+    },
+    "scope": {
+     "type": "string"
+    },
+    "token_type": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "access_token",
+    "token_type",
+    "expires_in",
+    "refresh_token",
+    "scope"
    ],
    "type": "object"
   },
@@ -1842,6 +2137,43 @@
       "accepted",
       "rejected",
       "unknown"
+     ],
+     "type": "object"
+    },
+    "error": {
+     "type": "null"
+    },
+    "status": {
+     "$ref": "#/components/schemas/SuccessStatus"
+    }
+   },
+   "required": [
+    "status",
+    "data",
+    "error"
+   ],
+   "type": "object"
+  },
+  "Success_UserProfile": {
+   "properties": {
+    "data": {
+     "properties": {
+      "auth": {
+       "$ref": "#/components/schemas/ProfileAuth"
+      },
+      "email": {
+       "type": "string"
+      },
+      "mcp_calls": {
+       "$ref": "#/components/schemas/McpCallLimits"
+      },
+      "username": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "username",
+      "auth"
      ],
      "type": "object"
     },

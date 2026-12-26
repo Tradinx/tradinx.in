@@ -12,20 +12,25 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 use serde_json::value::RawValue;
+use url::Url;
 
 use crate::gate::Gate;
 use crate::model::Recorded;
 use crate::reply::{failure, Reply};
-use crate::script::{take, Behaviour};
+use crate::script::{take, Behaviour, Kind};
 use crate::server::Cut;
 use crate::world::{Key, World};
-use crate::{exit, lock, orders, place, Shared};
+use crate::{exit, lock, oauth, orders, place, Shared};
 
 /// Larger bodies are not read.
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 
-pub fn router(world: Shared) -> Router {
+pub fn router(world: Shared, base: Url) -> Router {
+    let metadata = move || async move { oauth::metadata(&base) };
     Router::new()
+        .route("/.well-known/oauth-authorization-server", get(metadata))
+        .route("/v1/oauth/token", post(tokens))
+        .route("/v1/user/profile", get(profile))
         .route("/v1/accounts", get(accounts))
         .route("/v1/instruments/{id}", get(instrument))
         .route("/v1/orders", post(place_orders))
@@ -72,6 +77,10 @@ fn read(
     user(&world, headers)
         .and_then(|user| answer(&mut world, &user))
         .unwrap_or_else(|refusal| refusal)
+}
+
+async fn profile(State(world): State<Shared>, headers: HeaderMap) -> Reply {
+    read(&world, &headers, |_, user| Ok(oauth::profile(user)))
 }
 
 async fn accounts(State(world): State<Shared>, headers: HeaderMap) -> Reply {
@@ -138,10 +147,10 @@ impl Outcome {
 /// Runs `action` with the behaviour scripted for this request.
 fn act(
     world: &mut World,
-    is_cancel: bool,
+    kind: Kind,
     action: impl FnOnce(&mut World, Option<&Behaviour>) -> Result<Reply, Reply>,
 ) -> Outcome {
-    let behaviour = take(&mut world.script, is_cancel);
+    let behaviour = take(&mut world.script, kind);
     if let Some(Behaviour::RefuseTimes { code, .. }) = behaviour {
         let message = format!("refused by the script: {code}");
         return Outcome::now(failure(code, &message, None));
@@ -149,10 +158,15 @@ fn act(
     let reply = action(world, behaviour.as_ref()).unwrap_or_else(|refusal| refusal);
     Outcome {
         reply,
-        drop_answer: matches!(behaviour, Some(Behaviour::DropAnswerAfterPlacing)),
+        drop_answer: matches!(
+            behaviour,
+            Some(Behaviour::DropAnswerAfterPlacing | Behaviour::LoseTokens)
+        ),
         wait: match behaviour {
             Some(Behaviour::SlowAnswer(delay)) => Some(Wait::For(delay)),
-            Some(Behaviour::HoldAnswer(gate)) => Some(Wait::Until(gate)),
+            Some(Behaviour::HoldAnswer(gate) | Behaviour::HoldTokens(gate)) => {
+                Some(Wait::Until(gate))
+            }
             _ => None,
         },
     }
@@ -254,7 +268,7 @@ async fn once(
         if let Some(reply) = claim(&mut guard, &key, &fingerprint) {
             return Outcome::now(reply);
         }
-        let outcome = act(&mut guard, false, |w, behaviour| {
+        let outcome = act(&mut guard, Kind::Order, |w, behaviour| {
             action(w, &key.0, &body, behaviour)
         });
         (key, outcome)
@@ -294,12 +308,27 @@ async fn cancel(
         let mut outcome = {
             let mut guard = lock(&world);
             match user(&guard, &headers) {
-                Ok(user) => act(&mut guard, true, |w, behaviour| {
+                Ok(user) => act(&mut guard, Kind::Cancel, |w, behaviour| {
                     orders::cancel(w, &user, &id, &query, behaviour)
                 }),
                 Err(refusal) => Outcome::now(refusal),
             }
         };
+        outcome.wait().await;
+        outcome
+    };
+    finish(cut, work).await
+}
+
+async fn tokens(
+    State(world): State<Shared>,
+    Extension(cut): Extension<Cut>,
+    body: Bytes,
+) -> Response {
+    let work = async move {
+        let mut outcome = act(&mut lock(&world), Kind::Tokens, |w, behaviour| {
+            oauth::token(w, &body, behaviour)
+        });
         outcome.wait().await;
         outcome
     };

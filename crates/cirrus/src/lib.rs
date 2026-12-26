@@ -5,12 +5,14 @@
 
 mod error;
 mod number;
+mod oauth;
 mod rest;
 mod results;
 mod transport;
 pub mod wire;
 
 pub use error::{CirrusError, RETRYABLE};
+pub use oauth::{LoginRequest, OAuth, OAuthError, TokenPair, OUR_FAULT};
 pub use rest::Cirrus;
 pub use transport::{http_client, Timeouts, NOTHING_DONE};
 pub use wire::{

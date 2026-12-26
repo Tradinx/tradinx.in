@@ -9,7 +9,7 @@ use crate::results::{cancel_outcome, check_exit, complete};
 use crate::transport::{send, Call};
 use crate::wire::{
     exit_body, place_body, AccountList, AccountView, EntryOrder, ExitOrder, ExitResult,
-    InstrumentRow, OrderView, Placed, SliceResult,
+    InstrumentRow, OrderView, Placed, Profile, SliceResult,
 };
 
 /// The API of one Cirrus address. It holds no token: each call gets one.
@@ -85,6 +85,12 @@ impl Cirrus {
             body: Some(body.map_err(|e| CirrusError::Invalid(e.to_string()))?),
         };
         send(&self.http, call).await
+    }
+
+    /// Says whose token it is.
+    pub async fn profile(&self, token: &Secret) -> Result<Profile, CirrusError> {
+        let url = self.url(&["v1", "user", "profile"])?;
+        self.get(token, url).await
     }
 
     pub async fn accounts(&self, token: &Secret) -> Result<Vec<AccountView>, CirrusError> {

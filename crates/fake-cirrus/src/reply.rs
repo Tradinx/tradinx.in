@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde_json::Value;
 
-/// The wait named with `rate_limited`.
+/// The wait named with `rate_limited` and `slow_down`.
 const RETRY_AFTER_MS: u64 = 1000;
 
 #[derive(Clone, Debug)]
@@ -99,6 +99,30 @@ pub fn failure(code: &str, message: &str, field: Option<&str>) -> Reply {
         },
     };
     to_reply(status_of(code), &envelope)
+}
+
+/// An answer of the login part, which has no envelope.
+pub fn plain(status: u16, body: &impl Serialize) -> Reply {
+    to_reply(status, body)
+}
+
+/// Panics for an error the token address does not have.
+pub fn oauth_status_of(error: &str) -> u16 {
+    let known = contract()["schemas"]["OAuthErrorCode"]["enum"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(|one| one == error));
+    assert!(known, "the token address has no error {error}");
+    match error {
+        "invalid_client" => 401,
+        "slow_down" => 429,
+        "temporarily_unavailable" => 503,
+        _ => 400,
+    }
+}
+
+pub fn oauth_failure(error: &str, description: &str) -> Reply {
+    let body = serde_json::json!({ "error": error, "error_description": description });
+    to_reply(oauth_status_of(error), &body)
 }
 
 impl Reply {

@@ -338,3 +338,63 @@ pub struct PartResult {
     pub message: Option<String>,
     pub reason: Option<String>,
 }
+
+/// `data` of the profile: the user of a token.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    /// Never changes, unlike the email address.
+    pub username: String,
+}
+
+/// Where a user logs in and where tokens are given out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ServerMetadata {
+    pub issuer: String,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+}
+
+/// A new pair of tokens. No `Debug`, because it holds them as plain texts.
+#[derive(Serialize, Deserialize)]
+pub struct TokenAnswer {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_in: u64,
+    /// Separated by spaces. A pair without it is still a good pair.
+    #[serde(default)]
+    pub scope: String,
+}
+
+/// A refusal of the token address. Its description may repeat a token, so it is
+/// not read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TokenRefusal {
+    pub error: String,
+}
+
+/// The fields that turn a code into tokens.
+pub fn code_grant<'a>(
+    code: &'a str,
+    redirect_uri: &'a str,
+    verifier: &'a str,
+) -> [(&'static str, &'a str); 4] {
+    [
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", redirect_uri),
+        ("code_verifier", verifier),
+    ]
+}
+
+/// The fields that turn a refresh token into a new pair.
+pub fn refresh_grant(refresh_token: &str) -> [(&'static str, &str); 2] {
+    [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh_token),
+    ]
+}
+
+/// The fields that say which app asks.
+pub fn app_fields<'a>(client_id: &'a str, client_secret: &'a str) -> [(&'static str, &'a str); 2] {
+    [("client_id", client_id), ("client_secret", client_secret)]
+}

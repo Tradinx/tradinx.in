@@ -28,8 +28,9 @@ struct Server {
 
 static SERVER: OnceCell<Server> = OnceCell::const_new();
 
-/// MongoDB has one place for forced failures, so these tests take turns.
-static FAILURES: AsyncMutex<()> = AsyncMutex::const_new(());
+/// MongoDB has one place for forced failures, so these tests take turns. Holds
+/// how many failures there were before this turn.
+static FAILURES: AsyncMutex<i64> = AsyncMutex::const_new(0);
 
 /// Removes the container once this program is gone. Its input closes however
 /// the program ends: normally, after a failed test, or killed. It has its own
@@ -53,7 +54,16 @@ async fn start() -> Server {
         .with_mount(Mount::tmpfs_mount("/data/db"))
         // MongoDB keeps files open for every collection of every test.
         .with_ulimit("nofile", 64_000, Some(64_000))
-        .with_cmd(["--replSet", "rs", "--setParameter", "enableTestCommands=1"])
+        // The time of the tests is not the time of MongoDB, which would delete
+        // rows that expire while a test runs.
+        .with_cmd([
+            "--replSet",
+            "rs",
+            "--setParameter",
+            "enableTestCommands=1",
+            "--setParameter",
+            "ttlMonitorEnabled=false",
+        ])
         .start()
         .await
         .expect("Docker runs MongoDB");
@@ -97,7 +107,11 @@ impl Clock {
     }
 
     pub fn advance(&self, seconds: i64) {
-        *self.0.lock().unwrap() += TimeDelta::seconds(seconds);
+        self.advance_by(TimeDelta::seconds(seconds));
+    }
+
+    pub fn advance_by(&self, time: TimeDelta) {
+        *self.0.lock().unwrap() += time;
     }
 }
 
@@ -166,24 +180,38 @@ impl TestDb {
         mode: impl Into<mongodb::bson::Bson>,
         command: &str,
         how: Document,
-    ) -> MutexGuard<'static, ()> {
-        let turn = FAILURES.lock().await;
+    ) -> MutexGuard<'static, i64> {
+        let mut turn = FAILURES.lock().await;
         let mut data = doc! { "failCommands": [command], "appName": self.raw.name() };
         data.extend(how);
-        self.fail_point(doc! { "mode": mode.into(), "data": data })
+        *turn = self
+            .fail_point(doc! { "mode": mode.into(), "data": data })
             .await;
         turn
     }
 
-    pub async fn stop_failing(&self, turn: MutexGuard<'static, ()>) {
+    /// Waits for the first failure of this turn. Only the login tests use it.
+    #[allow(dead_code)]
+    pub async fn until_failed(&self, turn: &MutexGuard<'static, i64>) {
+        let mut command = doc! { "waitForFailPoint": "failCommand" };
+        command.extend(doc! { "timesEntered": **turn + 1, "maxTimeMS": 10_000 });
+        let admin = self.raw.client().database("admin");
+        admin.run_command(command).await.unwrap();
+    }
+
+    pub async fn stop_failing(&self, turn: MutexGuard<'static, i64>) {
         self.fail_point(doc! { "mode": "off" }).await;
         drop(turn);
     }
 
-    async fn fail_point(&self, settings: Document) {
+    /// Returns how many failures there were so far.
+    async fn fail_point(&self, settings: Document) -> i64 {
         let mut command = doc! { "configureFailPoint": "failCommand" };
         command.extend(settings);
         let admin = self.raw.client().database("admin");
-        admin.run_command(command).await.unwrap();
+        let answer = admin.run_command(command).await.unwrap();
+        answer
+            .get_i32("count")
+            .map_or_else(|_| answer.get_i64("count").unwrap(), i64::from)
     }
 }

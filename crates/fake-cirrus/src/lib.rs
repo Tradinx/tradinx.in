@@ -7,6 +7,7 @@ mod exit;
 mod gate;
 mod model;
 mod number;
+mod oauth;
 mod orders;
 mod place;
 mod reply;
@@ -19,13 +20,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rust_decimal::Decimal;
-use tokio::task::JoinHandle;
+use tokio::sync::Mutex as AsyncMutex;
 use tradinx_core::{Product, Side};
 use url::Url;
 
 pub use gate::Gate;
 pub use model::{FakeAccount, FakeInstrument, FakeOrder, Recorded, Settlement};
 pub use script::Behaviour;
+use server::Server;
 use world::World;
 
 type Shared = Arc<Mutex<World>>;
@@ -37,21 +39,56 @@ fn lock(shared: &Shared) -> MutexGuard<'_, World> {
 pub struct FakeCirrus {
     url: Url,
     world: Shared,
-    server: JoinHandle<()>,
-}
-
-impl Drop for FakeCirrus {
-    fn drop(&mut self) {
-        self.server.abort();
-    }
+    server: AsyncMutex<Server>,
 }
 
 impl FakeCirrus {
     /// Starts with no user, account or instrument.
     pub async fn start() -> Self {
         let world = Shared::default();
-        let (url, server) = server::start(routes::router(world.clone())).await;
-        FakeCirrus { url, world, server }
+        let router = |url| routes::router(world.clone(), url);
+        let (url, server) = Server::start(router).await;
+        FakeCirrus {
+            url,
+            world,
+            server: AsyncMutex::new(server),
+        }
+    }
+
+    /// Breaks every connection and refuses new ones.
+    pub async fn close(&self) {
+        self.server.lock().await.close().await;
+    }
+
+    /// Takes connections again after `close`.
+    pub async fn open_again(&self) {
+        self.server.lock().await.open_again().await;
+    }
+
+    /// The one app that may log users in.
+    pub fn add_app(&self, client_id: &str, client_secret: &str, redirect_uri: &str) {
+        self.world().add_app(client_id, client_secret, redirect_uri);
+    }
+
+    /// What happens when this user approves on the login page: the address the
+    /// browser goes to, with the code. Panics when the page would show an error.
+    pub fn approve(&self, user: &str, login: &Url) -> Url {
+        self.world().approve(user, login, None)
+    }
+
+    /// The same for a user who allows less than was asked for.
+    pub fn approve_only(&self, user: &str, login: &Url, scope: &str) -> Url {
+        self.world().approve(user, login, Some(scope))
+    }
+
+    /// The user ends the connection to the app.
+    pub fn disconnect(&self, user: &str) {
+        self.world().disconnect(user);
+    }
+
+    /// Every code and token that a login or a refresh ever gave.
+    pub fn issued(&self) -> Vec<String> {
+        self.world().oauth.issued.clone()
     }
 
     pub fn url(&self) -> Url {
@@ -107,6 +144,11 @@ impl FakeCirrus {
         self.world().script(behaviour);
     }
 
+    /// Drops the behaviours that no request has used yet.
+    pub fn clear_script(&self) {
+        self.world().script.clear();
+    }
+
     /// Settles an order that an `UnknownSlice` left open.
     pub fn settle(&self, order_tag: &str, settlement: Settlement) {
         self.world().settle(order_tag, settlement);
@@ -127,7 +169,8 @@ impl FakeCirrus {
         self.world().hide(order_tag, misses);
     }
 
-    /// Time passes for the keys: an answer is remembered for 24 hours.
+    /// Time passes for codes, tokens and keys. An answer is remembered under
+    /// its key for 24 hours.
     pub fn pass_time(&self, time: Duration) {
         self.world().pass_time(time);
     }

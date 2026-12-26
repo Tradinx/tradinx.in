@@ -11,7 +11,8 @@ use url::Url;
 
 #[derive(Clone)]
 pub enum Then {
-    /// Send these bytes and close.
+    /// Send these bytes and close. `ISSUER` is replaced by the address of the
+    /// server, which nobody knows before it runs.
     Send(String),
     /// Read the request and keep quiet.
     Silence,
@@ -26,6 +27,10 @@ impl Server {
     pub async fn start(then: Then) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let then = match then {
+            Then::Send(text) => Then::Send(with_address(&text, &url)),
+            Then::Silence => Then::Silence,
+        };
         let connections = Arc::new(AtomicUsize::new(0));
         let counted = connections.clone();
         tokio::spawn(async move {
@@ -53,6 +58,16 @@ impl Server {
     pub fn connections(&self) -> usize {
         self.connections.load(Ordering::SeqCst)
     }
+}
+
+fn with_address(answer: &str, url: &Url) -> String {
+    let Some((head, body)) = answer.split_once("\r\n\r\n") else {
+        return answer.into();
+    };
+    let old_length = format!("content-length: {}", body.len());
+    let body = body.replace("ISSUER", url.as_str());
+    let length = format!("content-length: {}", body.len());
+    format!("{}\r\n\r\n{body}", head.replace(&old_length, &length))
 }
 
 /// Reads the headers and the whole body, so a close is a clean close.

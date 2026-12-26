@@ -26,6 +26,9 @@ with open(source, encoding="utf-8") as file:
     api = json.load(file)
 
 PATHS = {
+    "/.well-known/oauth-authorization-server": ["get"],
+    "/v1/oauth/token": ["post"],
+    "/v1/user/profile": ["get"],
     "/v1/accounts": ["get"],
     "/v1/instruments/{instrument_token}": ["get"],
     "/v1/orders": ["post"],
@@ -34,11 +37,13 @@ PATHS = {
 }
 SCHEMAS = """
 AccountMissingField AccountReadiness AccountUpdates AccountView ErrorBody
-ErrorCode ErrorResponse ErrorStatus ExitRequest OrderInput OrderState OrderTag
-OrderType
+ErrorCode ErrorResponse ErrorStatus ExitRequest OAuthErrorCode
+OAuthErrorResponse OAuthGrantType OAuthServerMetadata OAuthTokenRequest
+OAuthTokenResponse OrderInput OrderState OrderTag OrderType
 PartResult PlaceOrdersRequest Product Side SliceReason SliceResult SliceStatus
 SuccessStatus Success_AccountList Success_AmendResult Success_ExitResult
 Success_InstrumentRow Success_OrderData Success_PlaceOrdersResponse
+Success_UserProfile
 """.split()
 DROPPED = ("description", "example", "examples", "title", "summary")
 

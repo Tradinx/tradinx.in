@@ -7,7 +7,7 @@ use rust_decimal_macros::dec;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tradinx_cirrus::wire::*;
-use tradinx_cirrus::{NOTHING_DONE, RETRYABLE};
+use tradinx_cirrus::{NOTHING_DONE, OUR_FAULT, RETRYABLE};
 use tradinx_core::{AccountId, InstrumentId, OrderState};
 
 use crate::check::Mode;
@@ -157,9 +157,32 @@ pub fn answers() -> Vec<Sample> {
         success("Success_ExitResult", exit_result),
         success("Success_OrderData", order),
         success("Success_AmendResult", amend),
+        success("Success_UserProfile", |_| Profile {
+            username: "x".into(),
+        }),
         [failure(true), failure(false)],
+        login_answers(),
     ]
     .concat()
+}
+
+/// These have no envelope.
+fn login_answers() -> [Sample; 2] {
+    let tokens = TokenAnswer {
+        access_token: "x".into(),
+        refresh_token: "x".into(),
+        expires_in: 1,
+        scope: "x".into(),
+    };
+    let metadata = ServerMetadata {
+        issuer: "x".into(),
+        authorization_endpoint: "x".into(),
+        token_endpoint: "x".into(),
+    };
+    [
+        ("OAuthTokenResponse", json!(tokens), Mode::Empty),
+        ("OAuthServerMetadata", json!(metadata), Mode::Empty),
+    ]
 }
 
 /// What we send, as the client writes it.
@@ -176,7 +199,16 @@ pub fn requests() -> Vec<Sample> {
             place_body(&[entry]).expect("place body"),
         ),
         body("ExitRequest", exit_body(&exit).expect("exit body")),
+        token_request(&code_grant("x", "x", "x")),
+        token_request(&refresh_grant("x")),
+        token_request(&[&refresh_grant("x")[..], &app_fields("x", "x")].concat()),
     ]
+}
+
+fn token_request(grant: &[(&str, &str)]) -> Sample {
+    let fields = grant.iter().map(|(k, v)| (k.to_string(), json!(v)));
+    let fields: serde_json::Map<_, _> = fields.collect();
+    ("OAuthTokenRequest", Value::Object(fields), Mode::Request)
 }
 
 fn values(all: impl Serialize) -> Vec<Value> {
@@ -243,5 +275,10 @@ pub fn enum_values() -> Vec<(&'static str, Vec<Value>)> {
         ("OrderType", values(["LIMIT"])),
         ("SliceReason", values(["rate_limited", "stale_quote"])),
         ("ErrorCode", codes()),
+        ("OAuthErrorCode", values(OUR_FAULT)),
+        (
+            "OAuthErrorCode",
+            values(["invalid_grant", "slow_down", "temporarily_unavailable"]),
+        ),
     ]
 }

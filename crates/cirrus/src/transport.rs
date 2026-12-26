@@ -49,13 +49,16 @@ impl Default for Timeouts {
 /// nothing a second time by itself and uses no proxy, so a token never passes
 /// through one, not even for this machine.
 pub fn http_client(timeouts: Timeouts) -> reqwest::Result<reqwest::Client> {
+    client_builder(timeouts).build()
+}
+
+pub(crate) fn client_builder(timeouts: Timeouts) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(timeouts.connect)
         .timeout(timeouts.total)
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .no_proxy()
-        .build()
 }
 
 pub(crate) struct Call<'a> {
@@ -79,7 +82,7 @@ struct ErrorEnvelope {
 }
 
 /// Plain HTTP would show the token, so it is only for this machine.
-fn is_safe(url: &Url) -> bool {
+pub(crate) fn is_safe(url: &Url) -> bool {
     let local = match url.host() {
         Some(Host::Domain(name)) => name == "localhost",
         Some(Host::Ipv4(address)) => address.is_loopback(),
@@ -124,7 +127,7 @@ fn describe(error: reqwest::Error) -> String {
     text
 }
 
-fn transport_error(error: reqwest::Error) -> CirrusError {
+pub(crate) fn transport_error(error: reqwest::Error) -> CirrusError {
     if error.is_connect() {
         CirrusError::NotSent(describe(error))
     } else if error.is_builder() {
@@ -134,7 +137,7 @@ fn transport_error(error: reqwest::Error) -> CirrusError {
     }
 }
 
-async fn read_body(mut response: Response) -> Result<Vec<u8>, CirrusError> {
+pub(crate) async fn read_body(mut response: Response) -> Result<Vec<u8>, CirrusError> {
     let mut body = Vec::new();
     while let Some(part) = response.chunk().await.map_err(|e| no_answer(describe(e)))? {
         if body.len() + part.len() > MAX_ANSWER_BYTES {
@@ -178,7 +181,7 @@ fn hide<'a>(written: &'a str, decoded: &str, secret: &str) -> Cow<'a, str> {
     Cow::Owned(serde_json::Value::String(hidden).to_string())
 }
 
-fn no_answer(why: String) -> CirrusError {
+pub(crate) fn no_answer(why: String) -> CirrusError {
     CirrusError::NoAnswer(why)
 }
 
@@ -216,6 +219,12 @@ fn read_failure(status: StatusCode, wait_seconds: Option<u64>, body: &[u8]) -> C
     }
 }
 
+/// The seconds of `Retry-After`.
+pub(crate) fn wait_seconds(response: &Response) -> Option<u64> {
+    let wait = response.headers().get(RETRY_AFTER)?;
+    wait.to_str().ok()?.parse().ok()
+}
+
 /// Sends the request once and returns the `data` of a successful answer.
 pub(crate) async fn send<T: DeserializeOwned>(
     http: &reqwest::Client,
@@ -235,11 +244,7 @@ pub(crate) async fn send<T: DeserializeOwned>(
     if status == StatusCode::UNAUTHORIZED {
         return Err(CirrusError::Unauthorized);
     }
-    let wait_seconds = response
-        .headers()
-        .get(RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok());
+    let wait_seconds = wait_seconds(&response);
     let body = redact(&read_body(response).await?, call.token);
     if status.is_success() {
         read_success(status, &body)

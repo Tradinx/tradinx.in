@@ -6,7 +6,7 @@ use std::time::Duration;
 use tradinx_core::OrderState;
 
 use crate::gate::Gate;
-use crate::reply::{check_slice_reason, status_of};
+use crate::reply::{check_slice_reason, oauth_status_of, status_of};
 
 /// Each one, but `RevokeAccess`, waits for the next request it fits and is
 /// used by that one. A request uses the first one given that fits it, and one
@@ -14,7 +14,8 @@ use crate::reply::{check_slice_reason, status_of};
 ///
 /// `DropAnswerAfterPlacing`, `SlowAnswer`, `HoldAnswer` and `RefuseTimes` fit
 /// a place, an exit or a cancel; `RefuseCancel` and `UnknownCancel` a cancel;
-/// the others a place or an exit. A code or reason that the API does not have
+/// `LoseTokens`, `HoldTokens` and `RefuseTokens` a request for tokens; the
+/// others a place or an exit. A code or reason that the API does not have
 /// panics.
 ///
 /// The behaviours that need the stream come with the stream.
@@ -45,19 +46,39 @@ pub enum Behaviour {
     RefuseCancel { reason: &'static str },
     /// The cancel is answered `unknown`; the order is cancelled when `done`.
     UnknownCancel { done: bool },
+    /// Give out the tokens, then break the connection without an answer.
+    LoseTokens,
+    /// Give out the tokens, and answer when the gate is opened.
+    HoldTokens(Gate),
+    /// Refuse this many requests for tokens with this error. Nothing is done.
+    RefuseTokens { error: &'static str, times: u32 },
     /// Every token stops working, at once.
     RevokeAccess,
 }
 
+/// What a request asks for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// A place or an exit.
+    Order,
+    Cancel,
+    Tokens,
+}
+
 impl Behaviour {
-    fn fits(&self, is_cancel: bool) -> bool {
+    fn fits(&self, kind: Kind) -> bool {
         match self {
             Behaviour::DropAnswerAfterPlacing
             | Behaviour::SlowAnswer(_)
             | Behaviour::HoldAnswer(_)
-            | Behaviour::RefuseTimes { .. } => true,
-            Behaviour::RefuseCancel { .. } | Behaviour::UnknownCancel { .. } => is_cancel,
-            _ => !is_cancel,
+            | Behaviour::RefuseTimes { .. } => kind != Kind::Tokens,
+            Behaviour::RefuseCancel { .. } | Behaviour::UnknownCancel { .. } => {
+                kind == Kind::Cancel
+            }
+            Behaviour::LoseTokens | Behaviour::HoldTokens(_) | Behaviour::RefuseTokens { .. } => {
+                kind == Kind::Tokens
+            }
+            _ => kind == Kind::Order,
         }
     }
 
@@ -66,6 +87,9 @@ impl Behaviour {
         match self {
             Behaviour::RefuseTimes { code, .. } => {
                 status_of(code);
+            }
+            Behaviour::RefuseTokens { error, .. } => {
+                oauth_status_of(error);
             }
             Behaviour::RefuseSlice { reason } | Behaviour::RefuseCancel { reason } => {
                 check_slice_reason(reason);
@@ -79,16 +103,25 @@ impl Behaviour {
     }
 }
 
-/// Takes the first behaviour that fits the request out of the queue.
-pub fn take(queue: &mut VecDeque<Behaviour>, is_cancel: bool) -> Option<Behaviour> {
-    let used_up = |b: &Behaviour| matches!(b, Behaviour::RefuseTimes { times: 0, .. });
-    queue.retain(|behaviour| !used_up(behaviour));
-    let place = queue.iter().position(|b| b.fits(is_cancel))?;
-    match queue.get_mut(place) {
-        Some(Behaviour::RefuseTimes { code, times }) if *times > 1 => {
-            *times -= 1;
-            Some(Behaviour::RefuseTimes { code, times: 1 })
-        }
-        _ => queue.remove(place),
+/// How many more requests this one is for.
+fn times_left(behaviour: &mut Behaviour) -> Option<&mut u32> {
+    match behaviour {
+        Behaviour::RefuseTimes { times, .. } | Behaviour::RefuseTokens { times, .. } => Some(times),
+        _ => None,
     }
+}
+
+/// Takes the first behaviour that fits the request out of the queue.
+pub fn take(queue: &mut VecDeque<Behaviour>, kind: Kind) -> Option<Behaviour> {
+    queue.retain_mut(|behaviour| times_left(behaviour).is_none_or(|times| *times > 0));
+    let place = queue.iter().position(|behaviour| behaviour.fits(kind))?;
+    let found = queue.get_mut(place)?;
+    let taken = found.clone();
+    match times_left(found) {
+        Some(times) if *times > 1 => *times -= 1,
+        _ => {
+            queue.remove(place);
+        }
+    }
+    Some(taken)
 }

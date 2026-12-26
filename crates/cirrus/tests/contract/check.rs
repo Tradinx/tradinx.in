@@ -21,7 +21,25 @@ type Operation = (
 const KEY: Parameter = ("Idempotency-Key", "header", "string");
 const ORDER_ID: Parameter = ("order_id", "path", "string");
 
-const OPERATIONS: [Operation; 6] = [
+/// The one body that is not sent as JSON.
+const TOKEN_PATH: &str = "/v1/oauth/token";
+
+const OPERATIONS: [Operation; 9] = [
+    (
+        "get",
+        "/.well-known/oauth-authorization-server",
+        None,
+        "OAuthServerMetadata",
+        &[],
+    ),
+    (
+        "post",
+        TOKEN_PATH,
+        Some("OAuthTokenRequest"),
+        "OAuthTokenResponse",
+        &[],
+    ),
+    ("get", "/v1/user/profile", None, "Success_UserProfile", &[]),
     ("get", "/v1/accounts", None, "Success_AccountList", &[]),
     (
         "get",
@@ -143,7 +161,11 @@ impl Check<'_> {
             return;
         }
         self.parameters(&described["parameters"], parameters, &at);
-        let body = &described["requestBody"]["content"]["application/json"]["schema"];
+        let format = match path {
+            TOKEN_PATH => "application/x-www-form-urlencoded",
+            _ => "application/json",
+        };
+        let body = &described["requestBody"]["content"][format]["schema"];
         if name_of(body) != request {
             self.found.push(format!("{at}: request body changed"));
         }
