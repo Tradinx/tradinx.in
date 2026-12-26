@@ -1,4 +1,5 @@
-//! Random exits of which nobody knows what became, beside units of the user.
+//! Random exits of which nobody knows what became, or that are dropped before
+//! they are worked out, beside units of the user.
 //!
 //! `Account` is what the broker has. The book only hears of it what the service
 //! would hear.
@@ -7,9 +8,9 @@ use proptest::prelude::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    catch_up, closable, is_in_doubt, on_copy_ended, on_exit_unknown, on_late_fill, on_units_gone,
-    owed_units, plan_exit, units_over, Book, CatchUp, Copy, CopyKind, CopyState, LeadOrder, Setup,
-    Side,
+    catch_up, closable, is_in_doubt, on_copy_ended, on_exit_dropped, on_exit_unknown, on_late_fill,
+    on_units_gone, owed_units, plan_exit, units_over, Book, CatchUp, Copy, CopyKind, CopyState,
+    LeadOrder, Setup, Side,
 };
 
 use crate::common::*;
@@ -20,6 +21,8 @@ use crate::world::Checked;
 enum Fate {
     Fills,
     Refused,
+    /// The follower was stopped before its units were worked out.
+    Dropped,
     /// Nobody answers. That is cleared up so many events later.
     Lost {
         is_placed: bool,
@@ -50,7 +53,12 @@ fn fate() -> impl Strategy<Value = Fate> {
         tenths,
         for_events,
     });
-    prop_oneof![5 => Just(Fate::Fills), 1 => Just(Fate::Refused), 4 => lost]
+    prop_oneof![
+        5 => Just(Fate::Fills),
+        1 => Just(Fate::Refused),
+        1 => Just(Fate::Dropped),
+        4 => lost,
+    ]
 }
 
 fn events() -> impl Strategy<Value = Vec<(Event, Fate, bool)>> {
@@ -103,8 +111,8 @@ struct Doubt {
     lost: Vec<Lost>,
     late: Vec<(usize, Copy)>,
     names: usize,
-    /// True while an alert names what is open.
-    has_alert: bool,
+    /// The units that the open alert names. 0 when there is none.
+    named: i64,
     /// True once an order was found that closed more than was held. An alert
     /// tells the user, and the book knows nothing of those units.
     is_over: bool,
@@ -121,7 +129,7 @@ impl Doubt {
             lost: Vec::new(),
             late: Vec::new(),
             names: 0,
-            has_alert: false,
+            named: 0,
             is_over: false,
         }
     }
@@ -188,6 +196,9 @@ impl Doubt {
     }
 
     fn send(&mut self, at: usize, exit: &Copy, fate: Fate) -> Checked {
+        if matches!(fate, Fate::Dropped) {
+            return self.drop_exit(exit);
+        }
         let free = closable(&self.book, &exit.follower, &exit.key, exit.side);
         let (book, units) = plan_exit(&self.book, exit);
         self.book = book;
@@ -198,6 +209,7 @@ impl Doubt {
         };
         match fate {
             _ if units == 0 => self.end(&exit),
+            Fate::Dropped => unreachable!("it is not worked out"),
             Fate::Fills => {
                 let filled = self.account.exit(exit.side, units)?;
                 self.book = fill(&self.book, &exit, filled);
@@ -209,7 +221,7 @@ impl Doubt {
             }
             Fate::Refused => {
                 self.book = on_copy_ended(&self.book, &exit.id);
-                self.has_alert = true;
+                self.named = self.owed();
                 Ok(())
             }
             Fate::Lost {
@@ -218,20 +230,30 @@ impl Doubt {
                 for_events,
             } => {
                 let most = units / self.lot * tenths / 10 * self.lot;
-                let filled = match is_placed {
-                    true => self.account.exit(exit.side, most)?,
-                    false => 0,
-                };
-                self.book = on_exit_unknown(&self.book, &exit);
-                self.has_alert = true;
-                self.lost.push(Lost {
-                    exit,
-                    filled,
-                    at: at + for_events,
-                });
-                Ok(())
+                let placed = if is_placed { most } else { 0 };
+                self.lose(exit, placed, at + for_events)
             }
         }
+    }
+
+    /// Nobody answers. What was placed fills all the same.
+    fn lose(&mut self, exit: Copy, placed: i64, at: usize) -> Checked {
+        let filled = self.account.exit(exit.side, placed)?;
+        self.book = on_exit_unknown(&self.book, &exit);
+        self.named = self.owed();
+        self.lost.push(Lost { exit, filled, at });
+        Ok(())
+    }
+
+    /// As much is owed as if it had been worked out and then not sold. The one
+    /// lot that is due at the end of an order can be more than that.
+    fn drop_exit(&mut self, exit: &Copy) -> Checked {
+        let (planned, units) = plan_exit(&self.book, exit);
+        self.book = on_exit_dropped(&self.book, exit);
+        let planned = owed_units(&planned, &exit.follower, &exit.key);
+        prop_assert_eq!(self.owed(), planned);
+        self.named = planned.max(units);
+        Ok(())
     }
 
     /// The account has none of the copied units left. What it holds now is the
@@ -258,7 +280,9 @@ impl Doubt {
             self.book = due.0;
             self.exits.push(due.1);
         }
-        self.has_alert &= self.owed() > 0;
+        if self.owed() == 0 {
+            self.named = 0;
+        }
         Ok(())
     }
 
@@ -291,8 +315,9 @@ impl Doubt {
         let owed = self.owed();
         let is_running = !self.book.exiting.is_empty();
         prop_assert!(
-            is_running || self.has_alert || owed <= doubt,
-            "{owed} are owed, {doubt} in doubt"
+            is_running || owed <= doubt.max(self.named),
+            "{owed} are owed, {doubt} in doubt, {} named",
+            self.named
         );
         Ok(())
     }
@@ -304,9 +329,10 @@ impl Doubt {
         let held = held_by_f(&self.book);
         prop_assert_eq!(held, self.account.copied);
         prop_assert!(
-            self.has_alert || self.owed() == 0,
-            "{} are owed",
-            self.owed()
+            self.owed() <= self.named,
+            "{} are owed, {} named",
+            self.owed(),
+            self.named
         );
         Ok(())
     }

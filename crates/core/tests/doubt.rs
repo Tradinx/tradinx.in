@@ -5,8 +5,8 @@ mod common;
 use common::*;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    catch_up, closable, is_in_doubt, on_copy_ended, on_exit_unknown, on_late_fill, on_units_gone,
-    owed_units, plan_exit, units_over, Book, CatchUp, Copy, LateFill, Side,
+    catch_up, closable, is_in_doubt, on_copy_ended, on_exit_dropped, on_exit_unknown, on_late_fill,
+    on_units_gone, owed_units, plan_exit, units_over, Book, CatchUp, Copy, LateFill, Side,
 };
 use Side::{Buy, Sell};
 
@@ -186,4 +186,24 @@ fn every_counted_fill_is_told_apart() {
     let book = fill(&fill(&book, &exit, 25), &half, 75);
     assert_eq!(fills(&book), 3);
     assert_eq!(fills(&fill(&book, &exit, 0)), 3);
+}
+
+/// F and the lead hold 150, the lead sells 75, and the exit for it is not even
+/// worked out.
+#[test]
+fn a_dropped_exit_leaves_what_the_lead_closed_owed() {
+    let book = run(&lead_holds(0), &one_to_one(), &[order("A", Buy, 150)]);
+    let step = step(&book, &one_to_one(), &order("B", Sell, 75));
+    let book = on_exit_dropped(&step.book, &step.copies[0]);
+    assert_eq!((held_by_f(&book), owed(&book), free(&book)), (150, 75, 150));
+    assert_eq!(book.exiting, []);
+}
+
+/// Its close has left the shares with the plan already.
+#[test]
+fn an_exit_that_is_dropped_after_its_plan_counts_once() {
+    let book = run(&lead_holds(0), &one_to_one(), &[order("A", Buy, 225)]);
+    let (book, exit) = sells(&book, "B", 75);
+    let book = on_exit_dropped(&book, &exit);
+    assert_eq!((held_by_f(&book), owed(&book)), (225, 75));
 }

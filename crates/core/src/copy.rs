@@ -50,7 +50,8 @@ pub struct ExitTry {
     pub placed_units: i64,
     /// When it was sent for the first time.
     pub sent_at: DateTime<Utc>,
-    /// False while nobody knows what became of it.
+    /// False while nobody knows what became of it. It stays false for one that
+    /// was taken for never placed, also when its orders show up after all.
     pub is_answered: bool,
     /// The tags of the orders that came out of it, and the IDs of those that
     /// have no tag.

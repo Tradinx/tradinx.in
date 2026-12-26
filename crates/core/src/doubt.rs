@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::book::{Book, Held};
 use crate::copy::{Copy, CopyKind};
 use crate::exit::exit_units;
-use crate::held::{closing_side, on_copy_ended, shares_left, shares_sum, units_against};
+use crate::held::{
+    close_shares, closing_side, on_copy_ended, shares_left, shares_sum, units_against,
+};
 use crate::step::{has_left, with_last};
 use crate::types::{AccountId, PositionKey, Side};
 
@@ -45,6 +47,23 @@ pub fn on_exit_unknown(book: &Book, exit: &Copy) -> Book {
         in_doubt: with_last(&book.in_doubt, row),
         ..book
     }
+}
+
+/// The exit has ended before it was sent, for example because the follower was
+/// stopped. The lead has closed its part all the same. So when its units were
+/// not worked out yet, the close is taken from the shares now, and what it would
+/// have sold is owed.
+pub fn on_exit_dropped(book: &Book, exit: &Copy) -> Book {
+    let mut exits = book.exiting.iter();
+    let row = exits.find(|row| row.copy_id == exit.id);
+    let book = match row.and_then(|row| row.to_take.as_ref()) {
+        Some(share) => {
+            let (account, key, order_id) = (&exit.follower, &exit.key, &exit.lead_order_id);
+            close_shares(book, account, key, exit.side, order_id, share)
+        }
+        None => book.clone(),
+    };
+    on_copy_ended(&book, &exit.id)
 }
 
 /// True while units of this exit are in doubt. An exit that ended without a

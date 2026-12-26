@@ -233,7 +233,7 @@ pub(crate) fn close_unheld_shares(
 
 /// Takes what the lead closed with an order of `side` from the follower's
 /// shares. The units it holds stay, so what was taken is owed.
-fn close_shares(
+pub(crate) fn close_shares(
     book: &Book,
     account: &AccountId,
     key: &PositionKey,
