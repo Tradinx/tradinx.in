@@ -5,8 +5,8 @@ mod common;
 use common::*;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    on_copy_ended, plan_exit, Book, Copy, CopyKind, FollowerState, LeadOrder, Setup, SetupState,
-    Side, Size, SkipReason, Step,
+    is_within_maximum, on_copy_ended, plan_exit, Book, Copy, CopyKind, FollowerState, LeadOrder,
+    Setup, SetupState, Side, Size, SkipReason, Step,
 };
 use Side::{Buy, Sell};
 
@@ -375,4 +375,91 @@ fn a_share_without_a_layer_ends_when_nothing_is_held() {
     ];
     let units = after_each(&missed, &only(times(dec!(0.5))), &orders);
     assert_eq!(units, [2, 1, 0, 2, 0]);
+}
+
+#[test]
+fn units_left_over_are_exited_when_the_lead_comes_back_in_one_order() {
+    let step = step(&left_long(), &one_to_one(), &done("C", Buy, 5));
+    assert_eq!(sent(&step), [(Sell, 3), (Buy, 3)]);
+    let ids: Vec<_> = step.copies.iter().map(|copy| copy.id.as_str()).collect();
+    assert_eq!(ids, ["L:C:5:F:exit", "L:C:5:F:entry"]);
+    let book = settle_all(&step);
+    assert_eq!((held_by_f(&book), net(&book, &key("I1"))), (3, 3));
+}
+
+#[test]
+fn units_left_over_are_exited_when_a_flat_lead_opens_again() {
+    let book = run(&lead_holds(0), &one_to_one(), &[done("A", Buy, 3)]);
+    let left = refused(&book, &one_to_one(), &done("B", Sell, 3));
+    let step = step(&left, &one_to_one(), &done("C", Buy, 2));
+    assert_eq!(sent(&step), [(Sell, 3), (Buy, 2)]);
+}
+
+#[test]
+fn units_left_over_do_not_count_against_the_maximum() {
+    let mut setup = one_to_one();
+    setup.followers[0].max_lots = 3;
+    let fits = step(&left_long(), &setup, &done("C", Buy, 5));
+    let reasons: Vec<_> = fits.copies.iter().map(|copy| copy.reason).collect();
+    assert_eq!(reasons, [None, None]);
+    let over = step(&left_long(), &setup, &done("C", Buy, 6));
+    let reasons: Vec<_> = over.copies.iter().map(|copy| copy.reason).collect();
+    assert_eq!(reasons, [None, Some(SkipReason::MaxLots)]);
+}
+
+#[test]
+fn units_left_over_that_are_refused_again_go_with_the_next_close() {
+    let setup = one_to_one();
+    let book = refused(&left_long(), &setup, &done("C", Buy, 5));
+    assert_eq!(held_by_f(&book), 6);
+    let step = step(&book, &setup, &done("D", Sell, 1));
+    assert_eq!(sent(&step), [(Sell, 4)]);
+    assert_eq!(held_by_f(&settle_all(&step)), 2);
+}
+
+#[test]
+fn a_first_open_gives_no_exit() {
+    let first = step(&lead_holds(0), &one_to_one(), &done("A", Buy, 3));
+    assert_eq!(sent(&first), [(Buy, 3)]);
+    // The same after a position that ended without anything left over.
+    let ended = [done("A", Buy, 3), done("B", Sell, 3)];
+    let book = run(&lead_holds(0), &one_to_one(), &ended);
+    let again = step(&book, &one_to_one(), &done("C", Buy, 2));
+    assert_eq!(sent(&again), [(Buy, 2)]);
+}
+
+#[test]
+fn an_entry_is_dropped_when_the_exit_before_it_made_no_room() {
+    let mut setup = one_to_one();
+    setup.followers[0].max_lots = 3;
+    let step = step(&left_long(), &setup, &done("C", Buy, 5));
+    let [exit, entry] = &step.copies[..] else {
+        panic!("{:?}", step.copies);
+    };
+    let (gone, _, _) = settle_part(&step.book, exit, 10);
+    assert!(is_within_maximum(&gone, entry, 3));
+    // Refused again: 3 held and 3 more would be 6.
+    let (stays, _, _) = settle_part(&step.book, exit, 0);
+    assert!(!is_within_maximum(&stays, entry, 3));
+    assert!(is_within_maximum(&stays, entry, 6));
+}
+
+#[test]
+fn only_earlier_entries_count_just_before_sending() {
+    let first = step(&lead_holds(0), &one_to_one(), &done("A", Buy, 3));
+    let second = step(&first.book, &one_to_one(), &done("B", Buy, 2));
+    let fits = |copy, most| is_within_maximum(&second.book, copy, most);
+    assert_eq!(
+        (fits(&first.copies[0], 3), fits(&first.copies[0], 2)),
+        (true, false)
+    );
+    assert_eq!(
+        (fits(&second.copies[0], 5), fits(&second.copies[0], 4)),
+        (true, false)
+    );
+    let other = Copy {
+        follower: account("G"),
+        ..second.copies[0].clone()
+    };
+    assert!(fits(&other, 2));
 }

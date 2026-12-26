@@ -16,7 +16,8 @@ pub struct Share {
     /// The lead orders whose units were closed. Empty when the order ended
     /// without a fill.
     pub parts: Vec<Part>,
-    /// True when the lead holds nothing on this side any more.
+    /// True for a full exit: the lead holds nothing on this side any more, or
+    /// held nothing just before the fill and the units are left over.
     pub is_flat: bool,
 }
 

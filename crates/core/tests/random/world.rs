@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
 use tradinx_core::{
-    AccountId, Book, Copy, CopyKind, CopyState, Follower, FollowerState, LeadOrder, PositionKey,
-    Setup, SetupState, Size, Step,
+    is_within_maximum, AccountId, Book, Copy, CopyKind, CopyState, Follower, FollowerState,
+    LeadOrder, PositionKey, Setup, SetupState, Size, SkipReason, Step,
 };
 
 use crate::common::*;
@@ -26,6 +26,8 @@ pub struct World {
     /// the next lead fill of the key: the last exit did not fill completely, or
     /// copying was off during the last fill.
     excused: BTreeSet<(AccountId, PositionKey)>,
+    /// Followers with an exit that did not fill completely, at any time.
+    refused: BTreeSet<AccountId>,
 }
 
 pub type Checked = Result<(), TestCaseError>;
@@ -44,6 +46,7 @@ impl World {
             ids: BTreeSet::new(),
             entered: BTreeMap::new(),
             excused: BTreeSet::new(),
+            refused: BTreeSet::new(),
         }
     }
 
@@ -68,8 +71,11 @@ impl World {
                 let key = &self.queue[place].key;
                 let mut earlier = self.queue[..place].iter();
                 let is_behind = earlier.any(|copy| copy.follower == account && copy.key == *key);
-                let entry = if is_behind { 0 } else { event.filled.entry };
-                self.finish(place, Tenths { entry, exit: 0 })?;
+                if is_behind {
+                    self.finish(place, 0)?;
+                } else {
+                    self.send(place, event.filled)?;
+                }
             }
         }
         Ok(())
@@ -107,6 +113,35 @@ impl World {
         Ok(())
     }
 
+    /// An entry is skipped for the maximum exactly when it does not fit. What a
+    /// full exit takes out does not count, and nor do entries it ends.
+    fn check_room(&self, copy: &Copy) -> Checked {
+        let is_skipped = copy.reason == Some(SkipReason::MaxLots);
+        let is_entry = matches!(copy.kind, CopyKind::Entry { .. });
+        if !is_entry || !(is_skipped || copy.reason.is_none()) {
+            return Ok(());
+        }
+        let is_leaving = |key: &PositionKey, side: i64| {
+            let id = (copy.follower.clone(), key.clone());
+            *key == copy.key && self.model.is_leaving(&id, side)
+        };
+        let rows = self.book.held.iter();
+        let rows = rows.filter(|row| row.account == copy.follower);
+        let rows = rows.filter(|row| !is_leaving(&row.key, row.units.signum()));
+        let held: i64 = rows.map(|row| row.units.abs() / row.lot_size).sum();
+        let queue = self.queue.iter().filter(|row| {
+            let is_ended = row.side != copy.side && is_leaving(&row.key, row.side.sign());
+            row.follower == copy.follower && !is_ended
+        });
+        let waiting: i64 = queue.map(|row| row.units / row.lot_size).sum();
+        let mut followers = self.setup.followers.iter();
+        let follower = followers.find(|f| f.account == copy.follower).unwrap();
+        let lots = held + waiting + copy.units / copy.lot_size;
+        let is_over = lots > i64::from(follower.max_lots);
+        prop_assert_eq!(is_skipped, is_over, "{} would make {} lots", copy.id, lots);
+        Ok(())
+    }
+
     pub fn take(&mut self, update: &LeadOrder) -> Checked {
         let step = step(&self.book, &self.setup, update);
         for copy in &step.copies {
@@ -117,6 +152,9 @@ impl World {
         }
         let followers = self.followers();
         self.model.take(update, &followers, &step.copies)?;
+        for copy in &step.copies {
+            self.check_room(copy)?;
+        }
         if step.fill.is_some() {
             for (account, is_idle) in followers {
                 let id = (account, update.key.clone());
@@ -141,15 +179,30 @@ impl World {
         let picked = &self.queue[pick % self.queue.len()];
         let is_same = |copy: &Copy| copy.follower == picked.follower && copy.key == picked.key;
         let first = self.queue.iter().position(is_same).unwrap();
-        self.finish(first, tenths)
+        self.send(first, tenths)
     }
 
-    /// Ends the copy at this place in the queue.
-    fn finish(&mut self, place: usize, tenths: Tenths) -> Checked {
+    /// Sends the copy at this place in the queue. An entry that does not fit
+    /// the maximum any more is dropped.
+    fn send(&mut self, place: usize, tenths: Tenths) -> Checked {
+        let copy = &self.queue[place];
+        if matches!(copy.kind, CopyKind::Exit { .. }) {
+            return self.finish(place, tenths.exit);
+        }
+        if self.is_within_maximum(copy) {
+            return self.finish(place, tenths.entry);
+        }
+        // Only an exit that did not fill can take the room of an entry.
+        let is_explained = self.refused.contains(&copy.follower);
+        prop_assert!(is_explained, "dropped {}", copy.id);
+        self.finish(place, 0)
+    }
+
+    /// Ends the copy at this place in the queue, with this much of it filled.
+    fn finish(&mut self, place: usize, tenths: i64) -> Checked {
         let copy = self.queue.remove(place);
         let before = held(&self.book, &copy.follower.0, &copy.key);
         let is_exit = matches!(copy.kind, CopyKind::Exit { .. });
-        let tenths = if is_exit { tenths.exit } else { tenths.entry };
         let (book, sent, units) = settle_part(&self.book, &copy, tenths);
         self.book = book;
         if is_exit {
@@ -158,12 +211,19 @@ impl World {
             prop_assert_eq!(after, before - before.signum() * units);
             self.model.settle_exit(&copy, sent, units)?;
             if units < sent {
+                self.refused.insert(copy.follower.clone());
                 self.excused.insert((copy.follower, copy.key));
             }
         } else {
             self.model.settle_entry(&copy, units);
         }
         self.model.compare(&self.book)
+    }
+
+    fn is_within_maximum(&self, entry: &Copy) -> bool {
+        let mut followers = self.setup.followers.iter();
+        let follower = followers.find(|f| f.account == entry.follower).unwrap();
+        is_within_maximum(&self.book, entry, follower.max_lots)
     }
 
     pub fn settle_after(&mut self, event: &Event) -> Checked {

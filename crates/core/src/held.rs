@@ -14,7 +14,8 @@ use crate::types::{AccountId, PositionKey, Side};
 
 /// True when the account holds copied units that an order of `side` would
 /// close. Call it again just before an entry is sent, and drop the entry when
-/// it is true: an exit before it did not fill.
+/// it is true: an exit before it did not fill. Call `is_within_maximum` then
+/// too.
 pub fn holds_other_side(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> bool {
     units_against(book, account, key, side) > 0
 }

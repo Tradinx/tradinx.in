@@ -1,17 +1,17 @@
 //! Turns one update of a lead order into the copies for every follower.
 
-use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::book::{Book, Exiting, LeadOrder, LeadProgress, Planned, Waiting};
 use crate::copy::{Copy, CopyKind, CopyState};
-use crate::entry::{check_entry, entry_lots, limit_price, Conditions, Exposure, SkipReason};
+use crate::entry::{check_entry, entry_lots, limit_price, Conditions, SkipReason};
 use crate::exit::Share;
+use crate::exposure::{exposure, is_leaving};
 use crate::fills::{late_price, see, Fill, Seen};
 use crate::held::{close_unheld_shares, closing_side, holds_other_side, owes_an_exit};
 use crate::setup::{Follower, FollowerState, Setup, SetupState};
-use crate::types::{AccountId, PositionKey, Side};
+use crate::types::Side;
 
 /// What one update of a lead order leads to.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -172,24 +172,21 @@ impl<'a> Update<'a> {
         })
     }
 
-    /// A full exit for a follower that holds units on a side where the lead
-    /// has nothing after this fill. There is none while one is on its way: a
-    /// second one would also end the entries that wait behind the first.
+    /// A full exit for a follower that holds units on a side where the lead had
+    /// nothing before this fill: they are left over from an earlier position.
+    /// When it is this fill that leaves the side, `closed` gives the full exit.
+    /// There is none while one is on its way: a second one would also end the
+    /// entries that wait behind the first.
     fn left_behind(&self, book: &Book, follower: &Follower) -> Option<(Side, Share)> {
         let (account, key) = (&follower.account, &self.order.key);
         let fill = self.fill?;
         let side = closing_side(book, account, key)?;
-        let is_left = self.has_left(side) && !is_leaving(book, account, key, side);
+        let is_due = has_left(fill.net_before, side) && !is_leaving(book, account, key, side);
         let share = Share {
             parts: fill.parts.clone(),
             is_flat: true,
         };
-        is_left.then_some((side, share))
-    }
-
-    /// True when the lead holds nothing that an order of `side` would close.
-    fn has_left(&self, side: Side) -> bool {
-        self.net * side.sign() >= 0
+        is_due.then_some((side, share))
     }
 
     /// What this update closed. An order that ends without a fill closes
@@ -202,7 +199,7 @@ impl<'a> Update<'a> {
         };
         Some(Share {
             parts,
-            is_flat: self.has_left(self.order.side),
+            is_flat: has_left(self.net, self.order.side),
         })
     }
 
@@ -355,40 +352,10 @@ impl<'a> Update<'a> {
     }
 }
 
-/// True while a full exit of `side` is on its way.
-fn is_leaving(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> bool {
-    let mut exiting = book.exiting.iter();
-    exiting.any(|row| row.is_flat && row.side == side && row.account == *account && row.key == *key)
-}
-
-/// What counts against a new entry of `side`. While a full exit of the key is
-/// on its way, the units on the other side are as good as gone.
-fn exposure(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> Exposure {
-    let is_leaving = is_leaving(book, account, key, side);
-    let counts =
-        |row_key: &PositionKey, sign: i64| !(is_leaving && row_key == key && sign == -side.sign());
-    let held = book
-        .held
-        .iter()
-        .filter(|row| row.account == *account && counts(&row.key, row.units.signum()))
-        .map(|row| lots_of(row.units, row.lot_size));
-    let waiting = book
-        .waiting
-        .iter()
-        .filter(|row| row.account == *account && counts(&row.key, row.side.sign()))
-        .map(|row| lots_of(row.units, row.lot_size));
-    let open_lots = held.chain(waiting).fold(0, u64::saturating_add);
-    Exposure {
-        open_lots: open_lots.to_u32().unwrap_or(u32::MAX),
-        holds_other_side: !is_leaving && holds_other_side(book, account, key, side),
-    }
-}
-
-/// Lots of a position. Part of a lot counts as one.
-fn lots_of(units: i64, lot_size: i64) -> u64 {
-    units
-        .unsigned_abs()
-        .div_ceil(lot_size.max(1).unsigned_abs())
+/// True when a lead with this net holds nothing that an order of `side` would
+/// close.
+fn has_left(net: i64, side: Side) -> bool {
+    net * side.sign() >= 0
 }
 
 fn skipped(copy: Copy, reason: SkipReason) -> Copy {

@@ -426,11 +426,17 @@ fn a_reversal_does_not_count_entries_that_still_wait_on_the_old_side() {
 }
 
 #[test]
-fn coming_back_on_the_same_side_counts_the_old_units() {
+fn coming_back_on_the_same_side_does_not_count_units_on_their_way_out() {
     let setup = at_most(5);
     let closing = step(&long(5), &setup, &order("A", Sell, 5));
-    let again = step(&closing.book, &setup, &order("B", Buy, 5));
-    assert_eq!(reasons(&again), [Some(SkipReason::MaxLots)]);
+    let again = step(&closing.book, &setup, &order("B", Buy, 4));
+    assert_eq!(ids(&again), ["L:B:4:F:entry"]);
+    assert_eq!(reasons(&again), [None]);
+    // B's entry waits behind the exit and counts.
+    let last = step(&again.book, &setup, &order("C", Buy, 1));
+    assert_eq!(reasons(&last), [None]);
+    let over = step(&last.book, &setup, &order("D", Buy, 1));
+    assert_eq!(reasons(&over), [Some(SkipReason::MaxLots)]);
 }
 
 #[test]

@@ -130,7 +130,8 @@ struct Change {
     /// Also true when only lots from before the start were closed.
     has_closed: bool,
     is_ending: bool,
-    /// The lead's side after it.
+    /// The lead's side before and after it.
+    lead_before: i64,
     lead: i64,
 }
 
@@ -204,21 +205,23 @@ impl Model {
             has_filled: new > 0,
             has_closed: new > 0 && is_against,
             is_ending: update.state.is_final() && self.done.insert(order),
+            lead_before: before.held_side(),
             lead: lead.held_side(),
         }
     }
 
     /// True while a full exit from `side` is not settled.
-    fn is_leaving(&self, id: &Id, side: i64) -> bool {
+    pub fn is_leaving(&self, id: &Id, side: i64) -> bool {
         let mut open = self.open.values();
         open.any(|(open, close)| open == id && close.is_full && close.side == side)
     }
 
-    /// True when the follower holds a side where the lead has nothing, and
-    /// nothing is on its way.
+    /// True when the follower holds a side where the lead has nothing, or had
+    /// nothing before the fill, and no full exit is on its way.
     fn is_left_behind(&self, id: &Id, change: &Change) -> bool {
         let held = self.rows.get(id).map_or(0, |row| row.lots.signum());
-        change.has_filled && held != 0 && held != change.lead && !self.is_leaving(id, held)
+        let is_left = held != change.lead || held != change.lead_before;
+        change.has_filled && held != 0 && is_left && !self.is_leaving(id, held)
     }
 
     fn check_exit(&mut self, id: &Id, copy: &Copy, change: &Change, is_idle: bool) -> Checked {
@@ -228,7 +231,8 @@ impl Model {
         prop_assert!(!is_idle, "an exit while copying is off");
         let side = -copy.side.sign();
         let held = self.rows.get(id).map_or(0, |row| row.lots.signum());
-        let expected = if self.is_left_behind(id, change) {
+        let is_left_behind = self.is_left_behind(id, change);
+        let expected = if is_left_behind {
             held
         } else {
             change.close.side
@@ -236,7 +240,7 @@ impl Model {
         prop_assert_eq!(side, expected, "an exit of the wrong side");
         let close = Close {
             side,
-            is_full: change.lead != side,
+            is_full: is_left_behind || change.lead != side,
             ..change.close.clone()
         };
         prop_assert_eq!(share.is_flat, close.is_full);
@@ -260,7 +264,7 @@ impl Model {
         if is_idle || row.lots == 0 {
             return Ok(());
         }
-        prop_assert!(!is_left_behind, "stays on a side the lead has left");
+        prop_assert!(!is_left_behind, "keeps units the lead has left");
         let is_against = row.lots.signum() == change.close.side;
         let is_owing = is_against && change.has_closed && row.owed() >= Decimal::ONE;
         prop_assert!(!is_owing, "owes {}, but has no exit", row.owed());
