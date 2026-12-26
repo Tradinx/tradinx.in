@@ -8,7 +8,7 @@ use common::*;
 use rust_decimal_macros::dec;
 use tradinx_cirrus::{AccountReadiness, AccountUpdates, CirrusError, SliceStatus};
 use tradinx_core::{AccountId, InstrumentId, OrderState, Product, Secret, Side};
-use tradinx_fake_cirrus::{Behaviour, FakeAccount};
+use tradinx_fake_cirrus::{Behaviour, FakeAccount, Gate};
 
 fn account_id(id: &str) -> AccountId {
     AccountId(id.into())
@@ -246,7 +246,7 @@ async fn polling_accounts_cannot_lead() {
             supported,
             ..FakeAccount::ready(id)
         };
-        fake.add_account(TOKEN, account);
+        fake.add_account(USER, account);
     }
 
     let accounts = client(fake.url()).accounts(&token()).await.unwrap();
@@ -352,10 +352,24 @@ async fn an_order_id_that_would_change_the_path_is_never_sent() {
 
     for id in ["", ".", "..", "a/b", "a b"] {
         let error = cirrus
-            .cancel(&token(), &account_id("F1"), &instrument_id(), id)
+            .cancel(&token(), &account_id("F1"), &instrument_id(), id, 75)
             .await
             .unwrap_err();
         assert!(matches!(error, CirrusError::Invalid(_)), "{id}: {error:?}");
+    }
+    assert!(fake.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_cancel_without_open_units_is_never_sent() {
+    let fake = fake().await;
+
+    for units in [0, -75] {
+        let error = client(fake.url())
+            .cancel(&token(), &account_id("F1"), &instrument_id(), "1", units)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, CirrusError::Invalid(_)), "{error:?}");
     }
     assert!(fake.requests().is_empty());
 }
@@ -373,30 +387,47 @@ async fn an_open_order_is_cancelled_once() {
     let account = account_id("F1");
 
     cirrus
-        .cancel(&token(), &account, &instrument_id(), &id)
+        .cancel(&token(), &account, &instrument_id(), &id, 75)
         .await
         .unwrap();
     let again = cirrus
-        .cancel(&token(), &account, &instrument_id(), &id)
+        .cancel(&token(), &account, &instrument_id(), &id, 75)
         .await
         .unwrap_err();
 
+    let sent = fake.requests()[1].query.clone().unwrap();
+    assert!(sent.ends_with("&quantity=75"), "{sent}");
     assert_eq!(fake.orders()[0].state, OrderState::Cancelled);
     assert_eq!(refused(again), (409, "order_not_open".into()));
 }
 
 #[tokio::test]
-async fn a_slow_answer_is_no_answer_although_the_order_is_placed() {
+async fn a_held_answer_is_no_answer_although_the_order_is_placed() {
     let fake = fake().await;
-    fake.script(Behaviour::SlowAnswer(Duration::from_millis(600)));
-    let cirrus = client_with_total(fake.url(), Duration::from_millis(100));
+    let gate = Gate::new();
+    fake.script(Behaviour::HoldAnswer(gate.clone()));
+    let cirrus = client_with_total(fake.url(), Duration::from_secs(1));
 
     let error = cirrus
         .place(&token(), "key", &[entry("F1", 75, dec!(103.35))])
         .await
         .unwrap_err();
 
+    gate.reached().await;
     assert!(matches!(error, CirrusError::NoAnswer(_)), "{error:?}");
     assert_eq!(fake.placed(), 1);
     assert_eq!(fake.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_slow_answer_still_arrives_in_time() {
+    let fake = fake().await;
+    fake.script(Behaviour::SlowAnswer(Duration::from_millis(20)));
+
+    let results = client(fake.url())
+        .place(&token(), "key", &[entry("F1", 75, dec!(103.35))])
+        .await
+        .unwrap();
+
+    assert_eq!(results[0].status, SliceStatus::Accepted);
 }

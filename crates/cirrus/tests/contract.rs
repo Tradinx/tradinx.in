@@ -103,3 +103,57 @@ fn a_field_that_may_now_be_missing_is_noticed() {
         "quantity",
     );
 }
+
+#[test]
+fn an_answer_without_its_data_is_noticed() {
+    for answer in ["Success_PlaceOrdersResponse", "Success_AccountList"] {
+        assert_noticed(
+            |c| remove(c, &format!("/schemas/{answer}/properties"), "data"),
+            "data",
+        );
+    }
+    assert_noticed(
+        |c| {
+            let data = "/schemas/Success_PlaceOrdersResponse/properties/data/properties";
+            remove(c, data, "results")
+        },
+        "results",
+    );
+}
+
+#[test]
+fn exit_results_that_are_no_longer_objects_are_noticed() {
+    assert_noticed(
+        |c| {
+            let data = &mut c["schemas"]["Success_ExitResult"]["properties"]["data"];
+            data["properties"]["results"]["items"] = json!({"type": "string"});
+        },
+        "results",
+    );
+}
+
+#[test]
+fn an_error_that_is_no_longer_an_object_is_noticed() {
+    assert_noticed(
+        |c| c["schemas"]["ErrorResponse"]["properties"]["error"] = json!({"type": "string"}),
+        "error",
+    );
+}
+
+#[test]
+fn a_parameter_that_moves_or_changes_type_is_noticed() {
+    assert_noticed(
+        |c| c["paths"]["/v1/orders"]["post"]["parameters"][0]["in"] = json!("query"),
+        "Idempotency-Key",
+    );
+    assert_noticed(
+        |c| {
+            let parameters = c["paths"]["/v1/orders/{order_id}"]["delete"]["parameters"]
+                .as_array_mut()
+                .expect("parameters");
+            let quantity = parameters.iter_mut().find(|p| p["name"] == "quantity");
+            quantity.expect("quantity")["schema"]["type"] = json!("string");
+        },
+        "quantity",
+    );
+}

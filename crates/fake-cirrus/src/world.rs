@@ -1,25 +1,33 @@
 //! All the state of the fake, in one place.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::time::Duration;
 
 use chrono::Utc;
 use rust_decimal::Decimal;
 use tradinx_core::{OrderState, Product, Side};
 
+use crate::control::broker_id;
 use crate::model::{FakeAccount, FakeInstrument, FakeOrder, Recorded};
 use crate::reply::{failure, Reply};
 use crate::script::Behaviour;
+
+/// How long an answer is remembered under its key.
+const KEY_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub struct Key {
     pub fingerprint: String,
     /// None while the first request runs.
     pub answer: Option<Reply>,
+    /// The time that had passed when the key was first used.
+    pub used_at: Duration,
 }
 
 #[derive(Default)]
 pub struct World {
-    tokens: BTreeSet<String>,
-    /// Account ID to the token of its user and the account.
+    /// Access token to user.
+    tokens: BTreeMap<String, String>,
+    /// Account ID to its user and the account.
     pub accounts: BTreeMap<String, (String, FakeAccount)>,
     pub instruments: BTreeMap<String, FakeInstrument>,
     pub orders: Vec<FakeOrder>,
@@ -28,6 +36,10 @@ pub struct World {
     pub script: VecDeque<Behaviour>,
     pub requests: Vec<Recorded>,
     pub placed: u64,
+    /// Order tag to the lookups that will still miss it.
+    pub hidden: HashMap<String, u32>,
+    /// The time the test has let pass.
+    pub now: Duration,
     sequence: u64,
 }
 
@@ -44,21 +56,25 @@ pub struct NewOrder<'a> {
 }
 
 impl World {
-    pub fn add_user(&mut self, token: &str) {
-        self.tokens.insert(token.into());
+    pub fn add_token(&mut self, user: &str, token: &str) {
+        self.tokens.insert(token.into(), user.into());
     }
 
-    pub fn add_account(&mut self, token: &str, account: FakeAccount) {
+    pub fn revoke(&mut self, token: &str) {
+        self.tokens.remove(token);
+    }
+
+    pub fn add_account(&mut self, user: &str, account: FakeAccount) {
         self.accounts
-            .insert(account.id.clone(), (token.into(), account));
+            .insert(account.id.clone(), (user.into(), account));
     }
 
     pub fn add_instrument(&mut self, instrument: FakeInstrument) {
         self.instruments.insert(instrument.id.clone(), instrument);
     }
 
-    pub fn knows(&self, token: &str) -> bool {
-        self.tokens.contains(token)
+    pub fn user_of(&self, token: &str) -> Option<&String> {
+        self.tokens.get(token)
     }
 
     pub fn script(&mut self, behaviour: Behaviour) {
@@ -68,14 +84,21 @@ impl World {
         }
     }
 
+    pub fn pass_time(&mut self, time: Duration) {
+        self.now += time;
+        let now = self.now;
+        self.keys
+            .retain(|_, key| key.answer.is_none() || now - key.used_at < KEY_LIFETIME);
+    }
+
     pub fn forget_keys(&mut self) {
         self.keys.clear();
     }
 
     /// The account, if it is this user's.
-    pub fn owned(&self, token: &str, account: &str) -> Result<&FakeAccount, Reply> {
+    pub fn owned(&self, user: &str, account: &str) -> Result<&FakeAccount, Reply> {
         match self.accounts.get(account) {
-            Some((owner, found)) if owner == token => Ok(found),
+            Some((owner, found)) if owner == user => Ok(found),
             _ => Err(failure(
                 "account_not_found",
                 "no linked account with this id",
@@ -112,11 +135,11 @@ impl World {
     /// Puts an open order in the book and returns its place there.
     pub fn open_order(&mut self, new: NewOrder<'_>) -> usize {
         self.sequence += 1;
-        let number = self.sequence;
+        // The shape of a ULID: 26 characters.
+        let tag = format!("{:026}", self.sequence);
         self.orders.push(FakeOrder {
-            order_id: format!("B{number}"),
-            // The shape of a ULID: 26 characters.
-            order_tag: format!("{number:026}"),
+            order_id: Some(broker_id(&tag)),
+            order_tag: tag,
             client_tag: new.client_tag.map(String::from),
             account: new.account.into(),
             instrument: new.instrument.into(),
@@ -152,6 +175,6 @@ impl World {
             client_tag: None,
         });
         self.fill(index, quantity);
-        self.orders[index].order_id.clone()
+        broker_id(&self.orders[index].order_tag)
     }
 }

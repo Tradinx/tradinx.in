@@ -12,6 +12,8 @@ use url::Url;
 
 pub const TOKEN: &str = "token-a";
 pub const OTHER_TOKEN: &str = "token-b";
+pub const USER: &str = "user-a";
+pub const OTHER_USER: &str = "user-b";
 pub const INSTRUMENT: &str = "CT:TEST:X";
 pub const LOT: i64 = 75;
 
@@ -31,14 +33,22 @@ pub fn client_with_total(base: Url, total: Duration) -> Cirrus {
     Cirrus::new(base, http_client(timeouts).expect("http client"))
 }
 
+/// For requests the client does not make.
+pub fn by_hand() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("http client")
+}
+
 /// One user with a lead L1 and a follower F1, a second user with Z1.
 pub async fn fake() -> FakeCirrus {
     let fake = FakeCirrus::start().await;
-    fake.add_user(TOKEN);
-    fake.add_account(TOKEN, FakeAccount::ready("L1"));
-    fake.add_account(TOKEN, FakeAccount::ready("F1"));
-    fake.add_user(OTHER_TOKEN);
-    fake.add_account(OTHER_TOKEN, FakeAccount::ready("Z1"));
+    fake.add_token(USER, TOKEN);
+    fake.add_account(USER, FakeAccount::ready("L1"));
+    fake.add_account(USER, FakeAccount::ready("F1"));
+    fake.add_token(OTHER_USER, OTHER_TOKEN);
+    fake.add_account(OTHER_USER, FakeAccount::ready("Z1"));
     fake.add_instrument(FakeInstrument::new(INSTRUMENT, LOT, dec!(103.35)));
     fake
 }

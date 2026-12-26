@@ -3,7 +3,7 @@
 
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use tradinx_core::{Product, Side};
+use tradinx_core::{OrderState, Product, Side};
 
 use crate::model::{FakeAccount, FakeInstrument};
 use crate::reply::{failure, success, Reply};
@@ -105,7 +105,7 @@ struct Order {
     units: i64,
 }
 
-fn check(world: &World, token: &str, input: Input) -> Result<Order, Reply> {
+fn check(world: &World, user: &str, input: Input) -> Result<Order, Reply> {
     let instrument = world
         .instruments
         .get(&input.instrument_token)
@@ -115,13 +115,16 @@ fn check(world: &World, token: &str, input: Input) -> Result<Order, Reply> {
         return Err(invalid("no account", "accounts"));
     }
     for account in &input.accounts {
-        world.owned(token, account)?;
+        world.owned(user, account)?;
     }
     if input.client_tag.as_deref().is_some_and(|tag| !is_tag(tag)) {
         return Err(invalid("not a client tag", "client_tag"));
     }
     if input.price < Decimal::ZERO {
         return Err(invalid("below 0", "price"));
+    }
+    if !(input.price % instrument.tick_size).is_zero() {
+        return Err(invalid("not on the tick", "price"));
     }
     let lot = instrument.lot_size;
     let units = if lot > 0 {
@@ -213,9 +216,8 @@ fn refusal(plan: &Plan<'_>) -> Option<(&'static str, String)> {
     }
 }
 
-/// Puts the slice in the broker's book and fills it as scripted.
-fn book(world: &mut World, terms: &Terms<'_>, plan: &Plan<'_>, price: Decimal) -> usize {
-    let index = world.open_order(NewOrder {
+fn add_to_book(world: &mut World, terms: &Terms<'_>, plan: &Plan<'_>, price: Decimal) -> usize {
+    world.open_order(NewOrder {
         account: &plan.account.id,
         instrument: &terms.instrument.id,
         product: terms.product,
@@ -224,14 +226,27 @@ fn book(world: &mut World, terms: &Terms<'_>, plan: &Plan<'_>, price: Decimal) -
         quantity: plan.quantity,
         price,
         client_tag: terms.client_tag,
-    });
+    })
+}
+
+/// The broker has the order and fills it as scripted.
+fn reach_broker(world: &mut World, plan: &Plan<'_>, index: usize) {
     world.placed += 1;
     match plan.behaviour {
         Some(Behaviour::RestUnfilled) => {}
         Some(Behaviour::FillPart(units)) => world.fill(index, *units),
         _ => world.fill(index, plan.quantity),
     }
-    index
+}
+
+/// Whether the scripted slice is answered `unknown`, and if so what its order
+/// stays as; None for an order that the broker has already.
+fn unknown(plan: &Plan<'_>) -> Option<Option<OrderState>> {
+    match plan.behaviour {
+        Some(Behaviour::UnknownSlice { state }) if plan.is_first => Some(Some(*state)),
+        Some(Behaviour::LateLookup { .. }) if plan.is_first => Some(None),
+        _ => None,
+    }
 }
 
 /// Sends one slice to the broker, or does not.
@@ -242,23 +257,28 @@ pub fn send_slice(world: &mut World, terms: &Terms<'_>, plan: &Plan<'_>) -> Slic
         slice.message = Some(message);
         return slice;
     }
-    let unknown = match plan.behaviour {
-        Some(Behaviour::UnknownSlice { broker_has_it }) if plan.is_first => Some(*broker_has_it),
-        _ => None,
-    };
-    if let Some(broker_has_it) = unknown {
+    let index = add_to_book(world, terms, plan, slice.price);
+    let unsettled = unknown(plan);
+    match unsettled {
+        Some(Some(state)) => {
+            world.orders[index].state = state;
+            world.orders[index].order_id = None;
+        }
+        _ => reach_broker(world, plan, index),
+    }
+    slice.order_tag = Some(world.orders[index].order_tag.clone());
+    if unsettled.is_some() {
         slice.status = "unknown";
         slice.reason = Some("broker_timeout");
         slice.message = Some("the broker did not answer".into());
-        if broker_has_it {
-            book(world, terms, plan, slice.price);
+        if let Some(Behaviour::LateLookup { misses }) = plan.behaviour {
+            let tag = world.orders[index].order_tag.clone();
+            world.hide(&tag, *misses);
         }
-        return slice;
+    } else {
+        slice.status = "accepted";
+        slice.order_id = world.orders[index].order_id.clone();
     }
-    let index = book(world, terms, plan, slice.price);
-    slice.status = "accepted";
-    slice.order_tag = Some(world.orders[index].order_tag.clone());
-    slice.order_id = Some(world.orders[index].order_id.clone());
     slice
 }
 
@@ -297,7 +317,7 @@ fn place_order(
 
 pub fn place(
     world: &mut World,
-    token: &str,
+    user: &str,
     body: &[u8],
     behaviour: Option<&Behaviour>,
 ) -> Result<Reply, Reply> {
@@ -309,7 +329,7 @@ pub fn place(
     let checked = body
         .orders
         .into_iter()
-        .map(|input| check(world, token, input))
+        .map(|input| check(world, user, input))
         .collect::<Result<Vec<_>, _>>()?;
     let mut results = Vec::new();
     for (index, order) in checked.iter().enumerate() {

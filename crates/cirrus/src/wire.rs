@@ -237,6 +237,27 @@ pub struct ExitResult {
     pub results: Vec<SliceResult>,
 }
 
+/// `data` of the account list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AccountList {
+    pub items: Vec<AccountView>,
+}
+
+/// `data` of a placement.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Placed {
+    pub results: Vec<SliceResult>,
+}
+
+/// `error` of an answer that is not a success.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ErrorBody {
+    pub code: String,
+    pub message: String,
+    pub reason: Option<String>,
+    pub retry_after_ms: Option<u64>,
+}
+
 /// The name of an order state on the wire.
 pub fn state_name(state: OrderState) -> &'static str {
     match state {

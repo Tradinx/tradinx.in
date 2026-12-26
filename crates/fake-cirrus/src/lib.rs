@@ -2,7 +2,9 @@
 //! port of this machine and follows the rules of the real API that the copier
 //! relies on. All its state is in one `World`.
 
+mod control;
 mod exit;
+mod gate;
 mod model;
 mod number;
 mod orders;
@@ -14,13 +16,15 @@ mod server;
 mod world;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use rust_decimal::Decimal;
 use tokio::task::JoinHandle;
 use tradinx_core::{Product, Side};
 use url::Url;
 
-pub use model::{FakeAccount, FakeInstrument, FakeOrder, Recorded};
+pub use gate::Gate;
+pub use model::{FakeAccount, FakeInstrument, FakeOrder, Recorded, Settlement};
 pub use script::Behaviour;
 use world::World;
 
@@ -58,14 +62,20 @@ impl FakeCirrus {
         lock(&self.world)
     }
 
-    /// A user known by this made-up access token.
-    pub fn add_user(&self, token: &str) {
-        self.world().add_user(token);
+    /// Lets this made-up access token sign in as the user. A user is a name
+    /// with any number of tokens; accounts, orders and keys belong to the name.
+    pub fn add_token(&self, user: &str, token: &str) {
+        self.world().add_token(user, token);
+    }
+
+    /// This token stops working.
+    pub fn revoke_token(&self, token: &str) {
+        self.world().revoke(token);
     }
 
     /// Adds an account of that user, or replaces the one with the same ID.
-    pub fn add_account(&self, token: &str, account: FakeAccount) {
-        self.world().add_account(token, account);
+    pub fn add_account(&self, user: &str, account: FakeAccount) {
+        self.world().add_account(user, account);
     }
 
     pub fn add_instrument(&self, instrument: FakeInstrument) {
@@ -89,10 +99,38 @@ impl FakeCirrus {
 
     /// What happens to a later request. See `Behaviour`.
     pub fn script(&self, behaviour: Behaviour) {
+        // Before the lock: a test that scripts what cannot be panics here.
+        behaviour.check();
         self.world().script(behaviour);
     }
 
-    /// Forgets every idempotency key, as Cirrus does in time.
+    /// Settles an order that an `UnknownSlice` left open.
+    pub fn settle(&self, order_tag: &str, settlement: Settlement) {
+        self.world().settle(order_tag, settlement);
+    }
+
+    /// The broker rejects a working order after it had accepted it.
+    pub fn reject(&self, order_tag: &str) {
+        self.world().reject(order_tag);
+    }
+
+    /// Fills up to this many more units of a working order.
+    pub fn fill(&self, order_tag: &str, units: i64) {
+        self.world().fill_later(order_tag, units);
+    }
+
+    /// The next lookups of this order answer 404.
+    pub fn hide_from_lookup(&self, order_tag: &str, misses: u32) {
+        self.world().hide(order_tag, misses);
+    }
+
+    /// Time passes for the keys: an answer is remembered for 24 hours.
+    pub fn pass_time(&self, time: Duration) {
+        self.world().pass_time(time);
+    }
+
+    /// Forgets every idempotency key, as Cirrus does within minutes for a
+    /// request that died.
     pub fn forget_keys(&self) {
         self.world().forget_keys();
     }

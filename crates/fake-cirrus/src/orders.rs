@@ -8,6 +8,7 @@ use tradinx_core::{OrderState, Product, Side};
 
 use crate::model::FakeOrder;
 use crate::reply::{failure, success, Reply};
+use crate::script::Behaviour;
 use crate::world::World;
 
 #[derive(Serialize)]
@@ -34,11 +35,11 @@ struct Accounts<'a> {
     items: Vec<AccountRow<'a>>,
 }
 
-pub fn accounts(world: &World, token: &str) -> Reply {
+pub fn accounts(world: &World, user: &str) -> Reply {
     let items = world
         .accounts
         .values()
-        .filter(|(owner, _)| owner == token)
+        .filter(|(owner, _)| owner == user)
         .map(|(_, account)| AccountRow {
             account: &account.id,
             broker: &account.broker,
@@ -97,15 +98,17 @@ pub fn instrument(world: &World, id: &str) -> Result<Reply, Reply> {
 }
 
 /// The places in the book of this user's orders with this ID or tag.
-fn matching(world: &World, token: &str, id: &str, account: Option<&str>) -> Vec<usize> {
+fn matching(world: &World, user: &str, id: &str, account: Option<&str>) -> Vec<usize> {
     let named = |o: &FakeOrder| {
-        o.order_id == id || o.order_tag == id || o.client_tag.as_deref() == Some(id)
+        o.order_id.as_deref() == Some(id)
+            || o.order_tag == id
+            || o.client_tag.as_deref() == Some(id)
     };
     world
         .orders
         .iter()
         .enumerate()
-        .filter(|(_, o)| world.owned(token, &o.account).is_ok())
+        .filter(|(_, o)| world.owned(user, &o.account).is_ok())
         .filter(|(_, o)| account.is_none_or(|a| a == o.account) && named(o))
         .map(|(index, _)| index)
         .collect()
@@ -114,7 +117,7 @@ fn matching(world: &World, token: &str, id: &str, account: Option<&str>) -> Vec<
 #[derive(Serialize)]
 struct OrderRow<'a> {
     order_tag: &'a str,
-    order_id: &'a str,
+    order_id: Option<&'a str>,
     client_tag: Option<&'a str>,
     account: &'a str,
     instrument_token: &'a str,
@@ -149,7 +152,7 @@ fn state_name(state: OrderState) -> &'static str {
 fn row(order: &FakeOrder) -> OrderRow<'_> {
     OrderRow {
         order_tag: &order.order_tag,
-        order_id: &order.order_id,
+        order_id: order.order_id.as_deref(),
         client_tag: order.client_tag.as_deref(),
         account: &order.account,
         instrument_token: &order.instrument,
@@ -176,8 +179,8 @@ fn row(order: &FakeOrder) -> OrderRow<'_> {
 }
 
 pub fn order(
-    world: &World,
-    token: &str,
+    world: &mut World,
+    user: &str,
     id: &str,
     query: &HashMap<String, String>,
 ) -> Result<Reply, Reply> {
@@ -186,9 +189,11 @@ pub fn order(
     }
     let account = query.get("account").map(String::as_str);
     if let Some(account) = account {
-        world.owned(token, account)?;
+        world.owned(user, account)?;
     }
-    match matching(world, token, id, account)[..] {
+    let mut found = matching(world, user, id, account);
+    found.retain(|index| !world.is_missed(*index));
+    match found[..] {
         [] => Err(failure("order_not_found", "not in today's book", None)),
         [index] => Ok(success(row(&world.orders[index]))),
         _ => Err(failure("ambiguous_order", "several orders", None)),
@@ -200,37 +205,78 @@ struct Amended<'a> {
     account: &'a str,
     order_id: &'a str,
     status: &'static str,
-    message: Option<&'a str>,
+    message: Option<String>,
+    reason: Option<&'static str>,
 }
 
-pub fn cancel(
-    world: &mut World,
-    token: &str,
+fn invalid(message: &str, field: &str) -> Reply {
+    failure("invalid_request", message, Some(field))
+}
+
+/// The one order the cancel names, checked as far as the API checks it.
+fn cancellable(
+    world: &World,
+    user: &str,
     id: &str,
     query: &HashMap<String, String>,
-) -> Result<Reply, Reply> {
+) -> Result<usize, Reply> {
     let (Some(account), Some(instrument)) = (query.get("account"), query.get("instrument_token"))
     else {
         return Err(failure("invalid_query", "a parameter is missing", None));
     };
-    world.owned(token, account)?;
-    let found = matching(world, token, id, Some(account));
-    let index = match found[..] {
+    world.owned(user, account)?;
+    let index = match matching(world, user, id, Some(account))[..] {
         [index] if &world.orders[index].instrument == instrument => index,
-        _ => {
-            let message = "not one order of this account and instrument";
-            return Err(failure("invalid_request", message, Some("order_id")));
-        }
+        _ => return Err(invalid("not one order of this account", "order_id")),
     };
-    let order = &mut world.orders[index];
+    let order = &world.orders[index];
+    if order.order_id.is_none() {
+        return Err(invalid("not yet acknowledged by the broker", "order_id"));
+    }
     if order.state.is_final() {
         return Err(failure("order_not_open", "the order is finished", None));
     }
-    order.state = OrderState::Cancelled;
+    // Some brokers need the open units, so the fake always does.
+    let units = query.get("quantity").and_then(|q| q.parse().ok());
+    if units != Some(order.open_units()) {
+        return Err(invalid("not the open units", "quantity"));
+    }
+    Ok(index)
+}
+
+/// The status and reason of the answer, and whether the order is cancelled.
+fn verdict(
+    can_trade: bool,
+    behaviour: Option<&Behaviour>,
+) -> (&'static str, Option<&'static str>, bool) {
+    match behaviour {
+        _ if !can_trade => ("rejected", Some("no_session"), false),
+        Some(Behaviour::RefuseCancel { reason }) => ("rejected", Some(reason), false),
+        Some(Behaviour::UnknownCancel { done }) => ("unknown", Some("broker_timeout"), *done),
+        _ => ("accepted", None, true),
+    }
+}
+
+pub fn cancel(
+    world: &mut World,
+    user: &str,
+    id: &str,
+    query: &HashMap<String, String>,
+    behaviour: Option<&Behaviour>,
+) -> Result<Reply, Reply> {
+    let index = cancellable(world, user, id, query)?;
+    let account = world.orders[index].account.clone();
+    let can_trade = world.owned(user, &account)?.can_trade();
+    let (status, reason, done) = verdict(can_trade, behaviour);
+    let order = &mut world.orders[index];
+    if done {
+        order.state = OrderState::Cancelled;
+    }
     Ok(success(Amended {
-        account,
-        order_id: &order.order_id,
-        status: "accepted",
-        message: None,
+        account: &account,
+        order_id: order.order_id.as_deref().unwrap_or_default(),
+        status,
+        message: reason.map(|r| format!("the cancel was not confirmed: {r}")),
+        reason,
     }))
 }

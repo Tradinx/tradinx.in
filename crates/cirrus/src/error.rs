@@ -1,5 +1,5 @@
 /// The refusals after which the same request can succeed a little later.
-const RETRYABLE: [&str; 7] = [
+pub const RETRYABLE: [&str; 7] = [
     "rate_limited",
     "stale_quote",
     "service_unavailable",

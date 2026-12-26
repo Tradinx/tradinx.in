@@ -56,7 +56,8 @@ impl FakeInstrument {
 /// One order in the broker's book.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FakeOrder {
-    pub order_id: String,
+    /// None while the broker has not acknowledged the order.
+    pub order_id: Option<String>,
     pub order_tag: String,
     pub client_tag: Option<String>,
     pub account: String,
@@ -80,6 +81,15 @@ impl FakeOrder {
             self.quantity - self.filled
         }
     }
+}
+
+/// How an unsettled order turns out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settlement {
+    Filled,
+    Resting,
+    Rejected,
+    NeverPlaced,
 }
 
 /// A request as it arrived. Tests use made-up tokens only.

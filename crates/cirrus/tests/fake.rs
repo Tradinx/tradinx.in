@@ -2,13 +2,11 @@
 
 mod common;
 
-use std::time::Duration;
-
 use common::*;
 use rust_decimal_macros::dec;
 use tradinx_cirrus::{CirrusError, SliceStatus};
 use tradinx_core::{OrderState, Product, Side};
-use tradinx_fake_cirrus::{Behaviour, FakeCirrus, FakeInstrument};
+use tradinx_fake_cirrus::{Behaviour, FakeCirrus, FakeInstrument, Gate};
 
 fn held(fake: &FakeCirrus, account: &str) -> i64 {
     fake.position(account, INSTRUMENT, Product::Mis)
@@ -49,21 +47,23 @@ async fn another_body_under_the_same_key_is_refused() {
 #[tokio::test]
 async fn a_key_still_running_is_refused_and_can_be_retried() {
     let fake = fake().await;
-    fake.script(Behaviour::SlowAnswer(Duration::from_millis(500)));
+    let gate = Gate::new();
+    fake.script(Behaviour::HoldAnswer(gate.clone()));
     let order = [entry("F1", 75, dec!(103.35))];
-    let impatient = client_with_total(fake.url(), Duration::from_millis(100));
-    impatient.place(&token(), "key", &order).await.unwrap_err();
+    let cirrus = client(fake.url());
+    let (first_client, first_order) = (cirrus.clone(), order.clone());
+    let first =
+        tokio::spawn(async move { first_client.place(&token(), "key", &first_order).await });
+    gate.reached().await;
 
-    let running = client(fake.url())
-        .place(&token(), "key", &order)
-        .await
-        .unwrap_err();
+    let running = cirrus.place(&token(), "key", &order).await.unwrap_err();
+    gate.open();
 
     assert!(running.is_retryable());
     assert_eq!(refused(running), (409, "request_in_progress".into()));
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    let done = client(fake.url()).place(&token(), "key", &order).await;
-    assert_eq!(done.unwrap()[0].status, SliceStatus::Accepted);
+    let first = first.await.unwrap().unwrap();
+    let replay = cirrus.place(&token(), "key", &order).await.unwrap();
+    assert_eq!(first, replay);
     assert_eq!(fake.placed(), 1);
 }
 
@@ -211,24 +211,6 @@ async fn quantity_is_rounded_down_to_whole_lots() {
 }
 
 #[tokio::test]
-async fn a_slice_can_be_unknown_with_or_without_an_order_at_the_broker() {
-    let fake = fake().await;
-    let cirrus = client(fake.url());
-
-    for (key, broker_has_it) in [("one", false), ("two", true)] {
-        fake.script(Behaviour::UnknownSlice { broker_has_it });
-        let results = cirrus
-            .place(&token(), key, &[entry("F1", 75, dec!(103.35))])
-            .await
-            .unwrap();
-        assert_eq!(results[0].status, SliceStatus::Unknown);
-    }
-
-    assert_eq!(fake.orders().len(), 1);
-    assert_eq!(fake.placed(), 1);
-}
-
-#[tokio::test]
 async fn a_slice_can_be_refused() {
     let fake = fake().await;
     fake.script(Behaviour::RefuseSlice {
@@ -298,7 +280,7 @@ async fn revoked_access_is_unauthorized() {
 #[tokio::test]
 async fn bodies_the_api_would_not_take_are_refused() {
     let fake = fake().await;
-    let http = reqwest::Client::new();
+    let http = by_hand();
     let good = r#""instrument_token":"CT:TEST:X","side":"BUY","order_type":"LIMIT","product":"MIS","price":1,"accounts":["F1"]"#;
     let cases = [
         (

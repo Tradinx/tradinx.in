@@ -1,29 +1,19 @@
-//! One full and one empty sample of each wire struct. The structs are written
-//! out in full, so a new field does not compile until it is listed here.
+//! One full and one empty sample of each answer, in its envelope, and of each
+//! request. The structs are written out in full, so a new field does not
+//! compile until it is listed here.
 
 use chrono::DateTime;
 use rust_decimal_macros::dec;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tradinx_cirrus::wire::*;
+use tradinx_cirrus::{NOTHING_DONE, RETRYABLE};
 use tradinx_core::{AccountId, InstrumentId, OrderState};
 
-pub struct Sample {
-    pub schema: &'static str,
-    /// Every field has a value.
-    pub full: Value,
-    /// Every field that may be absent is absent.
-    pub empty: Value,
-}
+use crate::check::Mode;
 
-fn sample<T: Serialize>(schema: &'static str, full: T, empty: T) -> Sample {
-    let value = |t: T| serde_json::to_value(t).expect("sample");
-    Sample {
-        schema,
-        full: value(full),
-        empty: value(empty),
-    }
-}
+/// A schema name, a body and how to compare them.
+pub type Sample = (&'static str, Value, Mode);
 
 fn text() -> Option<String> {
     Some("x".into())
@@ -47,7 +37,7 @@ fn account(full: bool) -> AccountView {
             vec![]
         },
         updates: full.then_some(AccountUpdates::Stream),
-        warnings: vec![],
+        warnings: full.then(|| "x".into()).into_iter().collect(),
     }
 }
 
@@ -82,7 +72,7 @@ fn slice(full: bool) -> SliceResult {
     }
 }
 
-fn exit_result() -> ExitResult {
+fn exit_result(full: bool) -> ExitResult {
     ExitResult {
         account: AccountId("x".into()),
         instrument_token: InstrumentId("x".into()),
@@ -91,8 +81,8 @@ fn exit_result() -> ExitResult {
         working_exit_qty: 0,
         exit_qty: 1,
         side: OrderSide::Sell,
-        protection_errors: vec![],
-        results: vec![],
+        protection_errors: full.then(|| "x".into()).into_iter().collect(),
+        results: vec![slice(full)],
     }
 }
 
@@ -133,110 +123,125 @@ fn amend(full: bool) -> AmendResult {
     }
 }
 
+fn success<T: Serialize>(schema: &'static str, data: fn(bool) -> T) -> [Sample; 2] {
+    [(true, Mode::Full), (false, Mode::Empty)].map(|(full, mode)| {
+        let body = json!({"status": "success", "data": data(full), "error": null});
+        (schema, body, mode)
+    })
+}
+
+fn failure(full: bool) -> Sample {
+    let error = ErrorBody {
+        code: "rate_limited".into(),
+        message: "x".into(),
+        reason: full.then(|| "x".into()),
+        retry_after_ms: full.then_some(1),
+    };
+    let body = json!({"status": "error", "data": null, "error": error});
+    let mode = if full { Mode::Full } else { Mode::Empty };
+    ("ErrorResponse", body, mode)
+}
+
 /// What we read.
 pub fn answers() -> Vec<Sample> {
-    vec![
-        sample("AccountView", account(true), account(false)),
-        sample("InstrumentRow", instrument(true), instrument(false)),
-        sample("SliceResult", slice(true), slice(false)),
-        sample("ExitResult", exit_result(), exit_result()),
-        sample("OrderData", order(true), order(false)),
-        sample("AmendResult", amend(true), amend(false)),
+    let accounts = |full| AccountList {
+        items: vec![account(full)],
+    };
+    let placed = |full| Placed {
+        results: vec![slice(full)],
+    };
+    [
+        success("Success_AccountList", accounts),
+        success("Success_InstrumentRow", instrument),
+        success("Success_PlaceOrdersResponse", placed),
+        success("Success_ExitResult", exit_result),
+        success("Success_OrderData", order),
+        success("Success_AmendResult", amend),
+        [failure(true), failure(false)],
     ]
+    .concat()
 }
 
 /// What we send, as the client writes it.
-pub fn requests() -> Vec<(&'static str, Value)> {
+pub fn requests() -> Vec<Sample> {
     let entry = crate::common::entry("F1", 75, dec!(103.35));
     let exit = crate::common::exit("F1", 75);
-    let body = |text: String| serde_json::from_str::<Value>(&text).expect("body");
+    let body = |schema, text: String| {
+        let value = serde_json::from_str::<Value>(&text).expect("body");
+        (schema, value, Mode::Request)
+    };
     vec![
-        (
+        body(
             "PlaceOrdersRequest",
-            body(place_body(&[entry]).expect("place body")),
+            place_body(&[entry]).expect("place body"),
         ),
-        ("ExitRequest", body(exit_body(&exit).expect("exit body"))),
+        body("ExitRequest", exit_body(&exit).expect("exit body")),
     ]
 }
 
-/// Every value of each enum we read or send.
-pub fn enum_values() -> Vec<(&'static str, Value)> {
-    use AccountReadiness as R;
+fn values(all: impl Serialize) -> Vec<Value> {
+    match serde_json::to_value(all).expect("values") {
+        Value::Array(values) => values,
+        other => vec![other],
+    }
+}
+
+fn order_states() -> Vec<Value> {
     use OrderState as S;
+    values(
+        [
+            S::Submitted,
+            S::Open,
+            S::TriggerPending,
+            S::PartiallyFilled,
+            S::Filled,
+            S::Cancelled,
+            S::Rejected,
+            S::Expired,
+            S::Unknown,
+        ]
+        .map(state_name),
+    )
+}
+
+/// The codes the client decides by, from its own lists.
+fn codes() -> Vec<Value> {
+    let decided = ["order_not_found"];
+    values([&RETRYABLE[..], &NOTHING_DONE[..], &decided[..]].concat())
+}
+
+/// Every value of each enum we read or send.
+pub fn enum_values() -> Vec<(&'static str, Vec<Value>)> {
+    use AccountReadiness as R;
+    use AccountUpdates as U;
+    use ProductCode as P;
+    use SliceStatus as S;
     vec![
         (
             "AccountReadiness",
-            json!([
+            values([
                 R::Ready,
                 R::LoginRequired,
                 R::SetupIncomplete,
-                R::Unsupported
+                R::Unsupported,
             ]),
         ),
         (
             "AccountUpdates",
-            json!([
-                AccountUpdates::Stream,
-                AccountUpdates::Postback,
-                AccountUpdates::Polling
-            ]),
+            values([U::Stream, U::Postback, U::Polling]),
         ),
         (
             "SliceStatus",
-            json!([
-                SliceStatus::Accepted,
-                SliceStatus::Rejected,
-                SliceStatus::Unknown
-            ]),
+            values([S::Accepted, S::Rejected, S::Unknown]),
         ),
-        ("Side", json!([OrderSide::Buy, OrderSide::Sell])),
+        ("Side", values([OrderSide::Buy, OrderSide::Sell])),
         (
             "Product",
-            json!([
-                ProductCode::Mis,
-                ProductCode::Carryforward,
-                ProductCode::Delivery,
-                ProductCode::Mtf
-            ]),
+            values([P::Mis, P::Carryforward, P::Delivery, P::Mtf]),
         ),
-        (
-            "OrderState",
-            Value::Array(
-                [
-                    S::Submitted,
-                    S::Open,
-                    S::TriggerPending,
-                    S::PartiallyFilled,
-                    S::Filled,
-                    S::Cancelled,
-                    S::Rejected,
-                    S::Expired,
-                    S::Unknown,
-                ]
-                .map(state_name)
-                .map(Value::from)
-                .to_vec(),
-            ),
-        ),
-        ("OrderType", json!(["LIMIT"])),
-        // The codes the client decides by.
-        (
-            "ErrorCode",
-            json!([
-                "order_not_found",
-                "request_in_progress",
-                "rate_limited",
-                "stale_quote",
-                "service_unavailable",
-                "unavailable",
-                "exit_already_working",
-                "trigger_busy",
-                "instruments_unavailable",
-                "limit_unavailable",
-                "trigger_worker_down",
-                "broker_refused"
-            ]),
-        ),
-        ("SliceReason", json!(["rate_limited", "stale_quote"])),
+        ("OrderState", order_states()),
+        ("OrderType", values(["LIMIT"])),
+        ("SliceReason", values(["rate_limited", "stale_quote"])),
+        ("ErrorCode", codes()),
     ]
 }

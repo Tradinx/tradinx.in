@@ -6,12 +6,13 @@
 mod error;
 mod number;
 mod rest;
+mod results;
 mod transport;
 pub mod wire;
 
-pub use error::CirrusError;
+pub use error::{CirrusError, RETRYABLE};
 pub use rest::Cirrus;
-pub use transport::{http_client, Timeouts};
+pub use transport::{http_client, Timeouts, NOTHING_DONE};
 pub use wire::{
     AccountReadiness, AccountUpdates, AccountView, EntryOrder, ExitOrder, ExitResult,
     InstrumentRow, MissingField, OrderSide, OrderView, ProductCode, SliceResult, SliceStatus,

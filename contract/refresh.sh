@@ -18,6 +18,7 @@ fi
 python3 -I - "$work/openapi.json" "$work/cirrus.json" "$source_url" <<'PY'
 import datetime
 import json
+import re
 import sys
 
 source, target, url = sys.argv[1:]
@@ -66,8 +67,20 @@ def operation(path, method):
     return clean(kept)
 
 
+def error_statuses():
+    """The status of each error code, from the table in the description."""
+    codes = api["components"]["schemas"]["ErrorCode"]
+    rows = re.findall(r"^\| `(\w+)` \| (\d{3}) \|", codes["description"], re.M)
+    found = {code: int(status) for code, status in rows}
+    missing = sorted(set(codes["enum"]) - set(found))
+    if missing:
+        sys.exit(f"no status for the error codes {missing}")
+    return found
+
+
 contract = {
     "source": url,
+    "error_statuses": error_statuses(),
     "version": api["info"]["version"],
     "date": datetime.date.today().isoformat(),
     "paths": {

@@ -1,6 +1,6 @@
 //! Recording, sign-in, idempotency and the scripted behaviour of each route.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::time::Duration;
 
@@ -11,7 +11,9 @@ use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
+use serde_json::value::RawValue;
 
+use crate::gate::Gate;
 use crate::model::Recorded;
 use crate::reply::{failure, Reply};
 use crate::script::{take, Behaviour};
@@ -53,27 +55,27 @@ async fn record(State(world): State<Shared>, request: Request, next: Next) -> Re
     next.run(Request::from_parts(parts, Body::from(body))).await
 }
 
-/// The token of a known user.
+/// The user of a known token.
 fn user(world: &World, headers: &HeaderMap) -> Result<String, Reply> {
     text(headers, header::AUTHORIZATION.as_str())
         .and_then(|value| value.strip_prefix("Bearer ").map(String::from))
-        .filter(|token| world.knows(token))
+        .and_then(|token| world.user_of(&token).cloned())
         .ok_or_else(|| failure("unauthorized", "no valid credential", None))
 }
 
 fn read(
     world: &Shared,
     headers: &HeaderMap,
-    answer: impl FnOnce(&World, &str) -> Result<Reply, Reply>,
+    answer: impl FnOnce(&mut World, &str) -> Result<Reply, Reply>,
 ) -> Reply {
-    let world = lock(world);
+    let mut world = lock(world);
     user(&world, headers)
-        .and_then(|token| answer(&world, &token))
+        .and_then(|user| answer(&mut world, &user))
         .unwrap_or_else(|refusal| refusal)
 }
 
 async fn accounts(State(world): State<Shared>, headers: HeaderMap) -> Reply {
-    read(&world, &headers, |w, token| Ok(orders::accounts(w, token)))
+    read(&world, &headers, |w, user| Ok(orders::accounts(w, user)))
 }
 
 async fn instrument(
@@ -97,15 +99,21 @@ async fn order(
     headers: HeaderMap,
 ) -> Reply {
     let query = query_pairs(query);
-    read(&world, &headers, |w, token| {
-        orders::order(w, token, &id, &query)
+    read(&world, &headers, |w, user| {
+        orders::order(w, user, &id, &query)
     })
+}
+
+/// What stands between a finished request and its answer.
+enum Wait {
+    For(Duration),
+    Until(Gate),
 }
 
 /// How a request that changes something ends.
 struct Outcome {
     reply: Reply,
-    delay: Option<Duration>,
+    wait: Option<Wait>,
     drop_answer: bool,
 }
 
@@ -113,8 +121,16 @@ impl Outcome {
     fn now(reply: Reply) -> Self {
         Outcome {
             reply,
-            delay: None,
+            wait: None,
             drop_answer: false,
+        }
+    }
+
+    async fn wait(&mut self) {
+        match self.wait.take() {
+            Some(Wait::For(delay)) => tokio::time::sleep(delay).await,
+            Some(Wait::Until(gate)) => gate.hold().await,
+            None => {}
         }
     }
 }
@@ -133,11 +149,12 @@ fn act(
     let reply = action(world, behaviour.as_ref()).unwrap_or_else(|refusal| refusal);
     Outcome {
         reply,
-        delay: match behaviour {
-            Some(Behaviour::SlowAnswer(delay)) => Some(delay),
+        drop_answer: matches!(behaviour, Some(Behaviour::DropAnswerAfterPlacing)),
+        wait: match behaviour {
+            Some(Behaviour::SlowAnswer(delay)) => Some(Wait::For(delay)),
+            Some(Behaviour::HoldAnswer(gate)) => Some(Wait::Until(gate)),
             _ => None,
         },
-        drop_answer: matches!(behaviour, Some(Behaviour::DropAnswerAfterPlacing)),
     }
 }
 
@@ -165,6 +182,7 @@ fn claim(world: &mut World, key: &(String, String), fingerprint: &str) -> Option
         let running = Key {
             fingerprint: fingerprint.into(),
             answer: None,
+            used_at: world.now,
         };
         world.keys.insert(key.clone(), running);
         return None;
@@ -190,6 +208,33 @@ fn required_key(headers: &HeaderMap) -> Result<String, Reply> {
     }
 }
 
+/// The body with the keys of each object in one order, so that their order
+/// does not make another body. Numbers stay as they were written.
+fn canonical(text: &str) -> String {
+    if let Ok(fields) = serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(text) {
+        let fields: Vec<_> = fields
+            .iter()
+            .map(|(name, value)| format!("{name:?}:{}", canonical(value.get())))
+            .collect();
+        format!("{{{}}}", fields.join(","))
+    } else if let Ok(items) = serde_json::from_str::<Vec<Box<RawValue>>>(text) {
+        let items: Vec<_> = items.iter().map(|item| canonical(item.get())).collect();
+        format!("[{}]", items.join(","))
+    } else {
+        text.into()
+    }
+}
+
+/// Keeps the answer of a request that did something. A request refused as a
+/// whole frees its key.
+fn settle_key(world: &mut World, key: &(String, String), reply: &Reply) {
+    if !reply.is_success() {
+        world.keys.remove(key);
+    } else if let Some(known) = world.keys.get_mut(key) {
+        known.answer = Some(reply.clone());
+    }
+}
+
 /// A place or an exit: once per key.
 async fn once(
     world: Shared,
@@ -198,10 +243,10 @@ async fn once(
     body: Bytes,
     action: Action,
 ) -> Outcome {
-    let fingerprint = format!("{route}\n{}", String::from_utf8_lossy(&body));
+    let fingerprint = format!("{route}\n{}", canonical(&String::from_utf8_lossy(&body)));
     let (key, mut outcome) = {
         let mut guard = lock(&world);
-        let started = user(&guard, &headers).and_then(|token| Ok((token, required_key(&headers)?)));
+        let started = user(&guard, &headers).and_then(|user| Ok((user, required_key(&headers)?)));
         let key = match started {
             Ok(key) => key,
             Err(refusal) => return Outcome::now(refusal),
@@ -214,19 +259,8 @@ async fn once(
         });
         (key, outcome)
     };
-    if let Some(delay) = outcome.delay.take() {
-        tokio::time::sleep(delay).await;
-    }
-    // Only an answer that did something is kept; a refused key is free again.
-    let mut guard = lock(&world);
-    if outcome.reply.is_success() {
-        if let Some(known) = guard.keys.get_mut(&key) {
-            known.answer = Some(outcome.reply.clone());
-        }
-    } else {
-        guard.keys.remove(&key);
-    }
-    drop(guard);
+    outcome.wait().await;
+    settle_key(&mut lock(&world), &key, &outcome.reply);
     outcome
 }
 
@@ -260,15 +294,13 @@ async fn cancel(
         let mut outcome = {
             let mut guard = lock(&world);
             match user(&guard, &headers) {
-                Ok(token) => act(&mut guard, true, |w, _| {
-                    orders::cancel(w, &token, &id, &query)
+                Ok(user) => act(&mut guard, true, |w, behaviour| {
+                    orders::cancel(w, &user, &id, &query, behaviour)
                 }),
                 Err(refusal) => Outcome::now(refusal),
             }
         };
-        if let Some(delay) = outcome.delay.take() {
-            tokio::time::sleep(delay).await;
-        }
+        outcome.wait().await;
         outcome
     };
     finish(cut, work).await

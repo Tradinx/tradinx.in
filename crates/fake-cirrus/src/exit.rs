@@ -55,8 +55,8 @@ impl Position {
     }
 }
 
-fn read_position(world: &World, token: &str, body: &Body) -> Result<Position, Reply> {
-    let account = world.owned(token, &body.account)?.clone();
+fn read_position(world: &World, user: &str, body: &Body) -> Result<Position, Reply> {
+    let account = world.owned(user, &body.account)?.clone();
     let instrument = world
         .instruments
         .get(&body.instrument_token)
@@ -122,13 +122,13 @@ fn size(position: &Position, asked: Option<i64>) -> Result<i64, Reply> {
 
 pub fn exit(
     world: &mut World,
-    token: &str,
+    user: &str,
     body: &[u8],
     behaviour: Option<&Behaviour>,
 ) -> Result<Reply, Reply> {
     let body: Body = serde_json::from_slice(body)
         .map_err(|e| failure("malformed_json", &e.to_string(), None))?;
-    let position = read_position(world, token, &body)?;
+    let position = read_position(world, user, &body)?;
     let units = size(&position, body.quantity)?;
     let terms = Terms {
         instrument: &position.instrument,

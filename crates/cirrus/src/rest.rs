@@ -1,15 +1,15 @@
 use reqwest::Method;
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
 use tradinx_core::{AccountId, InstrumentId, Secret};
 use url::Url;
 
 use crate::error::CirrusError;
+use crate::results::{cancel_outcome, check_exit, complete};
 use crate::transport::{send, Call};
 use crate::wire::{
-    exit_body, place_body, AccountView, AmendResult, EntryOrder, ExitOrder, ExitResult,
-    InstrumentRow, OrderView, SliceResult, SliceStatus,
+    exit_body, place_body, AccountList, AccountView, EntryOrder, ExitOrder, ExitResult,
+    InstrumentRow, OrderView, Placed, SliceResult,
 };
 
 /// The API of one Cirrus address. It holds no token: each call gets one.
@@ -42,35 +42,6 @@ fn check_entry(order: &EntryOrder) -> Result<(), CirrusError> {
         return Err(invalid("the quantity must be above 0"));
     }
     Ok(())
-}
-
-/// A cancel that the broker did not take is not a success.
-fn cancel_outcome(result: AmendResult) -> Result<(), CirrusError> {
-    let parts = result
-        .split_orders
-        .iter()
-        .map(|p| (p.status, &p.message, &p.reason));
-    let all: Vec<_> = std::iter::once((result.status, &result.message, &result.reason))
-        .chain(parts)
-        .collect();
-    let text = |message: &Option<String>| message.clone().unwrap_or_default();
-    // Unknown first: with one part unknown, nothing is settled.
-    if let Some((_, message, _)) = all.iter().find(|p| p.0 == SliceStatus::Unknown) {
-        return Err(CirrusError::NoAnswer(format!(
-            "the broker may or may not have cancelled: {}",
-            text(message)
-        )));
-    }
-    match all.iter().find(|p| p.0 == SliceStatus::Rejected) {
-        Some((_, message, reason)) => Err(CirrusError::Refused {
-            status: 200,
-            code: (*reason).clone().unwrap_or_else(|| "rejected".into()),
-            message: text(message),
-            reason: (*reason).clone(),
-            retry_after_ms: result.retry_after_ms,
-        }),
-        None => Ok(()),
-    }
 }
 
 impl Cirrus {
@@ -117,11 +88,7 @@ impl Cirrus {
     }
 
     pub async fn accounts(&self, token: &Secret) -> Result<Vec<AccountView>, CirrusError> {
-        #[derive(Deserialize)]
-        struct List {
-            items: Vec<AccountView>,
-        }
-        let list: List = self.get(token, self.url(&["v1", "accounts"])?).await?;
+        let list: AccountList = self.get(token, self.url(&["v1", "accounts"])?).await?;
         Ok(list.items)
     }
 
@@ -137,21 +104,19 @@ impl Cirrus {
         self.get(token, url).await
     }
 
-    /// One result per slice: each status must be looked at.
+    /// One result per slice: each status must be looked at. There is at least
+    /// one for every order and account; where Cirrus gave none it is
+    /// `Unknown`.
     pub async fn place(
         &self,
         token: &Secret,
         key: &str,
         orders: &[EntryOrder],
     ) -> Result<Vec<SliceResult>, CirrusError> {
-        #[derive(Deserialize)]
-        struct Placed {
-            results: Vec<SliceResult>,
-        }
         orders.iter().try_for_each(check_entry)?;
         let url = self.url(&["v1", "orders"])?;
         let placed: Placed = self.post(token, key, url, place_body(orders)).await?;
-        Ok(placed.results)
+        complete(orders, placed.results)
     }
 
     /// Each slice status in the result must be looked at.
@@ -165,11 +130,12 @@ impl Cirrus {
             return Err(invalid("the quantity must be above 0"));
         }
         let url = self.url(&["v1", "positions", "exit"])?;
-        self.post(token, key, url, exit_body(exit)).await
+        check_exit(self.post(token, key, url, exit_body(exit)).await?)
     }
 
     /// Finds an order of today by broker ID, order tag or client tag. None
-    /// means the account's order book does not have it now.
+    /// means the account's order book does not have it now. It is no proof
+    /// that nothing was placed: an order can show up later.
     pub async fn order(
         &self,
         token: &Secret,
@@ -188,18 +154,25 @@ impl Cirrus {
         }
     }
 
+    /// `units` are those still open, which some brokers need. `Ok` means the
+    /// broker took the cancel of every part of the order.
     pub async fn cancel(
         &self,
         token: &Secret,
         account: &AccountId,
         instrument: &InstrumentId,
         order_id: &str,
+        units: i64,
     ) -> Result<(), CirrusError> {
         check_order_id(order_id)?;
+        if units <= 0 {
+            return Err(invalid("the open units must be above 0"));
+        }
         let mut url = self.url(&["v1", "orders", order_id])?;
         url.query_pairs_mut()
             .append_pair("account", &account.0)
-            .append_pair("instrument_token", &instrument.0);
+            .append_pair("instrument_token", &instrument.0)
+            .append_pair("quantity", &units.to_string());
         let call = Call {
             method: Method::DELETE,
             url,

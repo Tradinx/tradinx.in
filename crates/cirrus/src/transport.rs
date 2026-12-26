@@ -12,13 +12,14 @@ use tradinx_core::Secret;
 use url::{Host, Url};
 
 use crate::error::CirrusError;
+use crate::wire::ErrorBody;
 
 /// Larger answers are not read.
 const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
 
 /// The server errors that say nothing was done. After any other one an order
 /// may be at the broker, for example `broker_outcome_unknown`.
-const NOTHING_DONE: [&str; 6] = [
+pub const NOTHING_DONE: [&str; 6] = [
     "service_unavailable",
     "unavailable",
     "instruments_unavailable",
@@ -43,14 +44,16 @@ impl Default for Timeouts {
     }
 }
 
-/// The HTTP client to give to `Cirrus::new`. It follows no redirect and sends
-/// nothing a second time by itself.
+/// The HTTP client to give to `Cirrus::new`. It follows no redirect, sends
+/// nothing a second time by itself and uses no proxy, so a token never passes
+/// through one, not even for this machine.
 pub fn http_client(timeouts: Timeouts) -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(timeouts.connect)
         .timeout(timeouts.total)
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
+        .no_proxy()
         .build()
 }
 
@@ -72,14 +75,6 @@ struct Envelope<T> {
 struct ErrorEnvelope {
     status: String,
     error: ErrorBody,
-}
-
-#[derive(Deserialize)]
-struct ErrorBody {
-    code: String,
-    message: String,
-    reason: Option<String>,
-    retry_after_ms: Option<u64>,
 }
 
 /// Plain HTTP would show the token, so it is only for this machine.
@@ -149,6 +144,20 @@ async fn read_body(mut response: Response) -> Result<Vec<u8>, CirrusError> {
     Ok(body)
 }
 
+/// Cirrus may repeat the token anywhere in an answer, so it is taken out of
+/// the whole text before anything is read from it.
+fn redact(body: Vec<u8>, token: &Secret) -> Vec<u8> {
+    let secret = token.expose();
+    if secret.is_empty() {
+        return body;
+    }
+    match String::from_utf8(body) {
+        Ok(text) => text.replace(secret, "***").into_bytes(),
+        // Not JSON, so nothing of it is kept.
+        Err(_) => Vec::new(),
+    }
+}
+
 fn no_answer(why: String) -> CirrusError {
     CirrusError::NoAnswer(why)
 }
@@ -166,29 +175,20 @@ fn read_success<T: DeserializeOwned>(status: StatusCode, body: &[u8]) -> Result<
 }
 
 /// A refusal needs the error shape: a proxy's own page proves nothing.
-fn read_failure(
-    status: StatusCode,
-    wait_seconds: Option<u64>,
-    body: &[u8],
-    token: &Secret,
-) -> CirrusError {
+fn read_failure(status: StatusCode, wait_seconds: Option<u64>, body: &[u8]) -> CirrusError {
     let error = match serde_json::from_slice::<ErrorEnvelope>(body) {
         Ok(envelope) if envelope.status == "error" => envelope.error,
         _ => return no_answer(format!("{status} without an error answer")),
     };
-    let message = match token.expose() {
-        "" => error.message,
-        secret => error.message.replace(secret, "***"),
-    };
     let is_refusal = status.is_client_error()
         || (status.is_server_error() && NOTHING_DONE.contains(&error.code.as_str()));
     if !is_refusal {
-        return no_answer(format!("{status} {}: {message}", error.code));
+        return no_answer(format!("{status} {}: {}", error.code, error.message));
     }
     CirrusError::Refused {
         status: status.as_u16(),
         code: error.code,
-        message,
+        message: error.message,
         reason: error.reason,
         retry_after_ms: error
             .retry_after_ms
@@ -220,10 +220,10 @@ pub(crate) async fn send<T: DeserializeOwned>(
         .get(RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse().ok());
-    let body = read_body(response).await?;
+    let body = redact(read_body(response).await?, call.token);
     if status.is_success() {
         read_success(status, &body)
     } else {
-        Err(read_failure(status, wait_seconds, &body, call.token))
+        Err(read_failure(status, wait_seconds, &body))
     }
 }

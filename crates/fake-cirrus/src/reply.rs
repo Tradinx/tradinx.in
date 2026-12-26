@@ -1,8 +1,12 @@
 //! The envelope of every answer, and the status of each error code.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use serde_json::Value;
 
 /// The wait named with `rate_limited`.
 const RETRY_AFTER_MS: u64 = 1000;
@@ -55,21 +59,32 @@ pub fn success(data: impl Serialize) -> Reply {
     to_reply(200, &envelope)
 }
 
-fn status_of(code: &str) -> u16 {
-    match code {
-        "malformed_json" | "invalid_query" | "idempotency_key_required" => 400,
-        "invalid_idempotency_key" => 400,
-        "unauthorized" => 401,
-        "forbidden" => 403,
-        "account_not_found" | "instrument_not_found" | "order_not_found" => 404,
-        "rate_limited" => 429,
-        "broker_refused" => 502,
-        "service_unavailable" | "unavailable" | "instruments_unavailable" => 503,
-        "broker_outcome_unknown" => 504,
-        "invalid_request" | "idempotency_key_reused" | "stale_quote" => 422,
-        "partial_lot_position" | "exit_already_working" => 422,
-        _ => 409,
-    }
+/// The parts of the public description the client uses, with the status of
+/// every error code.
+fn contract() -> &'static Value {
+    static CONTRACT: OnceLock<Value> = OnceLock::new();
+    CONTRACT.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../contract/cirrus.json")).expect("contract file")
+    })
+}
+
+/// Panics for a code the API does not have.
+pub fn status_of(code: &str) -> u16 {
+    static STATUSES: OnceLock<HashMap<String, u16>> = OnceLock::new();
+    let statuses = STATUSES.get_or_init(|| {
+        serde_json::from_value(contract()["error_statuses"].clone()).expect("error statuses")
+    });
+    *statuses
+        .get(code)
+        .unwrap_or_else(|| panic!("the API has no error code {code}"))
+}
+
+/// Panics for a slice reason the API does not have.
+pub fn check_slice_reason(reason: &str) {
+    let known = contract()["schemas"]["SliceReason"]["enum"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(|one| one == reason));
+    assert!(known, "the API has no slice reason {reason}");
 }
 
 pub fn failure(code: &str, message: &str, field: Option<&str>) -> Reply {
