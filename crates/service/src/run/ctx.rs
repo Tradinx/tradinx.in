@@ -43,6 +43,10 @@ pub struct Timings {
     pub login_wait: Duration,
     /// Before the next try of a call that did nothing. Cirrus can ask for more.
     pub retry_wait: Duration,
+    /// How long an entry waits to know its market while every market is open.
+    pub market_wait: Duration,
+    /// How long nobody asks again for a market after a failure.
+    pub market_retry: Duration,
 }
 
 impl Default for Timings {
@@ -55,6 +59,8 @@ impl Default for Timings {
             cancel_later: Duration::from_secs(30),
             login_wait: Duration::from_secs(3),
             retry_wait: Duration::from_secs(1),
+            market_wait: Duration::from_secs(1),
+            market_retry: Duration::from_secs(5),
         }
     }
 }

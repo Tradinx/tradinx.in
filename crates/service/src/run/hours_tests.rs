@@ -82,7 +82,6 @@ fn each_market_has_its_hours() {
             SUMMER,
             LATE_IN_SUMMER,
         ),
-        (market("MCX", "FUTCOM", "COTTON", ""), WINTER, DAY),
     ] {
         for purpose in [Entry, Exit] {
             assert_hours(Some(&market), purpose, day, hours);
@@ -116,6 +115,18 @@ fn what_is_not_known_is_short_for_an_entry_and_long_for_an_exit() {
     ] {
         assert_hours(market.as_ref(), Entry, WINTER, entry);
         assert_hours(market.as_ref(), Exit, WINTER, exit);
+    }
+}
+
+/// Contracts on an index trade late too, and new commodities appear.
+#[test]
+fn a_commodity_that_is_not_in_the_list_is_not_known_for_sure() {
+    for underlying in ["COTTON", "BULLDEX", ""] {
+        let market = market("MCX", "FUTCOM", underlying, "");
+        for (day, late) in [(WINTER, LATE), (SUMMER, LATE_IN_SUMMER)] {
+            assert_hours(Some(&market), Entry, day, DAY);
+            assert_hours(Some(&market), Exit, day, late);
+        }
     }
 }
 

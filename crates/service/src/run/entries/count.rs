@@ -43,10 +43,12 @@ async fn count_once(ctx: &Ctx, copy_id: &str, answer: Option<&Answer>) -> Result
         return Ok(before);
     }
     let book = book_of(ctx, &before).await?;
+    let is_of_this_book = ctx.store.is_of_current_book(&ctx.user, &before).await?;
     let instrument = &before.key.instrument;
     let situation = Situation {
         copy: &before,
         book: &book,
+        is_of_this_book,
         setup: setup.as_ref(),
         multiplier: ctx.known.multiplier(&before.follower, instrument),
         now,

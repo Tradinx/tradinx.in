@@ -57,6 +57,19 @@ impl Store {
         self.one_copy(by_id(user, id)).await
     }
 
+    /// True when the copy was given by the book that the setup has now, and not
+    /// before the setup was last turned on. Ask after the book was read.
+    pub async fn is_of_current_book(&self, user: &str, copy: &Copy) -> Result<bool, StoreError> {
+        let (copies, books) = (self.copies(), self.books());
+        let rows = limited(async {
+            let row = copies.find_one(by_id(user, &copy.id)).await?;
+            let book = books.find_one(by_id(user, &copy.setup_id)).await?;
+            Ok(row.zip(book))
+        });
+        let (row, book) = rows.await?.ok_or(StoreError::NotFound)?;
+        Ok(row.version > book.began_at)
+    }
+
     /// The copy whose orders carry this tag, in whatever state it is.
     pub async fn copy_by_tag(&self, user: &str, tag: &str) -> Result<Option<Copy>, StoreError> {
         self.one_copy(doc! { "user": user, "copy.client_tag": tag })

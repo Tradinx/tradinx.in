@@ -2,11 +2,12 @@
 //! memory only: after a restart the first snapshots bring all of it again.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use rust_decimal::Decimal;
+use tokio::sync::OwnedMutexGuard;
 use tradinx_cirrus::{OrderData, PositionRow};
 use tradinx_core::{AccountId, InstrumentId};
 
@@ -21,6 +22,18 @@ struct Cancels {
     last_at: DateTime<Utc>,
 }
 
+/// The reads of the order book of one account.
+#[derive(Default)]
+struct Reads {
+    /// Held while one is running.
+    running: Arc<tokio::sync::Mutex<()>>,
+    /// When the last timed one began.
+    began_at: Option<DateTime<Utc>>,
+}
+
+/// Keep it until the read is over.
+pub type Reading = OwnedMutexGuard<()>;
+
 /// The rows of one account, by order tag.
 type Rows = BTreeMap<String, OrderData>;
 
@@ -31,7 +44,7 @@ struct Inner {
     /// Client tags whose orders could not be counted yet.
     uncounted: BTreeMap<AccountId, BTreeSet<String>>,
     cancels: BTreeMap<String, Cancels>,
-    read_at: BTreeMap<AccountId, DateTime<Utc>>,
+    reads: BTreeMap<AccountId, Reads>,
     /// Entries that were given up.
     given_up: BTreeSet<String>,
 }
@@ -125,16 +138,29 @@ impl Known {
         self.inner().given_up.insert(copy_id.to_string())
     }
 
-    /// True when the order book of the account was not read for this long, and
-    /// then it counts as read now.
-    pub fn read_now(&self, account: &AccountId, every: Duration, now: DateTime<Utc>) -> bool {
+    /// None while the order book of the account is being read.
+    pub fn read_alone(&self, account: &AccountId) -> Option<Reading> {
         let mut inner = self.inner();
-        let read_at = inner.read_at.get(account);
-        if read_at.is_some_and(|at| !has_passed(*at, every, now)) {
-            return false;
+        let reads = inner.reads.entry(account.clone()).or_default();
+        reads.running.clone().try_lock_owned().ok()
+    }
+
+    /// None also when the last read that was asked for here began less than
+    /// `every` ago.
+    pub fn read_now(
+        &self,
+        account: &AccountId,
+        every: Duration,
+        now: DateTime<Utc>,
+    ) -> Option<Reading> {
+        let reading = self.read_alone(account)?;
+        let mut inner = self.inner();
+        let reads = inner.reads.entry(account.clone()).or_default();
+        if reads.began_at.is_some_and(|at| !has_passed(at, every, now)) {
+            return None;
         }
-        inner.read_at.insert(account.clone(), now);
-        true
+        reads.began_at = Some(now);
+        Some(reading)
     }
 }
 

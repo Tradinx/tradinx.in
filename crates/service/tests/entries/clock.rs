@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use mongodb::bson::doc;
 use serde_json::json;
-use tradinx_core::{CopyState, FollowerState, Side, SkipReason};
+use tradinx_core::{CopyState, FollowerState, SkipReason};
 use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::desk::*;
@@ -87,24 +87,6 @@ async fn an_entry_that_gets_too_old_during_a_forced_refresh_is_not_sent_again() 
     assert_eq!((desk.requests().len(), desk.waiting().await), (2, 0));
 }
 
-#[tokio::test]
-async fn an_entry_that_gets_too_old_while_its_instrument_is_read_is_not_sent() {
-    let desk = Desk::new("slow_instrument", &["F1"]).await;
-    let copies = desk.buy(75).await;
-    let gate = Gate::new();
-    desk.fake().script(Behaviour::HoldRead(gate.clone()));
-
-    let (sent, ()) = tokio::join!(desk.send(&copies), async {
-        gate.reached().await;
-        desk.pass(TOO_LONG).await;
-        gate.open();
-    });
-
-    assert_eq!(states(&sent), [CopyState::Skipped]);
-    assert_eq!(sent[0].reason, Some(SkipReason::TooLate));
-    assert_eq!(desk.requests().len(), 0);
-}
-
 /// The save takes long. F1 allows 10 seconds and the others a minute, so they
 /// go without it, and not under the key of all.
 #[tokio::test]
@@ -136,19 +118,6 @@ async fn an_entry_that_gets_too_old_while_it_is_saved_is_not_sent() {
     let ends: BTreeSet<_> = desk.requests().iter().map(key_end).collect();
     assert_eq!(ends, BTreeSet::from(["-e2".into(), "-e3".into()]));
     assert_eq!((desk.fake().placed(), desk.waiting().await), (2, 2));
-}
-
-#[tokio::test]
-async fn an_instrument_is_read_once_for_all_followers_and_fills() {
-    let desk = Desk::new("one_lookup", &["F1", "F2", "F3"]).await;
-    let first = desk.buy(75).await;
-    let second = desk.lead("2", Side::Buy, 150).await;
-
-    let sent = desk.send(&[first, second].concat()).await;
-    desk.send(&desk.lead("3", Side::Buy, 75).await).await;
-
-    assert_eq!(states(&sent), [CopyState::Sent; 6]);
-    assert_eq!(desk.lookups(), 1);
 }
 
 /// Cirrus asks for a pause that no clock can hold.

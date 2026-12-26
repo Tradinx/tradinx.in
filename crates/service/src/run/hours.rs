@@ -169,8 +169,8 @@ impl Market {
         };
         match self.underlying.as_deref() {
             Some(symbol) if LATE_UNDERLYINGS.contains(&symbol) => vec![late],
-            Some(_) => vec![COMMODITIES],
-            None => vec![COMMODITIES, late],
+            // Contracts on an index trade late too, and new ones appear.
+            _ => vec![COMMODITIES, late],
         }
     }
 }

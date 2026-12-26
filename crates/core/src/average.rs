@@ -12,6 +12,9 @@ use crate::copy::{Copy, CopyKind};
 ///
 /// `filled_on` is the day the units filled on. A row that has moved to a later
 /// day counts from its last close, so only its average changes then.
+///
+/// After several entries and a part that was closed, the average can end a
+/// little off (100 instead of 100.5). The day's total is still right.
 pub fn on_average_changed(
     book: &Book,
     copy: &Copy,

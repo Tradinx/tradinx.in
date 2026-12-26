@@ -4,7 +4,7 @@ use chrono::TimeDelta;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_cirrus::OrderData;
-use tradinx_core::{Book, Copy, CopyState, Side};
+use tradinx_core::{Book, Copy, CopyState, LeadOrder, OrderState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::desk::*;
@@ -105,5 +105,34 @@ async fn a_newer_book_does_not_take_the_average_of_an_older_entry() {
         .await;
 
     assert_eq!(desk.copy(&copy.id).await.average_price, Some(dec!(99)));
+    assert_eq!(desk.book().await.held, held);
+}
+
+/// The same while the lead's order goes on filling in the new book.
+#[tokio::test]
+async fn an_order_that_goes_on_in_a_newer_book_does_not_take_an_older_average() {
+    let desk = Desk::new("average_goes_on", &["F1"]).await;
+    let half = LeadOrder {
+        state: OrderState::PartiallyFilled,
+        ..lead_order("1", Side::Buy, 75)
+    };
+    let copies = desk.step(&half).await.copies;
+    let old = desk.send(&copies).await.remove(0);
+    let row = desk.rows("F1").await.remove(0);
+    desk.update("F1", with_average(&row, None, 0)).await;
+    let version = desk.book().await.version;
+    let fresh = Book::begin("S1", &[half], &[(key(INSTRUMENT), 75)]);
+    let (store, setup) = (&desk.ctx.store, desk.setup().await);
+    let begun = store.create_book(&desk.lease, USER, &setup, Some(version), &fresh);
+    begun.await.unwrap();
+    desk.send(&desk.lead("1", Side::Buy, 150).await).await;
+    desk.snapshot("F1").await;
+    let held = desk.book().await.held;
+    assert_eq!((held[0].units, held[0].average_price), (75, LIMIT));
+
+    desk.update("F1", with_average(&row, Some(dec!(99)), 1))
+        .await;
+
+    assert_eq!(desk.copy(&old.id).await.average_price, Some(dec!(99)));
     assert_eq!(desk.book().await.held, held);
 }

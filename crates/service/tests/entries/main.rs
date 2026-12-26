@@ -13,6 +13,7 @@ mod desk;
 mod feed;
 mod late;
 mod live;
+mod lookups;
 mod markets;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]

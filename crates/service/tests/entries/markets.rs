@@ -7,11 +7,11 @@ use tradinx_fake_cirrus::{Behaviour, FakeInstrument};
 use crate::desk::*;
 
 /// The desk opens at 10:30.
-const fn until(hour: u64, minute: u64) -> u64 {
+pub const fn until(hour: u64, minute: u64) -> u64 {
     (hour * 60 + minute - (10 * 60 + 30)) * 60
 }
 
-fn instrument(id: &str, exchange: &str, kind: &str, underlying: &str) -> FakeInstrument {
+pub fn instrument(id: &str, exchange: &str, kind: &str, underlying: &str) -> FakeInstrument {
     let is_contract = kind.starts_with("FUT") || kind.starts_with("OPT");
     FakeInstrument {
         exchange: exchange.into(),

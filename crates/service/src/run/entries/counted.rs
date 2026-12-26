@@ -18,6 +18,8 @@ const PRICE_MOVED: &str = "Price moved";
 pub struct Situation<'a> {
     pub copy: &'a Copy,
     pub book: &'a Book,
+    /// False when the setup was turned on again after the entry was given.
+    pub is_of_this_book: bool,
     /// None when it was deleted.
     pub setup: Option<&'a Setup>,
     /// The factor of the contract's price.
@@ -142,22 +144,15 @@ impl Situation<'_> {
         on_copy_filled(self.book, self.copy, units, average, self.multiplier, day)
     }
 
-    /// The book with another average of the units that it has counted.
+    /// The book with another average of the units that it has counted. A book
+    /// that began after the entry has not counted them.
     fn corrected(&self, after: &Copy) -> Option<Book> {
         let average = after.average_price?;
-        if after.average_price == self.copy.average_price || !self.is_of_this_book() {
+        if after.average_price == self.copy.average_price || !self.is_of_this_book {
             return None;
         }
         let day = india::day(self.copy.sent_at.unwrap_or(self.copy.created_at));
         Some(on_average_changed(self.book, self.copy, average, day))
-    }
-
-    /// A book that began later has other units, and knows the lead's order only
-    /// as one from before its start.
-    fn is_of_this_book(&self) -> bool {
-        let mut orders = self.book.lead_orders.iter();
-        let found = orders.find(|(id, _)| *id == self.copy.lead_order_id);
-        found.is_some_and(|(_, order)| order.opened_units > 0)
     }
 
     /// It has ended in the book, so no exit of the lead's closes since then

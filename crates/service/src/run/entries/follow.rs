@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use futures_util::future::join_all;
+use futures_util::future::{join, join_all};
 use tradinx_core::{AccountId, Copy, CopyKind, CopyState, SkipReason};
 
 use super::super::known::has_passed;
@@ -37,15 +37,10 @@ pub async fn follow_entries(ctx: &Ctx, account: &AccountId, is_feed_ready: bool)
         }
     };
     let entries: Vec<_> = copies.into_iter().filter(is_followed).collect();
-    if !is_feed_ready && !entries.is_empty() {
-        read_when_due(ctx, account).await;
-    }
-    join_all(entries.iter().map(|copy| async move {
-        if let Err(error) = follow_one(ctx, copy).await {
-            tracing::error!(copy = copy.id, %error, "an entry was not followed");
-        }
-    }))
-    .await;
+    let is_read = !is_feed_ready && !entries.is_empty() && read_when_due(ctx, account).await;
+    let (lost, others): (Vec<_>, Vec<_>) = entries.iter().partition(|copy| is_lost(ctx, copy));
+    let others = others.into_iter().map(|copy| follow_one(ctx, copy));
+    join(join_all(others), give_up_all(ctx, account, &lost, is_read)).await;
 }
 
 /// An entry that may have been placed and is not over.
@@ -54,27 +49,41 @@ fn is_followed(copy: &Copy) -> bool {
     is_entry && matches!(copy.state, CopyState::Sent | CopyState::Unknown)
 }
 
-async fn read_when_due(ctx: &Ctx, account: &AccountId) {
+/// True when the order book was read now. An account never has two of these
+/// reads at the same time.
+async fn read_when_due(ctx: &Ctx, account: &AccountId) -> bool {
     let (every, now) = (ctx.timings.read_every, ctx.clock.now());
-    if ctx.known.read_now(account, every, now) {
-        read_orders(ctx, account).await;
+    let Some(_reading) = ctx.known.read_now(account, every, now) else {
+        return false;
+    };
+    read_orders(ctx, account).await;
+    true
+}
+
+async fn follow_one(ctx: &Ctx, copy: &Copy) {
+    if let Err(error) = cancel_unwanted(ctx, copy).await {
+        tracing::error!(copy = copy.id, %error, "an entry was not followed");
     }
 }
 
-async fn follow_one(ctx: &Ctx, copy: &Copy) -> Result<(), StoreError> {
+async fn cancel_unwanted(ctx: &Ctx, copy: &Copy) -> Result<(), StoreError> {
     // The reads before this may have ended it.
     let copy = find(ctx, &copy.id).await?;
     if !is_followed(&copy) {
         return Ok(());
     }
     let open = open_orders(ctx, &copy);
-    if !open.is_empty() {
-        return cancel_when_due(ctx, &copy, &open).await;
+    match open.is_empty() {
+        true => Ok(()),
+        false => cancel_when_due(ctx, &copy, &open).await,
     }
-    if copy.state == CopyState::Sent && is_older(ctx, &copy, ctx.timings.lost) {
-        return give_up(ctx, &copy).await;
-    }
-    Ok(())
+}
+
+/// True when nobody has seen all orders of an entry for too long.
+fn is_lost(ctx: &Ctx, copy: &Copy) -> bool {
+    copy.state == CopyState::Sent
+        && is_older(ctx, copy, ctx.timings.lost)
+        && open_orders(ctx, copy).is_empty()
 }
 
 fn open_orders(ctx: &Ctx, copy: &Copy) -> Vec<OpenOrder> {
@@ -110,7 +119,11 @@ async fn cancel_when_due(ctx: &Ctx, copy: &Copy, open: &[OpenOrder]) -> Result<(
         ctx.tell(copy, NoticeKind::StillOpen);
     }
     if !cancel(ctx, copy, open).await {
-        read_orders(ctx, &copy.follower).await;
+        // A read that is running already serves as well. If it was too early,
+        // the next cancel fails too and asks again.
+        if let Some(_reading) = ctx.known.read_alone(&copy.follower) {
+            read_orders(ctx, &copy.follower).await;
+        }
     }
     Ok(())
 }
@@ -137,11 +150,24 @@ async fn cancel_one(ctx: &Ctx, copy: &Copy, order: &OpenOrder) -> bool {
     result.is_ok()
 }
 
+/// Gives up the entries of one account that are lost, after one last look,
+/// because the feed may have missed them. When it is too early for a look, the
+/// next call does it. `is_read` says that this call has looked already.
+async fn give_up_all(ctx: &Ctx, account: &AccountId, lost: &[&Copy], is_read: bool) {
+    if lost.is_empty() || !(is_read || read_when_due(ctx, account).await) {
+        return;
+    }
+    join_all(lost.iter().map(|copy| async move {
+        if let Err(error) = give_up(ctx, copy).await {
+            tracing::error!(copy = copy.id, %error, "an entry was not given up");
+        }
+    }))
+    .await;
+}
+
 /// After this the entry no longer holds up an exit. Its orders are still looked
 /// for until the end of the day.
 async fn give_up(ctx: &Ctx, copy: &Copy) -> Result<(), StoreError> {
-    // One last look, because the feed may have missed it.
-    read_orders(ctx, &copy.follower).await;
     let copy = find(ctx, &copy.id).await?;
     if copy.state != CopyState::Sent || !open_orders(ctx, &copy).is_empty() {
         return Ok(());
