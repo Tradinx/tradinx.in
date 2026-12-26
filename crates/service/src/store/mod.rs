@@ -110,6 +110,10 @@ impl Store {
         let open = doc! { "user": 1, "state": 1, "created_at": 1 };
         let open = index(open, IndexOptions::default());
         self.copies().create_index(open).await?;
+        for field in ["copy.client_tag", "copy.fill_id"] {
+            let by_field = index(doc! { "user": 1, field: 1 }, IndexOptions::default());
+            self.copies().create_index(by_field).await?;
+        }
         let counted = doc! { "user": 1, "lead": 1, "created_at": 1 };
         let counted = index(counted, IndexOptions::default());
         self.fills().create_index(counted).await?;

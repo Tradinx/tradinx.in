@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use common::*;
 use rust_decimal_macros::dec;
-use tradinx_cirrus::{Cirrus, CirrusError, OrderView, SliceResult, SliceStatus};
+use tradinx_cirrus::{Cirrus, CirrusError, OrderData, SliceResult, SliceStatus};
 use tradinx_core::{AccountId, InstrumentId, OrderState, Product, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeAccount, FakeCirrus, FakeInstrument, Settlement};
 
@@ -17,7 +17,7 @@ async fn place(cirrus: &Cirrus, key: &str) -> SliceResult {
     cirrus.place(&token(), key, &order).await.unwrap().remove(0)
 }
 
-async fn find(cirrus: &Cirrus) -> Option<OrderView> {
+async fn find(cirrus: &Cirrus) -> Option<OrderData> {
     let account = AccountId("F1".into());
     cirrus.order(&token(), &account, TAG).await.unwrap()
 }

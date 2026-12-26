@@ -4,6 +4,7 @@
 
 mod control;
 mod exit;
+mod feed;
 mod gate;
 mod model;
 mod number;
@@ -12,8 +13,11 @@ mod orders;
 mod place;
 mod reply;
 mod routes;
+mod rows;
 mod script;
 mod server;
+mod socket;
+mod stream;
 mod world;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,9 +29,10 @@ use tradinx_core::{Product, Side};
 use url::Url;
 
 pub use gate::Gate;
-pub use model::{FakeAccount, FakeInstrument, FakeOrder, Recorded, Settlement};
+pub use model::{FakeAccount, FakeInstrument, FakeOrder, Recorded, Settlement, Split};
 pub use script::Behaviour;
 use server::Server;
+pub use stream::Sent;
 use world::World;
 
 type Shared = Arc<Mutex<World>>;
@@ -99,6 +104,14 @@ impl FakeCirrus {
         lock(&self.world)
     }
 
+    /// Changes something at the broker, and tells the streams.
+    fn change<T>(&self, change: impl FnOnce(&mut World) -> T) -> T {
+        let mut world = self.world();
+        let result = change(&mut world);
+        world.publish();
+        result
+    }
+
     /// Lets this made-up access token sign in as the user. A user is a name
     /// with any number of tokens; accounts, orders and keys belong to the name.
     pub fn add_token(&self, user: &str, token: &str) {
@@ -133,8 +146,10 @@ impl FakeCirrus {
         quantity: i64,
         price: Decimal,
     ) -> String {
-        self.world()
-            .lead_fill(account, instrument, product, side, quantity, price)
+        let mut world = self.world();
+        let id = world.lead_fill(account, instrument, product, side, quantity, price);
+        world.publish();
+        id
     }
 
     /// What happens to a later request. See `Behaviour`.
@@ -151,17 +166,17 @@ impl FakeCirrus {
 
     /// Settles an order that an `UnknownSlice` left open.
     pub fn settle(&self, order_tag: &str, settlement: Settlement) {
-        self.world().settle(order_tag, settlement);
+        self.change(|world| world.settle(order_tag, settlement));
     }
 
     /// The broker rejects a working order after it had accepted it.
     pub fn reject(&self, order_tag: &str) {
-        self.world().reject(order_tag);
+        self.change(|world| world.reject(order_tag));
     }
 
     /// Fills up to this many more units of a working order.
     pub fn fill(&self, order_tag: &str, units: i64) {
-        self.world().fill_later(order_tag, units);
+        self.change(|world| world.fill_later(order_tag, units));
     }
 
     /// The next lookups of this order answer 404.

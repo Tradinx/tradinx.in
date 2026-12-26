@@ -52,6 +52,13 @@ impl Store {
         Ok(rows.into_iter().map(|row| row.setup).collect())
     }
 
+    pub async fn setup(&self, user: &str, setup_id: &str) -> Result<Option<Setup>, StoreError> {
+        let setups = self.setup_rows();
+        let find = setups.find_one(by_id(user, setup_id));
+        let row = limited(async { find.await }).await?;
+        Ok(row.map(|row| row.setup))
+    }
+
     /// Deletes a setup that is off and frees its accounts. `setup` is what the
     /// caller read. One that does not exist counts as deleted. The book stays,
     /// because books are only changed under the lease.

@@ -20,7 +20,7 @@ use crate::reply::{failure, Reply};
 use crate::script::{take, Behaviour, Kind};
 use crate::server::Cut;
 use crate::world::{Key, World};
-use crate::{exit, lock, oauth, orders, place, Shared};
+use crate::{exit, lock, oauth, orders, place, socket, Shared};
 
 /// Larger bodies are not read.
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -33,6 +33,8 @@ pub fn router(world: Shared, base: Url) -> Router {
         .route("/v1/user/profile", get(profile))
         .route("/v1/accounts", get(accounts))
         .route("/v1/instruments/{id}", get(instrument))
+        .route("/v1/portfolio/{kind}", get(portfolio))
+        .route("/v1/stream", get(socket::open))
         .route("/v1/orders", post(place_orders))
         .route("/v1/orders/{id}", get(order).delete(cancel))
         .route("/v1/positions/exit", post(exit_position))
@@ -113,6 +115,18 @@ async fn order(
     })
 }
 
+async fn portfolio(
+    State(world): State<Shared>,
+    Path(kind): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Reply {
+    let query = query_pairs(query);
+    read(&world, &headers, |w, user| {
+        orders::books(w, user, &kind, &query)
+    })
+}
+
 /// What stands between a finished request and its answer.
 enum Wait {
     For(Duration),
@@ -156,6 +170,8 @@ fn act(
         return Outcome::now(failure(code, &message, None));
     }
     let reply = action(world, behaviour.as_ref()).unwrap_or_else(|refusal| refusal);
+    // The feed can be faster than the answer.
+    world.publish();
     Outcome {
         reply,
         drop_answer: matches!(

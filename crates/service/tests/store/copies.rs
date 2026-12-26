@@ -1,10 +1,12 @@
 use chrono::TimeDelta;
 use rust_decimal_macros::dec;
 use tradinx::store::{Lease, StoreError};
-use tradinx_core::{on_copy_filled, Book, Copy, CopyState};
+use tradinx_core::{on_copy_filled, Book, Copy, CopyState, Setup, SetupState, Step};
 
 use crate::mongo::TestDb;
-use crate::samples::{copy, now, save, saved_book, step, turned_on, USER};
+use crate::samples::{
+    copy, fill, full_copy, now, running, save, saved_book, step, turned_on, USER,
+};
 
 /// A step with two copies is saved. Gives the book after it and one copy.
 async fn with_copies(name: &str) -> (TestDb, Lease, Book, Vec<Copy>) {
@@ -159,4 +161,151 @@ async fn two_saves_of_one_copy_at_the_same_moment_take_effect_once() {
         assert_eq!(units, kept.filled_units, "the book and the copy agree");
         (book, before) = (after, kept);
     }
+}
+
+fn tagged(copy: &Copy, state: CopyState) -> Copy {
+    Copy {
+        state,
+        client_tag: Some(format!("tdx-{}", copy.id)),
+        ..copy.clone()
+    }
+}
+
+fn ids(copies: &[Copy]) -> Vec<&str> {
+    copies.iter().map(|copy| copy.id.as_str()).collect()
+}
+
+/// In any state, because an order can fill after it was given up.
+#[tokio::test]
+async fn a_copy_is_found_by_its_id_and_by_its_client_tag() {
+    let (db, lease, _, copies) = with_copies("by_tag").await;
+    let store = &db.store;
+    assert_eq!(
+        store.copy(USER, &copies[0].id).await,
+        Ok(Some(copies[0].clone()))
+    );
+    assert_eq!(store.copy("U2", &copies[0].id).await, Ok(None));
+
+    for state in [CopyState::Sent, CopyState::Skipped, CopyState::Copied] {
+        let before = store.copy(USER, &copies[0].id).await.unwrap().unwrap();
+        let after = tagged(&before, state);
+        let saved = store.save_copy(&lease, USER, &before, &after, None);
+        saved.await.unwrap();
+        let tag = after.client_tag.clone().unwrap();
+        assert_eq!(store.copy_by_tag(USER, &tag).await, Ok(Some(after)));
+        assert_eq!(store.copy_by_tag("U2", &tag).await, Ok(None));
+    }
+    assert_eq!(store.copy_by_tag(USER, "tdx-other").await, Ok(None));
+}
+
+#[tokio::test]
+async fn the_entries_of_a_fill_keep_their_order() {
+    let (db, lease, book) = turned_on("entries_of").await;
+    let entry = |name: &str| Copy {
+        fill_id: "f1".to_string(),
+        ..copy(name)
+    };
+    let first = Step {
+        copies: vec![
+            Copy {
+                fill_id: "f1".to_string(),
+                ..full_copy("exit")
+            },
+            entry("z"),
+            entry("a"),
+        ],
+        ..step(&book, "f1", 15)
+    };
+    save(&db, &lease, &first).await;
+    let book = saved_book(&db).await;
+    save(&db, &lease, &step(&book, "f2", 25)).await;
+    // One that is given later for the same fill comes last.
+    let book = saved_book(&db).await;
+    let late = Step {
+        fill: None,
+        copies: vec![entry("0-end")],
+        ..step(&book, "f3", 25)
+    };
+    save(&db, &lease, &late).await;
+
+    let entries = db.store.entries_of(USER, "f1").await.unwrap();
+
+    assert_eq!(ids(&entries), ["z", "a", "0-end"]);
+    assert_eq!(db.store.entries_of("U2", "f1").await, Ok(vec![]));
+}
+
+#[tokio::test]
+async fn unknown_copies_are_watched_until_the_end_of_the_day() {
+    let (db, lease, _, copies) = with_copies("watched").await;
+    let store = &db.store;
+    let unknown = tagged(&copies[0], CopyState::Unknown);
+    let done = tagged(&copies[1], CopyState::Copied);
+    for (before, after) in [(&copies[0], &unknown), (&copies[1], &done)] {
+        let saved = store.save_copy(&lease, USER, before, after, None);
+        saved.await.unwrap();
+    }
+    assert_eq!(store.open_copies(USER).await, Ok(vec![]));
+    let watched = store.watched_copies(USER, now()).await;
+    assert_eq!(watched, Ok(vec![unknown]));
+    let tomorrow = now() + TimeDelta::days(1);
+    assert_eq!(store.watched_copies(USER, tomorrow).await, Ok(vec![]));
+
+    // One that is still open is watched on any day.
+    let book = saved_book(&db).await;
+    save(&db, &lease, &step(&book, "f2", 25)).await;
+    let watched = store.watched_copies(USER, tomorrow).await.unwrap();
+    assert_eq!(ids(&watched), ["f2:F:exit", "f2:F:entry"]);
+}
+
+#[tokio::test]
+async fn a_fill_and_a_setup_can_be_read_alone() {
+    let (db, _, _, _) = with_copies("fill_alone").await;
+    let store = &db.store;
+    assert_eq!(store.fill(USER, "f1").await, Ok(Some(fill("f1"))));
+    assert_eq!(store.fill("U2", "f1").await, Ok(None));
+    assert_eq!(store.setup(USER, "S1").await, Ok(Some(running())));
+    assert_eq!(store.setup(USER, "S9").await, Ok(None));
+}
+
+/// The fill of an entry that had ended, its book and the exit for it.
+#[tokio::test]
+async fn a_late_fill_is_saved_with_its_exit_or_not_at_all() {
+    let (db, lease, book, copies) = with_copies("late_exit").await;
+    let store = &db.store;
+    let (entry, exit) = (&copies[1], full_copy("late"));
+    let exit = Copy {
+        state: CopyState::Pending,
+        ..exit
+    };
+    let after = filled(entry, 10);
+    let changed = counted(&book, entry, 10);
+    let stopped = Setup {
+        state: SetupState::Off,
+        ..running()
+    };
+    let save_it = |setup: Setup| {
+        let (changed, exit, after, lease) = (&changed, &exit, &after, &lease);
+        async move {
+            let late =
+                store.save_late_fill(lease, USER, &setup, (entry, after), changed, Some(exit));
+            late.await
+        }
+    };
+
+    // The user turned the setup off meanwhile, so there should be no exit.
+    assert_eq!(save_it(stopped).await, Err(StoreError::Conflict));
+    assert_eq!(saved_book(&db).await, book);
+    assert_eq!(store.copy(USER, "late").await, Ok(None));
+
+    assert_eq!(save_it(running()).await, Ok(()));
+    assert_eq!(save_it(running()).await, Ok(()), "it is saved already");
+
+    assert_eq!(store.copy(USER, &entry.id).await, Ok(Some(after.clone())));
+    let saved = saved_book(&db).await;
+    assert_eq!(
+        (&saved.held, saved.version),
+        (&changed.held, book.version + 1)
+    );
+    let open = store.open_copies(USER).await.unwrap();
+    assert_eq!(open, [copies[0].clone(), exit.clone()]);
 }

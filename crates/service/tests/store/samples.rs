@@ -5,14 +5,14 @@ use rust_decimal_macros::dec;
 use tradinx::store::{Lease, Saved, StoreError};
 use tradinx_core::{
     AccountId, Book, Copy, CopyKind, CopyState, Exiting, Fill, Follower, FollowerState, Held,
-    InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey, Product, Setup, SetupState,
-    Share, Side, Size, SkipReason, Step, Waiting,
+    InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey, Product, Refused, Setup,
+    SetupState, Share, Side, Size, SkipReason, Step, Waiting,
 };
 
 use crate::mongo::TestDb;
 
 pub const USER: &str = "U1";
-pub const ORDER: &str = "2027-01-15:1";
+pub const ORDER: &str = "20270115-1";
 
 pub fn now() -> DateTime<Utc> {
     "2027-01-15T05:00:00.123456789Z".parse().unwrap()
@@ -75,10 +75,10 @@ fn full_held() -> Held {
         day: now().date_naive(),
         shares: vec![
             (
-                "2027-01-15:1".to_string(),
+                "20270115-1".to_string(),
                 dec!(0.3333333333333333333333333333),
             ),
-            ("2027-01-15:2".to_string(), dec!(12.50)),
+            ("20270115-2".to_string(), dec!(12.50)),
         ],
     }
 }
@@ -103,19 +103,19 @@ pub fn full_book(setup_id: &str) -> Book {
         setup_id: setup_id.to_string(),
         version: 0,
         lead_net: vec![(key("I1"), -75), (key("I2"), i64::MAX)],
-        lead_layers: vec![layer("", 3), layer("2027-01-15:1", 72)],
-        lead_orders: vec![("2027-01-15:1".to_string(), progress)],
+        lead_layers: vec![layer("", 3), layer("20270115-1", 72)],
+        lead_orders: vec![("20270115-1".to_string(), progress)],
         held: vec![full_held()],
         planned: vec![Planned {
             account: account("F"),
-            order_id: "2027-01-15:1".to_string(),
+            order_id: "20270115-1".to_string(),
             entry_lots: u32::MAX,
             exit_units: 25,
             has_closed: true,
         }],
         waiting: vec![Waiting {
             copy_id: "C1".to_string(),
-            lead_order_id: "2027-01-15:1".to_string(),
+            lead_order_id: "20270115-1".to_string(),
             account: account("G"),
             key: key("I1"),
             side: Side::Buy,
@@ -136,8 +136,8 @@ pub fn copy(id: &str) -> Copy {
     Copy {
         id: id.to_string(),
         setup_id: "S1".to_string(),
-        fill_id: "L:2027-01-15:1:10".to_string(),
-        lead_order_id: "2027-01-15:1".to_string(),
+        fill_id: "L:20270115-1:10".to_string(),
+        lead_order_id: "20270115-1".to_string(),
         follower: account("F"),
         key: key("I1"),
         kind: CopyKind::Entry {
@@ -151,6 +151,7 @@ pub fn copy(id: &str) -> Copy {
         message: None,
         client_tag: None,
         order_ids: Vec::new(),
+        refused: Vec::new(),
         filled_units: 0,
         average_price: None,
         attempt: 0,
@@ -162,7 +163,7 @@ pub fn copy(id: &str) -> Copy {
 /// An exit that uses every field.
 pub fn full_copy(id: &str) -> Copy {
     let part = Part {
-        order_id: "2027-01-15:1".to_string(),
+        order_id: "20270115-1".to_string(),
         closes: 5,
         units_before: 12,
     };
@@ -179,6 +180,10 @@ pub fn full_copy(id: &str) -> Copy {
         message: Some("refused: $5 \u{20b9} \"margin\"".to_string()),
         client_tag: Some("tag-1".to_string()),
         order_ids: vec!["O1".to_string(), "O2".to_string()],
+        refused: vec![Refused {
+            order_tag: Some("T1".to_string()),
+            units: 7,
+        }],
         filled_units: 3,
         average_price: Some(dec!(99.95000)),
         attempt: 2,
@@ -190,7 +195,7 @@ pub fn full_copy(id: &str) -> Copy {
 pub fn fill(id: &str) -> Fill {
     Fill {
         id: id.to_string(),
-        order_id: "2027-01-15:1".to_string(),
+        order_id: "20270115-1".to_string(),
         key: key("I1"),
         side: Side::Buy,
         units: 10,

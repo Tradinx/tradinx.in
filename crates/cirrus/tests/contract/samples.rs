@@ -2,21 +2,26 @@
 //! request. The structs are written out in full, so a new field does not
 //! compile until it is listed here.
 
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use rust_decimal_macros::dec;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tradinx_cirrus::wire::*;
 use tradinx_cirrus::{NOTHING_DONE, OUR_FAULT, RETRYABLE};
-use tradinx_core::{AccountId, InstrumentId, OrderState};
+use tradinx_core::{AccountId, InstrumentId, OrderState, Secret};
 
 use crate::check::Mode;
+use crate::stream_samples;
 
 /// A schema name, a body and how to compare them.
 pub type Sample = (&'static str, Value, Mode);
 
 fn text() -> Option<String> {
     Some("x".into())
+}
+
+fn epoch() -> DateTime<Utc> {
+    DateTime::from_timestamp(0, 0).expect("time")
 }
 
 fn account(full: bool) -> AccountView {
@@ -86,13 +91,21 @@ fn exit_result(full: bool) -> ExitResult {
     }
 }
 
-fn order(full: bool) -> OrderView {
-    OrderView {
+pub fn order(full: bool) -> OrderData {
+    OrderData {
         order_tag: "x".into(),
         order_id: full.then(|| "x".into()),
         client_tag: full.then(|| "x".into()),
+        partner_client_id: full.then(|| "x".into()),
+        split_from: full.then(|| SplitFrom {
+            order_id: text(),
+            order_tag: "x".into(),
+            quantity: 1,
+        }),
         account: AccountId("x".into()),
         instrument_token: InstrumentId("x".into()),
+        instrument_type: full.then(|| "x".into()),
+        lot_size: full.then_some(1),
         side: OrderSide::Buy,
         product: ProductCode::Mis,
         quantity: 1,
@@ -101,7 +114,8 @@ fn order(full: bool) -> OrderView {
         filled_qty: 0,
         average_price: full.then_some(dec!(1.5)),
         status_message: full.then(|| "x".into()),
-        created_at: DateTime::from_timestamp(0, 0).expect("time"),
+        broker_updated_at: full.then(epoch),
+        created_at: epoch(),
     }
 }
 
@@ -156,6 +170,7 @@ pub fn answers() -> Vec<Sample> {
         success("Success_PlaceOrdersResponse", placed),
         success("Success_ExitResult", exit_result),
         success("Success_OrderData", order),
+        success("Success_PortfolioResponse", stream_samples::books),
         success("Success_AmendResult", amend),
         success("Success_UserProfile", |_| Profile {
             username: "x".into(),
@@ -164,6 +179,9 @@ pub fn answers() -> Vec<Sample> {
         login_answers(),
     ]
     .concat()
+    .into_iter()
+    .chain(stream_samples::messages())
+    .collect()
 }
 
 /// These have no envelope.
@@ -199,6 +217,9 @@ pub fn requests() -> Vec<Sample> {
             place_body(&[entry]).expect("place body"),
         ),
         body("ExitRequest", exit_body(&exit).expect("exit body")),
+        body("StreamAuth", auth_message(&Secret::new("x"))),
+        body("StreamSubscribe", subscribe_message()),
+        body("StreamResync", resync_message()),
         token_request(&code_grant("x", "x", "x")),
         token_request(&refresh_grant("x")),
         token_request(&[&refresh_grant("x")[..], &app_fields("x", "x")].concat()),
@@ -273,6 +294,8 @@ pub fn enum_values() -> Vec<(&'static str, Vec<Value>)> {
         ),
         ("OrderState", order_states()),
         ("OrderType", values(["LIMIT"])),
+        ("SnapshotKind", values([ORDERS, POSITIONS])),
+        ("PortfolioKind", values([POSITIONS])),
         ("SliceReason", values(["rate_limited", "stale_quote"])),
         ("ErrorCode", codes()),
         ("OAuthErrorCode", values(OUR_FAULT)),

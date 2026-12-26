@@ -140,22 +140,11 @@ impl<'a> Update<'a> {
             };
             return Step { book, ..step };
         };
-        let is_flat = share.is_flat;
         let copy = Copy {
             side,
             ..self.copy(follower, "exit", CopyKind::Exit { share }, 0)
         };
-        let row = Exiting {
-            copy_id: copy.id.clone(),
-            account: account.clone(),
-            key: self.order.key.clone(),
-            side,
-            is_flat,
-        };
-        let book = Book {
-            exiting: with_last(&step.book.exiting, row),
-            ..step.book.clone()
-        };
+        let book = with_exit(&step.book, &copy);
         with_copy(step, book, copy)
     }
 
@@ -343,6 +332,7 @@ impl<'a> Update<'a> {
             message: None,
             client_tag: None,
             order_ids: Vec::new(),
+            refused: Vec::new(),
             filled_units: 0,
             average_price: None,
             attempt: 0,
@@ -354,8 +344,23 @@ impl<'a> Update<'a> {
 
 /// True when a lead with this net holds nothing that an order of `side` would
 /// close.
-fn has_left(net: i64, side: Side) -> bool {
+pub(crate) fn has_left(net: i64, side: Side) -> bool {
     net * side.sign() >= 0
+}
+
+/// The book with this exit on its way.
+pub(crate) fn with_exit(book: &Book, copy: &Copy) -> Book {
+    let row = Exiting {
+        copy_id: copy.id.clone(),
+        account: copy.follower.clone(),
+        key: copy.key.clone(),
+        side: copy.side,
+        is_flat: matches!(&copy.kind, CopyKind::Exit { share } if share.is_flat),
+    };
+    Book {
+        exiting: with_last(&book.exiting, row),
+        ..book.clone()
+    }
 }
 
 fn skipped(copy: Copy, reason: SkipReason) -> Copy {

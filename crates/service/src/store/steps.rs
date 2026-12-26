@@ -6,7 +6,7 @@ use tradinx_core::{Book, Copy, Fill, Setup, Step};
 use super::books::{check_book, next};
 use super::rows::{bson_date, by_id, check_size, BookRow, CopyRow, FillRow, RowId};
 use super::transaction::{Failure, Work};
-use super::{Lease, Store, StoreError};
+use super::{limited, Lease, Store, StoreError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Saved {
@@ -49,6 +49,13 @@ impl Store {
             write: ObjectId::new(),
         };
         self.transact(Some(lease), &work).await
+    }
+
+    pub async fn fill(&self, user: &str, id: &str) -> Result<Option<Fill>, StoreError> {
+        let fills = self.fills();
+        let find = fills.find_one(by_id(user, id));
+        let row = limited(async { find.await }).await?;
+        Ok(row.map(|row| row.fill))
     }
 }
 
@@ -155,16 +162,6 @@ impl SaveStep<'_> {
     }
 
     fn copy_row(&self, position: u32, copy: &Copy) -> CopyRow {
-        CopyRow {
-            id: RowId::new(self.user, &copy.id),
-            user: self.user.to_string(),
-            setup_id: self.setup.id.clone(),
-            state: copy.state,
-            created_at: bson_date(copy.created_at),
-            version: self.book.version,
-            position,
-            write: self.write,
-            copy: copy.clone(),
-        }
+        CopyRow::new(self.user, copy, (self.book.version, position), self.write)
     }
 }

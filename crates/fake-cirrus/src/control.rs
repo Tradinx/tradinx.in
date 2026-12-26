@@ -8,7 +8,7 @@ use crate::world::World;
 impl World {
     /// The place in the book of the order with this tag. Panics when there is
     /// none, as the test is then wrong.
-    fn tagged(&self, order_tag: &str) -> usize {
+    pub fn tagged(&self, order_tag: &str) -> usize {
         self.orders
             .iter()
             .position(|o| o.order_tag == order_tag)

@@ -1,0 +1,85 @@
+//! What a test does with the live stream, and with orders at the broker that
+//! only the stream shows.
+
+use std::time::Instant;
+
+use chrono::{DateTime, Utc};
+
+use crate::stream::{Out, Sent};
+use crate::FakeCirrus;
+
+impl FakeCirrus {
+    /// The time of day for orders. Without it, it is the time of this computer.
+    pub fn use_clock(&self, clock: impl Fn() -> DateTime<Utc> + Send + 'static) {
+        self.world().clock = Some(Box::new(clock));
+    }
+
+    /// Every text that clients sent on a stream, with the login first.
+    pub fn stream_messages(&self) -> Vec<Sent> {
+        self.world().streams.sent.clone()
+    }
+
+    /// When each stream was opened, also those that were closed at once.
+    pub fn streams_opened_at(&self) -> Vec<Instant> {
+        self.world().streams.opened_at.clone()
+    }
+
+    /// Changes are not told while this is true. What is new by then is told
+    /// after it.
+    pub fn hold_updates(&self, is_held: bool) {
+        self.change(|world| world.streams.is_held = is_held);
+    }
+
+    pub fn ping_streams(&self) {
+        self.world().streams.ping_all();
+    }
+
+    /// How many pings were answered.
+    pub fn pongs(&self) -> usize {
+        self.world().streams.pongs
+    }
+
+    pub fn close_streams(&self, code: u16) {
+        self.world().streams.close_all(code);
+    }
+
+    /// A message with a number, from a JSON object with its `type`.
+    pub fn send_message(&self, user: &str, text: &str) {
+        let mut world = self.world();
+        world.streams.tell(user, || Out::Message(text.into()));
+    }
+
+    /// A frame that is sent as it is.
+    pub fn send_raw(&self, user: &str, text: &str) {
+        self.world().streams.tell(user, || Out::Raw(text.into()));
+    }
+
+    /// The order as the API writes it now, to push it again later.
+    pub fn order_row(&self, order_tag: &str) -> String {
+        let world = self.world();
+        let row = world.order_row(&world.orders[world.tagged(order_tag)]);
+        serde_json::to_string(&row).expect("JSON")
+    }
+
+    /// Tells this state of an order, even if it is an old one.
+    pub fn push_order(&self, account: &str, row: &str) {
+        self.world().tell_order(account, row);
+    }
+
+    /// The broker makes two orders out of an open one. Returns the tag of the
+    /// second.
+    pub fn split(&self, order_tag: &str, first_units: i64) -> String {
+        self.change(|world| {
+            let index = world.tagged(order_tag);
+            world.split(index, first_units)
+        })
+    }
+
+    /// The broker does not say at what price this order fills.
+    pub fn hide_price(&self, order_tag: &str) {
+        self.change(|world| {
+            let index = world.tagged(order_tag);
+            world.orders[index].hides_price = true;
+        });
+    }
+}

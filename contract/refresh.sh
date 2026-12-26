@@ -34,16 +34,22 @@ PATHS = {
     "/v1/orders": ["post"],
     "/v1/orders/{order_id}": ["get", "delete"],
     "/v1/positions/exit": ["post"],
+    "/v1/portfolio/{kind}": ["get"],
+    "/v1/stream": ["get"],
 }
 SCHEMAS = """
 AccountMissingField AccountReadiness AccountUpdates AccountView ErrorBody
-ErrorCode ErrorResponse ErrorStatus ExitRequest OAuthErrorCode
+ErrorCode ErrorResponse ErrorStatus ExitRequest MissingCode OAuthErrorCode
 OAuthErrorResponse OAuthGrantType OAuthServerMetadata OAuthTokenRequest
-OAuthTokenResponse OrderInput OrderState OrderTag OrderType
-PartResult PlaceOrdersRequest Product Side SliceReason SliceResult SliceStatus
-SuccessStatus Success_AccountList Success_AmendResult Success_ExitResult
+OAuthTokenResponse OrderData OrderInput OrderState OrderTag OrderType
+PartResult PlaceOrdersRequest PortfolioAccountData PortfolioData PortfolioKind
+PortfolioMissing PositionRow Product Side SliceReason SliceResult SliceStatus
+SnapshotData SnapshotKind SplitFrom StreamAccount StreamAuth StreamError
+StreamErrorCode StreamHello StreamMissing StreamOrderUpdate StreamPortfolio
+StreamResync StreamSnapshot StreamSnapshotDone StreamSubscribe SuccessStatus
+Success_AccountList Success_AmendResult Success_ExitResult
 Success_InstrumentRow Success_OrderData Success_PlaceOrdersResponse
-Success_UserProfile
+Success_PortfolioResponse Success_UserProfile
 """.split()
 DROPPED = ("description", "example", "examples", "title", "summary")
 

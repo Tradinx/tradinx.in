@@ -113,7 +113,13 @@ pub fn check_entry(
     check_limits(follower, lots, exposure.open_lots, conditions)
 }
 
-fn check_state(setup: &Setup, follower: &Follower, now: DateTime<Utc>) -> Result<(), SkipReason> {
+/// Whether the setup and the follower are on. An entry that was given earlier
+/// is checked again with it just before it is sent.
+pub fn check_state(
+    setup: &Setup,
+    follower: &Follower,
+    now: DateTime<Utc>,
+) -> Result<(), SkipReason> {
     if setup.state != SetupState::On {
         return Err(SkipReason::SetupPaused);
     }
@@ -146,8 +152,9 @@ fn check_allowed(
     Ok(())
 }
 
-/// A fill with no known time counts as too old.
-fn check_delay(
+/// Whether the lead's fill is still recent enough for the follower. A fill with
+/// no known time counts as too old. Checked again just before an entry is sent.
+pub fn check_delay(
     follower: &Follower,
     filled_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,

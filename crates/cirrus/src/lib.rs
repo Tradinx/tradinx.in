@@ -8,14 +8,17 @@ mod number;
 mod oauth;
 mod rest;
 mod results;
+mod stream;
 mod transport;
 pub mod wire;
 
 pub use error::{CirrusError, RETRYABLE};
 pub use oauth::{LoginRequest, OAuth, OAuthError, TokenPair, OUR_FAULT};
 pub use rest::Cirrus;
+pub use stream::{open_feed, open_feed_with, FeedEvent, FeedTimings, NoToken, TokenSource};
 pub use transport::{http_client, Timeouts, NOTHING_DONE};
 pub use wire::{
     AccountReadiness, AccountUpdates, AccountView, EntryOrder, ExitOrder, ExitResult,
-    InstrumentRow, MissingField, OrderSide, OrderView, ProductCode, SliceResult, SliceStatus,
+    InstrumentRow, MissingField, OrderData, OrderSide, PositionRow, ProductCode, SliceResult,
+    SliceStatus, SplitFrom,
 };

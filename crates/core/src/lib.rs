@@ -3,6 +3,7 @@
 //! No network, clock or database here. Time is always passed in.
 
 mod book;
+mod catch_up;
 mod copy;
 mod entry;
 mod exit;
@@ -17,12 +18,16 @@ mod step;
 mod types;
 
 pub use book::{Book, Exiting, Held, LeadOrder, LeadProgress, Planned, Waiting};
-pub use copy::{Copy, CopyKind, CopyState};
-pub use entry::{check_entry, entry_lots, limit_price, Conditions, Exposure, SkipReason};
+pub use catch_up::catch_up;
+pub use copy::{Copy, CopyKind, CopyState, Refused};
+pub use entry::{
+    check_delay, check_entry, check_state, entry_lots, limit_price, Conditions, Exposure,
+    SkipReason,
+};
 pub use exit::{exit_units, Share};
 pub use exposure::is_within_maximum;
 pub use fills::{late_price, see, Fill, Seen};
-pub use held::{holds_other_side, on_copy_ended, on_copy_filled, plan_exit};
+pub use held::{holds_other_side, on_copy_ended, on_copy_filled, on_late_fill, plan_exit};
 pub use layers::{Layer, Part};
 pub use pnl::{day_pnl, start_day};
 pub use secret::Secret;

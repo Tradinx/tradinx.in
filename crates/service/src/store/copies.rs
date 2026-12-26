@@ -1,12 +1,14 @@
 use chrono::{DateTime, Utc};
 use mongodb::bson::oid::ObjectId;
-use mongodb::bson::{doc, serialize_to_bson, Bson};
+use mongodb::bson::{doc, serialize_to_bson, Bson, Document};
 use mongodb::ClientSession;
 use serde::Serialize;
-use tradinx_core::{Book, Copy, CopyState};
+use tradinx_core::{Book, Copy, CopyKind, CopyState, Setup};
+
+use crate::india;
 
 use super::books::next;
-use super::rows::{by_id, check_size, CopyRow};
+use super::rows::{bson_date, by_id, check_size, CopyRow};
 use super::transaction::{Failure, Work};
 use super::{all, limited, Lease, Store, StoreError};
 
@@ -25,28 +27,79 @@ impl Store {
         after: &Copy,
         book: Option<&Book>,
     ) -> Result<(), StoreError> {
-        check_size(after)?;
-        book.map_or(Ok(()), check_size)?;
+        let work = SaveCopy::new(user, before, after, book)?;
+        self.transact(Some(lease), &work).await
+    }
+
+    /// The same for an entry that filled after it had ended, together with the
+    /// exit that is due for it, if there is one. `setup` is what the exit was
+    /// worked out from. When it has changed since, it is a `Conflict`: the
+    /// follower may be stopped by now.
+    pub async fn save_late_fill(
+        &self,
+        lease: &Lease,
+        user: &str,
+        setup: &Setup,
+        (before, after): (&Copy, &Copy),
+        book: &Book,
+        exit: Option<&Copy>,
+    ) -> Result<(), StoreError> {
+        exit.map_or(Ok(()), check_size)?;
         let work = SaveCopy {
-            user,
-            before,
-            after,
-            new_state: to_bson(&after.state)?,
-            new_copy: to_bson(after)?,
-            book: book.map(|book| Book {
-                version: next(book.version),
-                ..book.clone()
-            }),
-            write: ObjectId::new(),
+            setup: Some(setup),
+            exit,
+            ..SaveCopy::new(user, before, after, Some(book))?
         };
         self.transact(Some(lease), &work).await
+    }
+
+    pub async fn copy(&self, user: &str, id: &str) -> Result<Option<Copy>, StoreError> {
+        self.one_copy(by_id(user, id)).await
+    }
+
+    /// The copy whose orders carry this tag, in whatever state it is.
+    pub async fn copy_by_tag(&self, user: &str, tag: &str) -> Result<Option<Copy>, StoreError> {
+        self.one_copy(doc! { "user": user, "copy.client_tag": tag })
+            .await
+    }
+
+    async fn one_copy(&self, filter: Document) -> Result<Option<Copy>, StoreError> {
+        let copies = self.copies();
+        let row = limited(async { copies.find_one(filter).await }).await?;
+        Ok(row.map(|row| row.copy))
     }
 
     /// The copies of a user that are not finished: pending and sent, the oldest
     /// first, and those of one step in their own order.
     pub async fn open_copies(&self, user: &str) -> Result<Vec<Copy>, StoreError> {
-        let states = [to_bson(&CopyState::Pending)?, to_bson(&CopyState::Sent)?];
-        let filter = doc! { "user": user, "state": { "$in": states.to_vec() } };
+        self.sorted_copies(doc! { "user": user, "state": is_open()? })
+            .await
+    }
+
+    /// The open copies, and with them those of today that are `Unknown`: their
+    /// orders can still show up.
+    pub async fn watched_copies(
+        &self,
+        user: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Copy>, StoreError> {
+        let today = doc! { "$gte": bson_date(india::midnight(now)) };
+        let unknown = doc! { "state": to_bson(&CopyState::Unknown)?, "created_at": today };
+        let any = [doc! { "state": is_open()? }, unknown];
+        self.sorted_copies(doc! { "user": user, "$or": any.to_vec() })
+            .await
+    }
+
+    /// The entries that were given for a fill of the lead, in a fixed order: a
+    /// later one never comes before those that were there.
+    pub async fn entries_of(&self, user: &str, fill_id: &str) -> Result<Vec<Copy>, StoreError> {
+        let filter = doc! { "user": user, "copy.fill_id": fill_id };
+        let copies = self.sorted_copies(filter).await?;
+        let is_entry = |copy: &Copy| matches!(copy.kind, CopyKind::Entry { .. });
+        Ok(copies.into_iter().filter(is_entry).collect())
+    }
+
+    async fn sorted_copies(&self, filter: Document) -> Result<Vec<Copy>, StoreError> {
         let order = doc! { "created_at": 1, "version": 1, "position": 1 };
         let copies = self.copies();
         let rows = limited(async { all(copies.find(filter).sort(order).await?).await });
@@ -73,7 +126,37 @@ struct SaveCopy<'a> {
     new_copy: Bson,
     /// The new book, with its new version.
     book: Option<Book>,
+    /// What `exit` was worked out from. None when nothing depends on it.
+    setup: Option<&'a Setup>,
+    /// A new copy to save with this one.
+    exit: Option<&'a Copy>,
     write: ObjectId,
+}
+
+impl<'a> SaveCopy<'a> {
+    fn new(
+        user: &'a str,
+        before: &'a Copy,
+        after: &'a Copy,
+        book: Option<&Book>,
+    ) -> Result<Self, StoreError> {
+        check_size(after)?;
+        book.map_or(Ok(()), check_size)?;
+        Ok(SaveCopy {
+            user,
+            before,
+            after,
+            new_state: to_bson(&after.state)?,
+            new_copy: to_bson(after)?,
+            book: book.map(|book| Book {
+                version: next(book.version),
+                ..book.clone()
+            }),
+            setup: None,
+            exit: None,
+            write: ObjectId::new(),
+        })
+    }
 }
 
 impl Work for SaveCopy<'_> {
@@ -103,6 +186,10 @@ impl Work for SaveCopy<'_> {
         if row.copy != *self.before {
             return Err(StoreError::Conflict.into());
         }
+        if let Some(setup) = self.setup {
+            let hold = store.hold_setup(self.user, setup, self.write, session);
+            hold.await?;
+        }
         // Its date and its place among the others stay as they are.
         let change = doc! { "$set": {
             "state": &self.new_state,
@@ -114,11 +201,21 @@ impl Work for SaveCopy<'_> {
         update.session(&mut *session).await?;
         if let Some(book) = &self.book {
             store
-                .replace_book(self.user, book, self.write, session)
+                .replace_book(self.user, book, self.write, &mut *session)
                 .await?;
+        }
+        if let Some(exit) = self.exit {
+            let version = self.book.as_ref().map_or(0, |book| book.version);
+            let row = CopyRow::new(self.user, exit, (version, 0), self.write);
+            copies.insert_one(row).session(session).await?;
         }
         Ok(())
     }
+}
+
+fn is_open() -> Result<Document, StoreError> {
+    let states = [to_bson(&CopyState::Pending)?, to_bson(&CopyState::Sent)?];
+    Ok(doc! { "$in": states.to_vec() })
 }
 
 fn to_bson(value: &impl Serialize) -> Result<Bson, StoreError> {

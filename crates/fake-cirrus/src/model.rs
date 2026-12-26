@@ -10,6 +10,8 @@ pub struct FakeAccount {
     pub supported: bool,
     pub status: &'static str,
     pub updates: Option<&'static str>,
+    /// The user's own factor, for requests that ask for it.
+    pub multiplier: Decimal,
 }
 
 impl FakeAccount {
@@ -21,6 +23,7 @@ impl FakeAccount {
             supported: true,
             status: "ready",
             updates: Some("stream"),
+            multiplier: Decimal::ONE,
         }
     }
 
@@ -38,6 +41,9 @@ pub struct FakeInstrument {
     pub freeze_qty: Option<i64>,
     /// The price a market order fills at.
     pub last_price: Decimal,
+    pub exchange: String,
+    /// Of its price, on the position rows.
+    pub multiplier: Option<Decimal>,
 }
 
 impl FakeInstrument {
@@ -49,6 +55,8 @@ impl FakeInstrument {
             tick_size: Decimal::new(5, 2),
             freeze_qty: None,
             last_price,
+            exchange: "TEST".into(),
+            multiplier: None,
         }
     }
 
@@ -80,6 +88,19 @@ pub struct FakeOrder {
     pub filled: i64,
     pub state: OrderState,
     pub created_at: DateTime<Utc>,
+    /// The app that placed it.
+    pub app: Option<String>,
+    pub split_from: Option<Split>,
+    /// The broker does not say at what price it filled.
+    pub hides_price: bool,
+}
+
+/// An order as it was placed, before the broker made parts of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Split {
+    pub order_id: Option<String>,
+    pub order_tag: String,
+    pub quantity: i64,
 }
 
 impl FakeOrder {

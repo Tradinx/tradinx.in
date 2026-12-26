@@ -98,6 +98,24 @@ pub(super) struct CopyRow {
     pub copy: Copy,
 }
 
+impl CopyRow {
+    /// `place` is the version of the book it is saved with, and its position
+    /// among the copies saved then.
+    pub fn new(user: &str, copy: &Copy, place: (u64, u32), write: ObjectId) -> Self {
+        CopyRow {
+            id: RowId::new(user, &copy.id),
+            user: user.to_string(),
+            setup_id: copy.setup_id.clone(),
+            state: copy.state,
+            created_at: bson_date(copy.created_at),
+            version: place.0,
+            position: place.1,
+            write,
+            copy: copy.clone(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct SetupRow {
     #[serde(rename = "_id")]

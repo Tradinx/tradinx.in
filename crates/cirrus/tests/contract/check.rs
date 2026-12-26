@@ -9,12 +9,13 @@ use crate::samples::{answers, enum_values, requests};
 /// A parameter we send: name, where, type.
 type Parameter = (&'static str, &'static str, &'static str);
 
-/// Method, path, request schema, answer schema and the parameters we send.
+/// Method, path, request schema, answer schema and the parameters we send. The
+/// stream has no answer.
 type Operation = (
     &'static str,
     &'static str,
     Option<&'static str>,
-    &'static str,
+    Option<&'static str>,
     &'static [Parameter],
 );
 
@@ -24,49 +25,61 @@ const ORDER_ID: Parameter = ("order_id", "path", "string");
 /// The one body that is not sent as JSON.
 const TOKEN_PATH: &str = "/v1/oauth/token";
 
-const OPERATIONS: [Operation; 9] = [
+const OPERATIONS: [Operation; 11] = [
     (
         "get",
         "/.well-known/oauth-authorization-server",
         None,
-        "OAuthServerMetadata",
+        Some("OAuthServerMetadata"),
         &[],
     ),
     (
         "post",
         TOKEN_PATH,
         Some("OAuthTokenRequest"),
-        "OAuthTokenResponse",
+        Some("OAuthTokenResponse"),
         &[],
     ),
-    ("get", "/v1/user/profile", None, "Success_UserProfile", &[]),
-    ("get", "/v1/accounts", None, "Success_AccountList", &[]),
+    (
+        "get",
+        "/v1/user/profile",
+        None,
+        Some("Success_UserProfile"),
+        &[],
+    ),
+    (
+        "get",
+        "/v1/accounts",
+        None,
+        Some("Success_AccountList"),
+        &[],
+    ),
     (
         "get",
         "/v1/instruments/{instrument_token}",
         None,
-        "Success_InstrumentRow",
+        Some("Success_InstrumentRow"),
         &[("instrument_token", "path", "string")],
     ),
     (
         "post",
         "/v1/orders",
         Some("PlaceOrdersRequest"),
-        "Success_PlaceOrdersResponse",
+        Some("Success_PlaceOrdersResponse"),
         &[KEY],
     ),
     (
         "get",
         "/v1/orders/{order_id}",
         None,
-        "Success_OrderData",
+        Some("Success_OrderData"),
         &[ORDER_ID, ("account", "query", "string")],
     ),
     (
         "delete",
         "/v1/orders/{order_id}",
         None,
-        "Success_AmendResult",
+        Some("Success_AmendResult"),
         &[
             ORDER_ID,
             ("account", "query", "string"),
@@ -78,9 +91,17 @@ const OPERATIONS: [Operation; 9] = [
         "post",
         "/v1/positions/exit",
         Some("ExitRequest"),
-        "Success_ExitResult",
+        Some("Success_ExitResult"),
         &[KEY],
     ),
+    (
+        "get",
+        "/v1/portfolio/{kind}",
+        None,
+        Some("Success_PortfolioResponse"),
+        &[("kind", "path", "string"), ("account", "query", "string")],
+    ),
+    ("get", "/v1/stream", None, None, &[]),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -170,7 +191,7 @@ impl Check<'_> {
             self.found.push(format!("{at}: request body changed"));
         }
         let ok = &described["responses"]["200"]["content"]["application/json"]["schema"];
-        if name_of(ok) != Some(answer) {
+        if name_of(ok) != answer {
             self.found.push(format!("{at}: answer changed"));
         }
     }
@@ -181,7 +202,7 @@ impl Check<'_> {
             let fits = described.iter().any(|p| {
                 p["name"] == *name
                     && p["in"] == *place
-                    && types(&p["schema"]) == BTreeSet::from([*kind])
+                    && self.is_type(&p["schema"], kind)
                     && (*name != KEY.0 || p["required"] == true)
             });
             if !fits {
@@ -197,6 +218,25 @@ impl Check<'_> {
         }
     }
 
+    fn is_type(&self, schema: &Value, kind: &str) -> bool {
+        let schema = name_of(schema).map_or(schema, |name| &self.schemas[name]);
+        types(schema) == BTreeSet::from([kind])
+    }
+
+    /// What is wrong with the choice that fits best.
+    fn best_of(&mut self, value: &Value, choices: &[Value], at: &str, mode: Mode) {
+        let tries = choices.iter().map(|choice| {
+            let mut check = Check {
+                schemas: self.schemas,
+                found: Vec::new(),
+            };
+            check.value(value, choice, at, mode);
+            check.found
+        });
+        let best = tries.min_by_key(Vec::len);
+        self.found.extend(best.expect("a choice"));
+    }
+
     fn named(&mut self, name: &str, value: &Value, mode: Mode) {
         let schema = self.schemas[name].clone();
         self.value(value, &schema, name, mode);
@@ -206,6 +246,9 @@ impl Check<'_> {
         if let Some(name) = name_of(schema) {
             let next = self.schemas[name].clone();
             return self.value(value, &next, at, mode);
+        }
+        if let Some(choices) = schema["anyOf"].as_array() {
+            return self.best_of(value, choices, at, mode);
         }
         if let Some(choices) = schema["oneOf"].as_array() {
             let real = choices.iter().find(|c| c["type"] != json!("null"));

@@ -1,13 +1,18 @@
 //! The names and values of the API. Unknown fields are ignored and unknown enum
 //! values are read as `Other` or `Unknown`, as the API may add both.
 
-use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tradinx_core::{AccountId, InstrumentId, OrderState, Product, Side};
+use tradinx_core::{AccountId, InstrumentId, Product, Side};
 
 use crate::number;
+
+mod orders;
+mod stream;
+
+pub use orders::*;
+pub use stream::*;
 
 /// A limit order to open a position, placed in each of `accounts`.
 #[derive(Clone, Debug, PartialEq)]
@@ -257,68 +262,6 @@ pub struct ErrorBody {
     pub message: String,
     pub reason: Option<String>,
     pub retry_after_ms: Option<u64>,
-}
-
-/// The name of an order state on the wire.
-pub fn state_name(state: OrderState) -> &'static str {
-    match state {
-        OrderState::Submitted => "SUBMITTED",
-        OrderState::Open => "OPEN",
-        OrderState::TriggerPending => "TRIGGER_PENDING",
-        OrderState::PartiallyFilled => "PARTIALLY_FILLED",
-        OrderState::Filled => "FILLED",
-        OrderState::Cancelled => "CANCELLED",
-        OrderState::Rejected => "REJECTED",
-        OrderState::Expired => "EXPIRED",
-        OrderState::Unknown => "UNKNOWN",
-    }
-}
-
-fn write_state<S: Serializer>(state: &OrderState, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(state_name(*state))
-}
-
-/// A state we do not know is `Unknown`, which is never final.
-fn read_state<'de, D: Deserializer<'de>>(deserializer: D) -> Result<OrderState, D::Error> {
-    use OrderState as S;
-    let text = String::deserialize(deserializer)?;
-    let known = [
-        S::Submitted,
-        S::Open,
-        S::TriggerPending,
-        S::PartiallyFilled,
-        S::Filled,
-        S::Cancelled,
-        S::Rejected,
-        S::Expired,
-    ];
-    Ok(known
-        .into_iter()
-        .find(|state| state_name(*state) == text)
-        .unwrap_or(S::Unknown))
-}
-
-/// One order of today's order book.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct OrderView {
-    pub order_tag: String,
-    /// None until the broker has acknowledged the order.
-    pub order_id: Option<String>,
-    pub client_tag: Option<String>,
-    pub account: AccountId,
-    pub instrument_token: InstrumentId,
-    pub side: OrderSide,
-    pub product: ProductCode,
-    pub quantity: i64,
-    #[serde(with = "number")]
-    pub price: Decimal,
-    #[serde(serialize_with = "write_state", deserialize_with = "read_state")]
-    pub state: OrderState,
-    pub filled_qty: i64,
-    #[serde(default, with = "number::option")]
-    pub average_price: Option<Decimal>,
-    pub status_message: Option<String>,
-    pub created_at: DateTime<Utc>,
 }
 
 /// The broker's answer to a cancel.

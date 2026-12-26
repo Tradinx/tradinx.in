@@ -9,7 +9,7 @@ use crate::results::{cancel_outcome, check_exit, complete};
 use crate::transport::{send, Call};
 use crate::wire::{
     exit_body, place_body, AccountList, AccountView, EntryOrder, ExitOrder, ExitResult,
-    InstrumentRow, OrderView, Placed, Profile, SliceResult,
+    InstrumentRow, OrderBooks, OrderData, Placed, Profile, SliceResult,
 };
 
 /// The API of one Cirrus address. It holds no token: each call gets one.
@@ -147,7 +147,7 @@ impl Cirrus {
         token: &Secret,
         account: &AccountId,
         id: &str,
-    ) -> Result<Option<OrderView>, CirrusError> {
+    ) -> Result<Option<OrderData>, CirrusError> {
         check_order_id(id)?;
         let mut url = self.url(&["v1", "orders", id])?;
         url.query_pairs_mut().append_pair("account", &account.0);
@@ -158,6 +158,21 @@ impl Cirrus {
             }) if code == "order_not_found" => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// Today's orders of an account. None when Cirrus does not know them, for
+    /// example because the login of the broker is over. That is no empty list.
+    pub async fn orders(
+        &self,
+        token: &Secret,
+        account: &AccountId,
+    ) -> Result<Option<Vec<OrderData>>, CirrusError> {
+        let mut url = self.url(&["v1", "portfolio", "orders"])?;
+        url.query_pairs_mut().append_pair("account", &account.0);
+        let books: OrderBooks = self.get(token, url).await?;
+        let mut known = books.accounts.into_iter();
+        let own = known.find(|book| book.account == *account);
+        Ok(own.map(|book| book.data))
     }
 
     /// `units` are those still open, which some brokers need. `Ok` means the

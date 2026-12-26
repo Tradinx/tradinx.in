@@ -30,6 +30,15 @@ pub enum CopyState {
     Unknown,
 }
 
+/// Units of a copy that Cirrus or the broker refused when it was sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refused {
+    /// None when Cirrus gave none. The order can still show up in the order
+    /// book as rejected.
+    pub order_tag: Option<String>,
+    pub units: i64,
+}
+
 /// An order for one follower, or the reason why there is none.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Copy {
@@ -53,6 +62,9 @@ pub struct Copy {
     pub message: Option<String>,
     pub client_tag: Option<String>,
     pub order_ids: Vec<String>,
+    /// The parts that were refused. A large order is sent in parts, and
+    /// without this the units would never add up.
+    pub refused: Vec<Refused>,
     pub filled_units: i64,
     pub average_price: Option<Decimal>,
     pub attempt: u32,

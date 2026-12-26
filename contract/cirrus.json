@@ -402,6 +402,39 @@
     }
    }
   },
+  "/v1/portfolio/{kind}": {
+   "get": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "kind",
+      "required": true,
+      "schema": {
+       "$ref": "#/components/schemas/SnapshotKind"
+      }
+     },
+     {
+      "in": "query",
+      "name": "account",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Success_PortfolioResponse"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/positions/exit": {
    "post": {
     "parameters": [
@@ -435,6 +468,11 @@
       }
      }
     }
+   }
+  },
+  "/v1/stream": {
+   "get": {
+    "responses": {}
    }
   },
   "/v1/user/profile": {
@@ -909,6 +947,14 @@
    ],
    "type": "object"
   },
+  "MissingCode": {
+   "enum": [
+    "no_session",
+    "not_supported",
+    "stale"
+   ],
+   "type": "string"
+  },
   "OAuthErrorCode": {
    "enum": [
     "invalid_request",
@@ -1114,6 +1160,298 @@
     "expires_in",
     "refresh_token",
     "scope"
+   ],
+   "type": "object"
+  },
+  "OrderData": {
+   "additionalProperties": false,
+   "properties": {
+    "account": {
+     "type": "string"
+    },
+    "algo_id": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "average_price": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "broker": {
+     "type": "string"
+    },
+    "broker_tag": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "broker_tradingsymbol": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "broker_updated_at": {
+     "format": "date-time",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "chase": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/ChasePlan"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "chase_progress": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/ChaseProgress"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "cirrus_tag": {
+     "deprecated": true,
+     "type": "string"
+    },
+    "cirrus_token": {
+     "deprecated": true,
+     "type": "string"
+    },
+    "client_tag": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "created_at": {
+     "format": "date-time",
+     "type": "string"
+    },
+    "exchange": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "expiry": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "filled_qty": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "indices": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "instrument_missing": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "instrument_token": {
+     "type": "string"
+    },
+    "instrument_type": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "isin": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "leg_role": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/LegRole"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "lot_size": {
+     "format": "int64",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "ltp": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "option_type": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "order_id": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "order_tag": {
+     "type": "string"
+    },
+    "order_type": {
+     "$ref": "#/components/schemas/OrderType"
+    },
+    "parent_tag": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "partner_client_id": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "prev_close": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "price": {
+     "format": "double",
+     "type": "number"
+    },
+    "product": {
+     "$ref": "#/components/schemas/Product"
+    },
+    "quantity": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "rejection_class": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "sector": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "side": {
+     "$ref": "#/components/schemas/Side"
+    },
+    "split_from": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/SplitFrom"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "state": {
+     "$ref": "#/components/schemas/OrderState"
+    },
+    "status_history": {
+     "items": {
+      "$ref": "#/components/schemas/StatusChange"
+     },
+     "type": "array"
+    },
+    "status_message": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "strategy": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "strike": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "symbol": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "tradingsymbol": {
+     "type": "string"
+    },
+    "trigger_price": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "username": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "order_tag",
+    "username",
+    "account",
+    "broker",
+    "instrument_token",
+    "tradingsymbol",
+    "side",
+    "order_type",
+    "product",
+    "quantity",
+    "price",
+    "state",
+    "filled_qty",
+    "created_at",
+    "status_history"
    ],
    "type": "object"
   },
@@ -1326,6 +1664,355 @@
    ],
    "type": "object"
   },
+  "PortfolioAccountData": {
+   "properties": {
+    "account": {
+     "type": "string"
+    },
+    "data": {
+     "$ref": "#/components/schemas/SnapshotData"
+    },
+    "price_gate": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "updated_at": {
+     "format": "date-time",
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "account",
+    "updated_at",
+    "data"
+   ],
+   "type": "object"
+  },
+  "PortfolioData": {
+   "anyOf": [
+    {
+     "items": {
+      "$ref": "#/components/schemas/PositionRow"
+     },
+     "type": "array"
+    },
+    {
+     "items": {
+      "$ref": "#/components/schemas/HoldingRow"
+     },
+     "type": "array"
+    },
+    {
+     "items": {
+      "$ref": "#/components/schemas/TradeRow"
+     },
+     "type": "array"
+    },
+    {
+     "$ref": "#/components/schemas/MarginRow"
+    }
+   ]
+  },
+  "PortfolioKind": {
+   "enum": [
+    "positions",
+    "holdings",
+    "trades",
+    "margins"
+   ],
+   "type": "string"
+  },
+  "PortfolioMissing": {
+   "properties": {
+    "account": {
+     "type": "string"
+    },
+    "code": {
+     "$ref": "#/components/schemas/MissingCode"
+    },
+    "reason": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account",
+    "code",
+    "reason"
+   ],
+   "type": "object"
+  },
+  "PositionRow": {
+   "additionalProperties": false,
+   "properties": {
+    "account": {
+     "type": "string"
+    },
+    "average_price": {
+     "format": "double",
+     "type": "number"
+    },
+    "broker_tradingsymbol": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "buy_average_price": {
+     "format": "double",
+     "type": "number"
+    },
+    "buy_qty": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "buy_value": {
+     "format": "double",
+     "type": "number"
+    },
+    "cirrus_token": {
+     "deprecated": true,
+     "type": "string"
+    },
+    "day_buy_qty": {
+     "format": "int64",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "day_buy_value": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "day_pnl": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "day_sell_qty": {
+     "format": "int64",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "day_sell_value": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "exchange": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "expiry": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "indices": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "instrument_missing": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "instrument_token": {
+     "type": "string"
+    },
+    "instrument_type": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "isin": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "lot_size": {
+     "format": "int64",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "ltp": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "ltp_at": {
+     "format": "date-time",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "ltp_stale": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "multiplier": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "net_qty": {
+     "format": "int64",
+     "type": "integer"
+    },
+    "option_type": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "overnight_qty": {
+     "format": "int64",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "pnl": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "pnl_as_of": {
+     "format": "date-time",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "pnl_ltp": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "pnl_marked": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "prev_close": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "product": {
+     "$ref": "#/components/schemas/Product"
+    },
+    "realised_pnl": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "sector": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "sell_average_price": {
+     "format": "double",
+     "type": "number"
+    },
+    "sell_qty": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "sell_value": {
+     "format": "double",
+     "type": "number"
+    },
+    "strike": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "symbol": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "tradingsymbol": {
+     "type": "string"
+    },
+    "unrealised_pnl": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "account",
+    "instrument_token",
+    "tradingsymbol",
+    "product",
+    "net_qty",
+    "buy_qty",
+    "sell_qty",
+    "buy_value",
+    "sell_value",
+    "average_price",
+    "buy_average_price",
+    "sell_average_price"
+   ],
+   "type": "object"
+  },
   "Product": {
    "enum": [
     "MIS",
@@ -1481,6 +2168,384 @@
     "unknown"
    ],
    "type": "string"
+  },
+  "SnapshotData": {
+   "anyOf": [
+    {
+     "items": {
+      "$ref": "#/components/schemas/OrderData"
+     },
+     "type": "array"
+    },
+    {
+     "items": {
+      "$ref": "#/components/schemas/PositionRow"
+     },
+     "type": "array"
+    },
+    {
+     "items": {
+      "$ref": "#/components/schemas/HoldingRow"
+     },
+     "type": "array"
+    },
+    {
+     "items": {
+      "$ref": "#/components/schemas/TradeRow"
+     },
+     "type": "array"
+    },
+    {
+     "$ref": "#/components/schemas/MarginRow"
+    }
+   ]
+  },
+  "SnapshotKind": {
+   "enum": [
+    "orders",
+    "positions",
+    "holdings",
+    "trades",
+    "margins"
+   ],
+   "type": "string"
+  },
+  "SplitFrom": {
+   "properties": {
+    "cirrus_tag": {
+     "$ref": "#/components/schemas/OrderTag",
+     "deprecated": true
+    },
+    "order_id": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "order_tag": {
+     "$ref": "#/components/schemas/OrderTag"
+    },
+    "quantity": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "order_id",
+    "order_tag",
+    "quantity"
+   ],
+   "type": "object"
+  },
+  "StreamAccount": {
+   "additionalProperties": false,
+   "properties": {
+    "account": {
+     "type": "string"
+    },
+    "broker": {
+     "type": "string"
+    },
+    "tag": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "account",
+    "broker"
+   ],
+   "type": "object"
+  },
+  "StreamAuth": {
+   "additionalProperties": false,
+   "properties": {
+    "token": {
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "auth"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "token"
+   ],
+   "type": "object"
+  },
+  "StreamError": {
+   "additionalProperties": false,
+   "properties": {
+    "code": {
+     "$ref": "#/components/schemas/StreamErrorCode"
+    },
+    "message": {
+     "type": "string"
+    },
+    "seq": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "error"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "seq",
+    "type",
+    "code",
+    "message"
+   ],
+   "type": "object"
+  },
+  "StreamErrorCode": {
+   "enum": [
+    "unavailable"
+   ],
+   "type": "string"
+  },
+  "StreamHello": {
+   "additionalProperties": false,
+   "properties": {
+    "accounts": {
+     "items": {
+      "$ref": "#/components/schemas/StreamAccount"
+     },
+     "type": "array"
+    },
+    "seq": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "hello"
+     ],
+     "type": "string"
+    },
+    "user": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "seq",
+    "type",
+    "user",
+    "accounts"
+   ],
+   "type": "object"
+  },
+  "StreamMissing": {
+   "additionalProperties": false,
+   "properties": {
+    "account": {
+     "type": "string"
+    },
+    "code": {
+     "$ref": "#/components/schemas/MissingCode"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "reason": {
+     "type": "string"
+    },
+    "seq": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "missing"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "seq",
+    "type",
+    "account",
+    "code",
+    "reason"
+   ],
+   "type": "object"
+  },
+  "StreamOrderUpdate": {
+   "additionalProperties": false,
+   "properties": {
+    "account": {
+     "type": "string"
+    },
+    "data": {
+     "$ref": "#/components/schemas/OrderData"
+    },
+    "seq": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "order_update"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "seq",
+    "type",
+    "account",
+    "data"
+   ],
+   "type": "object"
+  },
+  "StreamPortfolio": {
+   "additionalProperties": false,
+   "properties": {
+    "account": {
+     "type": "string"
+    },
+    "data": {
+     "$ref": "#/components/schemas/PortfolioData"
+    },
+    "kind": {
+     "$ref": "#/components/schemas/PortfolioKind"
+    },
+    "price_gate": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "seq": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "portfolio"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "seq",
+    "type",
+    "account",
+    "kind",
+    "data"
+   ],
+   "type": "object"
+  },
+  "StreamResync": {
+   "additionalProperties": false,
+   "properties": {
+    "type": {
+     "enum": [
+      "resync"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object"
+  },
+  "StreamSnapshot": {
+   "additionalProperties": false,
+   "properties": {
+    "account": {
+     "type": "string"
+    },
+    "data": {
+     "$ref": "#/components/schemas/SnapshotData"
+    },
+    "kind": {
+     "$ref": "#/components/schemas/SnapshotKind"
+    },
+    "price_gate": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "seq": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "snapshot"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "seq",
+    "type",
+    "account",
+    "kind",
+    "data"
+   ],
+   "type": "object"
+  },
+  "StreamSnapshotDone": {
+   "additionalProperties": false,
+   "properties": {
+    "seq": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "snapshot_done"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "seq",
+    "type"
+   ],
+   "type": "object"
+  },
+  "StreamSubscribe": {
+   "additionalProperties": false,
+   "properties": {
+    "topics": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "type": {
+     "enum": [
+      "subscribe"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "topics"
+   ],
+   "type": "object"
   },
   "SuccessStatus": {
    "enum": [
@@ -2137,6 +3202,43 @@
       "accepted",
       "rejected",
       "unknown"
+     ],
+     "type": "object"
+    },
+    "error": {
+     "type": "null"
+    },
+    "status": {
+     "$ref": "#/components/schemas/SuccessStatus"
+    }
+   },
+   "required": [
+    "status",
+    "data",
+    "error"
+   ],
+   "type": "object"
+  },
+  "Success_PortfolioResponse": {
+   "properties": {
+    "data": {
+     "properties": {
+      "accounts": {
+       "items": {
+        "$ref": "#/components/schemas/PortfolioAccountData"
+       },
+       "type": "array"
+      },
+      "missing": {
+       "items": {
+        "$ref": "#/components/schemas/PortfolioMissing"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "accounts",
+      "missing"
      ],
      "type": "object"
     },

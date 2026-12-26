@@ -4,10 +4,11 @@ use std::collections::HashMap;
 
 use rust_decimal::Decimal;
 use serde::Serialize;
-use tradinx_core::{OrderState, Product, Side};
+use tradinx_core::OrderState;
 
 use crate::model::FakeOrder;
 use crate::reply::{failure, success, Reply};
+use crate::rows::OrderRow;
 use crate::script::Behaviour;
 use crate::world::World;
 
@@ -17,7 +18,8 @@ struct AccountRow<'a> {
     broker: &'a str,
     broker_name: Option<&'a str>,
     tag: Option<&'a str>,
-    multiplier: u32,
+    #[serde(with = "crate::number")]
+    multiplier: Decimal,
     supported: bool,
     status: &'a str,
     missing: [String; 0],
@@ -45,7 +47,7 @@ pub fn accounts(world: &World, user: &str) -> Reply {
             broker: &account.broker,
             broker_name: None,
             tag: None,
-            multiplier: 1,
+            multiplier: account.multiplier,
             supported: account.supported,
             status: account.status,
             missing: [],
@@ -87,7 +89,7 @@ pub fn instrument(world: &World, id: &str) -> Result<Reply, Reply> {
     Ok(success(Instrument {
         instrument_token: &found.id,
         tradingsymbol: &found.id,
-        exchange: "TEST",
+        exchange: &found.exchange,
         instrument: None,
         underlying_symbol: None,
         expiry: None,
@@ -115,67 +117,56 @@ fn matching(world: &World, user: &str, id: &str, account: Option<&str>) -> Vec<u
 }
 
 #[derive(Serialize)]
-struct OrderRow<'a> {
-    order_tag: &'a str,
-    order_id: Option<&'a str>,
-    client_tag: Option<&'a str>,
+struct Book<'a> {
     account: &'a str,
-    instrument_token: &'a str,
-    side: &'static str,
-    order_type: &'a str,
-    product: &'static str,
-    quantity: i64,
-    #[serde(with = "crate::number")]
-    price: Decimal,
-    state: &'static str,
-    filled_qty: i64,
-    #[serde(with = "crate::number::option")]
-    average_price: Option<Decimal>,
-    status_message: Option<&'a str>,
-    created_at: String,
+    updated_at: Option<&'a str>,
+    data: Vec<OrderRow<'a>>,
 }
 
-fn state_name(state: OrderState) -> &'static str {
-    match state {
-        OrderState::Submitted => "SUBMITTED",
-        OrderState::Open => "OPEN",
-        OrderState::TriggerPending => "TRIGGER_PENDING",
-        OrderState::PartiallyFilled => "PARTIALLY_FILLED",
-        OrderState::Filled => "FILLED",
-        OrderState::Cancelled => "CANCELLED",
-        OrderState::Rejected => "REJECTED",
-        OrderState::Expired => "EXPIRED",
-        OrderState::Unknown => "UNKNOWN",
-    }
+#[derive(Serialize)]
+struct NoBook<'a> {
+    account: &'a str,
+    code: &'static str,
+    reason: &'static str,
 }
 
-fn row(order: &FakeOrder) -> OrderRow<'_> {
-    OrderRow {
-        order_tag: &order.order_tag,
-        order_id: order.order_id.as_deref(),
-        client_tag: order.client_tag.as_deref(),
-        account: &order.account,
-        instrument_token: &order.instrument,
-        side: match order.side {
-            Side::Buy => "BUY",
-            Side::Sell => "SELL",
-        },
-        order_type: order.order_type,
-        product: match order.product {
-            Product::Mis => "MIS",
-            Product::Carryforward => "CARRYFORWARD",
-            Product::Delivery => "DELIVERY",
-            Product::Mtf => "MTF",
-        },
-        quantity: order.quantity,
-        price: order.price,
-        state: state_name(order.state),
-        filled_qty: order.filled,
-        // The fake fills at the price of the order.
-        average_price: (order.filled > 0).then_some(order.price),
-        status_message: None,
-        created_at: order.created_at.to_rfc3339(),
+#[derive(Serialize)]
+struct Books<'a> {
+    accounts: Vec<Book<'a>>,
+    missing: Vec<NoBook<'a>>,
+}
+
+/// `GET /v1/portfolio/orders`. The other kinds are not here.
+pub fn books(
+    world: &World,
+    user: &str,
+    kind: &str,
+    query: &HashMap<String, String>,
+) -> Result<Reply, Reply> {
+    if kind != "orders" || query.keys().any(|k| k != "account") {
+        return Err(failure("invalid_query", "not in this fake", None));
     }
+    let asked = query.get("account");
+    if let Some(account) = asked {
+        world.owned(user, account)?;
+    }
+    let all = world.accounts_of(user);
+    let all = all.filter(|account| asked.is_none_or(|id| *id == account.id));
+    let (known, unknown): (Vec<_>, Vec<_>) = all.partition(|account| account.can_trade());
+    let accounts = known.into_iter().map(|account| Book {
+        account: &account.id,
+        updated_at: None,
+        data: world.order_rows(&account.id),
+    });
+    let missing = unknown.into_iter().map(|account| NoBook {
+        account: &account.id,
+        code: "no_session",
+        reason: "log in to the broker",
+    });
+    Ok(success(Books {
+        accounts: accounts.collect(),
+        missing: missing.collect(),
+    }))
 }
 
 pub fn order(
@@ -195,7 +186,7 @@ pub fn order(
     found.retain(|index| !world.is_missed(*index));
     match found[..] {
         [] => Err(failure("order_not_found", "not in today's book", None)),
-        [index] => Ok(success(row(&world.orders[index]))),
+        [index] => Ok(success(world.order_row(&world.orders[index]))),
         _ => Err(failure("ambiguous_order", "several orders", None)),
     }
 }

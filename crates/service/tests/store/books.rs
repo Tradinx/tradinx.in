@@ -121,6 +121,25 @@ async fn only_fills_of_this_lead_and_of_today_count() {
     }
 }
 
+/// A commodity order fills at 23:50 and is saved at 00:05. The order list of the
+/// new day does not have it, so that must not stop the user from starting.
+#[tokio::test]
+async fn a_fill_of_yesterday_that_was_saved_today_does_not_stop_a_new_book() {
+    let (db, lease, book) = turned_on("saved_after_midnight").await;
+    // It is 10:30 in India.
+    db.clock.advance(13 * 3600 + 35 * 60);
+    let late = db.store.take_lease(&lease.holder, db.clock.now()).await;
+    let lease = late.unwrap().unwrap();
+    save(&db, &lease, &update(&book, &running(), 10)).await;
+    let version = saved_book(&db).await.version;
+
+    // A list that knows the order with less is too old, whatever its day.
+    let old = begin_again(&db, &lease, Some(version), &begun("S1", 5)).await;
+    assert_eq!(old, Err(StoreError::OldOrders));
+    let begun = begin_again(&db, &lease, Some(version), &empty_book("S1")).await;
+    assert!(begun.is_ok(), "{begun:?}");
+}
+
 /// The second guard, for a book that got past the first one: here a fill of
 /// yesterday that is reported again today.
 #[tokio::test]

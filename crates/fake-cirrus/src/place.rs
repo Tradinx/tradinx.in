@@ -14,6 +14,8 @@ use crate::world::{NewOrder, World};
 #[serde(deny_unknown_fields)]
 struct Body {
     orders: Vec<Input>,
+    #[serde(default)]
+    use_multiplier: bool,
 }
 
 #[derive(Deserialize)]
@@ -217,7 +219,7 @@ fn refusal(plan: &Plan<'_>) -> Option<(&'static str, String)> {
 }
 
 fn add_to_book(world: &mut World, terms: &Terms<'_>, plan: &Plan<'_>, price: Decimal) -> usize {
-    world.open_order(NewOrder {
+    let index = world.open_order(NewOrder {
         account: &plan.account.id,
         instrument: &terms.instrument.id,
         product: terms.product,
@@ -226,7 +228,9 @@ fn add_to_book(world: &mut World, terms: &Terms<'_>, plan: &Plan<'_>, price: Dec
         quantity: plan.quantity,
         price,
         client_tag: terms.client_tag,
-    })
+    });
+    world.orders[index].app = world.app_id();
+    index
 }
 
 /// The broker has the order and fills it as scripted.
@@ -282,10 +286,21 @@ pub fn send_slice(world: &mut World, terms: &Terms<'_>, plan: &Plan<'_>) -> Slic
     slice
 }
 
+/// The units for this account, in whole lots.
+fn scaled(order: &Order, account: &FakeAccount, use_multiplier: bool) -> i64 {
+    if !use_multiplier {
+        return order.units;
+    }
+    let lot = Decimal::from(order.instrument.lot_size);
+    let lots = (Decimal::from(order.units) / lot * account.multiplier).floor();
+    i64::try_from(lots * lot).expect("units")
+}
+
 fn place_order(
     world: &mut World,
     index: usize,
     order: &Order,
+    use_multiplier: bool,
     behaviour: Option<&Behaviour>,
 ) -> Vec<Slice> {
     let terms = Terms {
@@ -301,7 +316,8 @@ fn place_order(
         let Some((_, account)) = world.accounts.get(account_id).cloned() else {
             continue;
         };
-        for quantity in slices(order.units, &order.instrument) {
+        let units = scaled(order, &account, use_multiplier);
+        for quantity in slices(units, &order.instrument) {
             let plan = Plan {
                 order_index: index,
                 account: &account,
@@ -326,6 +342,7 @@ pub fn place(
     if body.orders.is_empty() {
         return Err(invalid("no order", "orders"));
     }
+    let use_multiplier = body.use_multiplier;
     let checked = body
         .orders
         .into_iter()
@@ -333,7 +350,7 @@ pub fn place(
         .collect::<Result<Vec<_>, _>>()?;
     let mut results = Vec::new();
     for (index, order) in checked.iter().enumerate() {
-        results.extend(place_order(world, index, order, behaviour));
+        results.extend(place_order(world, index, order, use_multiplier, behaviour));
     }
     let count = |status| results.iter().filter(|s| s.status == status).count();
     let (accepted, rejected, unknown) = (count("accepted"), count("rejected"), count("unknown"));

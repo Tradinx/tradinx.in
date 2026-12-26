@@ -8,18 +8,17 @@ use tradinx_core::OrderState;
 use crate::gate::Gate;
 use crate::reply::{check_slice_reason, oauth_status_of, status_of};
 
-/// Each one, but `RevokeAccess`, waits for the next request it fits and is
-/// used by that one. A request uses the first one given that fits it, and one
-/// that does not fit waits. A replay of a remembered key uses none.
+/// `RevokeAccess`, `DropStream` and `SkipSeq` happen at once. Each other one
+/// waits for the next request it fits and is used by that one. A request uses
+/// the first one given that fits it, and one that does not fit waits. A replay
+/// of a remembered key uses none.
 ///
 /// `DropAnswerAfterPlacing`, `SlowAnswer`, `HoldAnswer` and `RefuseTimes` fit
 /// a place, an exit or a cancel; `RefuseCancel` and `UnknownCancel` a cancel;
 /// `LoseTokens`, `HoldTokens`, `OddLife` and `RefuseTokens` a request for
-/// tokens; the
-/// others a place or an exit. A code or reason that the API does not have
-/// panics.
-///
-/// The behaviours that need the stream come with the stream.
+/// tokens; `CloseStream` a new stream; `OddSnapshot`, `GapInSnapshot` and
+/// `NoSnapshotDone` a set of snapshots; the others a place or an exit. A code
+/// or reason that the API does not have panics.
 #[derive(Clone, Debug)]
 pub enum Behaviour {
     /// Do what is asked, then break the connection without an answer.
@@ -56,8 +55,21 @@ pub enum Behaviour {
     OddLife(Option<serde_json::Value>),
     /// Refuse this many requests for tokens with this error. Nothing is done.
     RefuseTokens { error: &'static str, times: u32 },
-    /// Every token stops working, at once.
+    /// Every token stops working. Open streams end.
     RevokeAccess,
+    /// The line of every open stream breaks.
+    DropStream,
+    /// Every open stream loses one message.
+    SkipSeq,
+    /// This many new streams are closed with this code right after their
+    /// login.
+    CloseStream { code: u16, times: u32 },
+    /// The next snapshot sets hold a list of orders that cannot be read.
+    OddSnapshot { times: u32 },
+    /// The next snapshot set loses one message.
+    GapInSnapshot,
+    /// The next snapshot set never ends.
+    NoSnapshotDone,
 }
 
 /// What a request asks for.
@@ -67,6 +79,9 @@ pub enum Kind {
     Order,
     Cancel,
     Tokens,
+    Stream,
+    /// A set of snapshots, at the start of a stream or after a `resync`.
+    Snapshots,
 }
 
 impl Behaviour {
@@ -75,7 +90,7 @@ impl Behaviour {
             Behaviour::DropAnswerAfterPlacing
             | Behaviour::SlowAnswer(_)
             | Behaviour::HoldAnswer(_)
-            | Behaviour::RefuseTimes { .. } => kind != Kind::Tokens,
+            | Behaviour::RefuseTimes { .. } => matches!(kind, Kind::Order | Kind::Cancel),
             Behaviour::RefuseCancel { .. } | Behaviour::UnknownCancel { .. } => {
                 kind == Kind::Cancel
             }
@@ -83,6 +98,10 @@ impl Behaviour {
             | Behaviour::HoldTokens(_)
             | Behaviour::OddLife(_)
             | Behaviour::RefuseTokens { .. } => kind == Kind::Tokens,
+            Behaviour::CloseStream { .. } => kind == Kind::Stream,
+            Behaviour::OddSnapshot { .. }
+            | Behaviour::GapInSnapshot
+            | Behaviour::NoSnapshotDone => kind == Kind::Snapshots,
             _ => kind == Kind::Order,
         }
     }
@@ -111,7 +130,10 @@ impl Behaviour {
 /// How many more requests this one is for.
 fn times_left(behaviour: &mut Behaviour) -> Option<&mut u32> {
     match behaviour {
-        Behaviour::RefuseTimes { times, .. } | Behaviour::RefuseTokens { times, .. } => Some(times),
+        Behaviour::RefuseTimes { times, .. }
+        | Behaviour::RefuseTokens { times, .. }
+        | Behaviour::CloseStream { times, .. }
+        | Behaviour::OddSnapshot { times } => Some(times),
         _ => None,
     }
 }

@@ -6,6 +6,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
 use crate::book::{with_entry, Book, Held, Planned, Waiting};
+use crate::catch_up::late_share;
 use crate::copy::{Copy, CopyKind};
 use crate::exit::{exit_units, share_left, Share};
 use crate::fills::{split, Fill};
@@ -51,6 +52,8 @@ fn units_against(book: &Book, account: &AccountId, key: &PositionKey, side: Side
 /// `filled_units` and `average_price` are totals for the whole copy. The rows
 /// move to `day` first, so call `start_day` with the closes before the first
 /// fill of a day.
+///
+/// For an entry that has ended in the book already, call `on_late_fill`.
 pub fn on_copy_filled(
     book: &Book,
     copy: &Copy,
@@ -58,6 +61,43 @@ pub fn on_copy_filled(
     average_price: Decimal,
     multiplier: Decimal,
     day: NaiveDate,
+) -> Book {
+    let total = (filled_units, average_price);
+    count_filled(book, copy, total, multiplier, day, |_, opens| {
+        Decimal::from(opens)
+    })
+}
+
+/// The same for an entry that has ended in the book, for example because it did
+/// not show up. No exit waited for it, so units that the lead has closed since
+/// are not part of its share. They are owed at once: `catch_up` gives the exit.
+///
+/// `to_come` are the exits of this follower and key that `plan_exit` has not
+/// worked out yet. They still take their part of the share.
+pub fn on_late_fill(
+    book: &Book,
+    copy: &Copy,
+    filled_units: i64,
+    average_price: Decimal,
+    multiplier: Decimal,
+    day: NaiveDate,
+    to_come: &[Copy],
+) -> Book {
+    let total = (filled_units, average_price);
+    count_filled(book, copy, total, multiplier, day, |book, opens| {
+        late_share(book, copy, opens, to_come)
+    })
+}
+
+/// `total` is all that filled of the copy, and its average. `share` says how
+/// many of the units that were opened the follower should hold.
+fn count_filled(
+    book: &Book,
+    copy: &Copy,
+    (filled_units, average_price): (i64, Decimal),
+    multiplier: Decimal,
+    day: NaiveDate,
+    share: impl Fn(&Book, i64) -> Decimal,
 ) -> Book {
     let units = filled_units - copy.filled_units;
     if units <= 0 {
@@ -83,6 +123,7 @@ pub fn on_copy_filled(
             // Shares of the old side end with it.
             let is_side_over = closes > 0 && closed.units == 0;
             let shares = if is_side_over { vec![] } else { closed.shares };
+            let shares = with_share(&shares, &copy.lead_order_id, share(&book, opens));
             let row = Held { shares, ..closed };
             book.with_held(opened(&row, copy, opens, price, multiplier))
                 .with_less_waiting(&copy.id, units)
@@ -259,8 +300,7 @@ fn closed(row: &Held, side: Side, closes: i64, price: Decimal, multiplier: Decim
     }
 }
 
-/// The row after `opens` units were added on the side of the copy. They are
-/// its share of the lead order.
+/// The row after `opens` units were added on the side of the copy.
 fn opened(row: &Held, copy: &Copy, opens: i64, price: Decimal, multiplier: Decimal) -> Held {
     if opens == 0 {
         return row.clone();
@@ -273,7 +313,6 @@ fn opened(row: &Held, copy: &Copy, opens: i64, price: Decimal, multiplier: Decim
         average_price: blend(row.average_price),
         day_base_price: blend(row.day_base_price),
         multiplier,
-        shares: with_share(&row.shares, &copy.lead_order_id, added),
         ..row.clone()
     }
 }
@@ -284,6 +323,9 @@ fn with_share(
     order_id: &str,
     units: Decimal,
 ) -> Vec<(String, Decimal)> {
+    if units.is_zero() {
+        return shares.to_vec();
+    }
     let found = shares.iter().find(|(id, _)| id == order_id);
     let share = found.map_or(Decimal::ZERO, |(_, saved)| *saved) + units;
     with_entry(shares, order_id.to_string(), share)

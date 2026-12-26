@@ -1,0 +1,359 @@
+//! One user whose followers copy the lead L1, from a fill to its copies.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tradinx::clock::Clock;
+use tradinx::run::entries::{follow_entries, send_entries, take_orders};
+use tradinx::run::{Ctx, Notice, NoticeKind, Parts, Timings};
+use tradinx::store::Lease;
+use tradinx_cirrus::{Cirrus, OrderData, Timeouts};
+use tradinx_core::{
+    on_lead_order, AccountId, Book, Conditions, Copy, CopyState, Follower, InstrumentId, LeadOrder,
+    OrderState, PositionKey, Product, Secret, Seen, Segment, Setup, SetupState, Side, Size, Step,
+};
+use tradinx_fake_cirrus::{FakeAccount, FakeCirrus, FakeInstrument, FakeOrder, Recorded};
+
+use crate::world::{World, USER};
+
+pub const INSTRUMENT: &str = "I1";
+/// Traded on MCX.
+pub const COPPER: &str = "M1";
+/// An instrument with lots of 50.
+pub const SMALL: &str = "S1";
+pub const LOT: i64 = 75;
+pub const TICK: Decimal = dec!(0.05);
+/// The lead pays 100, and a follower at most 1 percent more.
+pub const PRICE: Decimal = dec!(100);
+pub const LIMIT: Decimal = dec!(101);
+const HOLDER: &str = "A";
+/// Shorter than the lease lasts.
+const STEP_SECS: u64 = 10;
+
+pub struct Desk {
+    pub world: World,
+    pub parts: Parts,
+    pub ctx: Ctx,
+    pub notices: UnboundedReceiver<Notice>,
+    pub lease: Lease,
+}
+
+pub fn account(name: &str) -> AccountId {
+    AccountId(name.into())
+}
+
+pub fn key(instrument: &str) -> PositionKey {
+    PositionKey {
+        instrument: InstrumentId(instrument.into()),
+        product: Product::Mis,
+    }
+}
+
+/// `setup` with followers that copy one to one.
+pub fn setup(followers: &[&str]) -> Setup {
+    let follower =
+        |name: &&str| Follower::with_starting_limits(account(name), Size::Multiplier(dec!(1)));
+    Setup {
+        id: "S1".into(),
+        user: USER.into(),
+        lead: account("L1"),
+        followers: followers.iter().map(follower).collect(),
+        state: SetupState::On,
+    }
+}
+
+/// An order of the lead that has filled `filled` units at `PRICE`.
+pub fn lead_order(number: &str, side: Side, filled: i64) -> LeadOrder {
+    LeadOrder {
+        order_id: Some(format!("20270115-{number}")),
+        key: key(INSTRUMENT),
+        side,
+        state: OrderState::Filled,
+        filled_units: filled,
+        average_price: Some(PRICE),
+        broker_updated_at: None,
+        lot_size: LOT,
+        segment: Some(Segment::Options),
+        client_tag: None,
+        partner_client_id: None,
+    }
+}
+
+pub fn client(fake: &FakeCirrus) -> Cirrus {
+    let timeouts = Timeouts {
+        connect: Duration::from_secs(2),
+        total: Duration::from_secs(10),
+    };
+    let http = tradinx_cirrus::http_client(timeouts).unwrap();
+    Cirrus::new(fake.url(), http)
+}
+
+impl Desk {
+    /// `name` must be different in each test.
+    pub async fn new(name: &str, followers: &[&str]) -> Desk {
+        Desk::with(name, setup(followers)).await
+    }
+
+    pub async fn with(name: &str, setup: Setup) -> Desk {
+        let world = World::new(&format!("entries_{name}")).await;
+        world.logged_in(USER).await;
+        let fake = &world.fake;
+        let clock = world.db.clock.clone();
+        fake.use_clock(move || clock.now());
+        let followers = setup.followers.iter().map(|row| row.account.0.as_str());
+        for name in ["L1"].into_iter().chain(followers) {
+            fake.add_account(USER, FakeAccount::ready(name));
+        }
+        fake.add_instrument(FakeInstrument::new(INSTRUMENT, LOT, PRICE));
+        fake.add_instrument(FakeInstrument::new(SMALL, 50, PRICE));
+        fake.add_instrument(FakeInstrument {
+            exchange: "MCX".into(),
+            ..FakeInstrument::new(COPPER, LOT, PRICE)
+        });
+        let store = world.db.store.clone();
+        let lease = world.db.lease().await;
+        store.create_setup(USER, &setup).await.unwrap();
+        let first = Book::begin("S1", &[], &[]);
+        let begun = store.create_book(&lease, USER, &setup, None, &first);
+        begun.await.unwrap();
+        let (tell, notices) = unbounded_channel();
+        let parts = Parts {
+            store,
+            lease: lease.clone(),
+            cirrus: client(fake),
+            tokens: world.tokens.clone(),
+            clock: world.time.moving(),
+            own_app: "client-1".into(),
+            timings: Timings::default(),
+            notices: tell,
+        };
+        Desk {
+            ctx: Ctx::for_user(&parts, USER),
+            parts,
+            notices,
+            lease,
+            world,
+        }
+    }
+
+    /// A long time passes, and the lease is taken again.
+    pub async fn jump(&mut self, seconds: u64) {
+        self.world.time.pass(seconds);
+        let now = self.world.db.clock.now();
+        let lease = self.ctx.store.take_lease(HOLDER, now).await;
+        self.lease = lease.unwrap().unwrap();
+        self.parts.lease = self.lease.clone();
+        self.restart();
+    }
+
+    /// From now on this happens each time the code waits, before it goes on.
+    pub fn on_pause<F>(&mut self, act: impl Fn() -> F + Send + Sync + 'static)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let (now, steady) = (self.parts.clock.clone(), self.parts.clock.clone());
+        let time = self.world.time.clone();
+        let act = Arc::new(act);
+        self.parts.clock = Clock::new(
+            move || now.now(),
+            move || steady.steady(),
+            move |pause: Duration| {
+                time.pass(pause.as_secs());
+                act()
+            },
+        );
+        self.restart();
+    }
+
+    /// The service was started again: nothing of the feed is remembered.
+    pub fn restart(&mut self) {
+        self.ctx = Ctx::for_user(&self.parts, USER);
+    }
+
+    pub fn fake(&self) -> &FakeCirrus {
+        &self.world.fake
+    }
+
+    pub async fn setup(&self) -> Setup {
+        let setup = self.ctx.store.setup(USER, "S1").await;
+        setup.unwrap().unwrap()
+    }
+
+    pub async fn change_setup(&self, change: impl FnOnce(&mut Setup)) {
+        let before = self.setup().await;
+        let mut after = before.clone();
+        change(&mut after);
+        let store = &self.ctx.store;
+        let changed = store.change_setup(USER, &before, &after).await;
+        changed.unwrap();
+    }
+
+    pub async fn book(&self) -> Book {
+        let book = self.ctx.store.book(USER, "S1").await;
+        book.unwrap().unwrap()
+    }
+
+    pub async fn copy(&self, id: &str) -> Copy {
+        self.ctx.store.copy(USER, id).await.unwrap().unwrap()
+    }
+
+    /// Copied units of a follower, as the book counts them.
+    pub async fn held(&self, follower: &str) -> i64 {
+        let book = self.book().await;
+        let rows = book.held.iter();
+        let rows = rows.filter(|row| row.account.0 == follower);
+        rows.map(|row| row.units).sum()
+    }
+
+    pub async fn waiting(&self) -> usize {
+        self.book().await.waiting.len()
+    }
+
+    /// The one entry that has not ended in the book.
+    pub async fn waiting_id(&self) -> String {
+        let book = self.book().await;
+        assert_eq!(book.waiting.len(), 1);
+        book.waiting[0].copy_id.clone()
+    }
+
+    /// Takes an update of the lead, and saves it with its copies.
+    pub async fn step(&self, order: &LeadOrder) -> Step {
+        self.renew_lease().await;
+        let setup = self.setup().await;
+        let followers = setup.followers.iter();
+        let conditions = Conditions {
+            now: self.ctx.clock.now(),
+            logged_in: followers.map(|row| row.account.clone()).collect(),
+            day_pnl: BTreeMap::new(),
+        };
+        let book = self.book().await;
+        let step = on_lead_order(&book, &setup, order, TICK, "app", Seen::Live, &conditions);
+        let saved = self
+            .ctx
+            .store
+            .save_step(&self.lease, USER, &setup, book.version, &step);
+        saved.await.unwrap();
+        step
+    }
+
+    /// The copies for a new order of the lead that has filled.
+    pub async fn lead(&self, number: &str, side: Side, units: i64) -> Vec<Copy> {
+        self.step(&lead_order(number, side, units)).await.copies
+    }
+
+    pub async fn buy(&self, units: i64) -> Vec<Copy> {
+        self.lead("1", Side::Buy, units).await
+    }
+
+    pub async fn send(&self, copies: &[Copy]) -> Vec<Copy> {
+        self.renew_lease().await;
+        send_entries(&self.ctx, copies).await
+    }
+
+    /// A buy of the lead, and its entries sent.
+    pub async fn sent(&self, units: i64) -> Vec<Copy> {
+        self.send(&self.buy(units).await).await
+    }
+
+    pub async fn renew_lease(&self) {
+        let now = self.world.db.clock.now();
+        let renewed = self.ctx.store.take_lease(HOLDER, now).await;
+        assert_eq!(renewed.unwrap().unwrap(), self.lease, "the lease was lost");
+    }
+
+    /// Time passes, and nothing looks at the entries.
+    pub async fn pass(&self, seconds: u64) {
+        let steps = std::iter::repeat_n(STEP_SECS, (seconds / STEP_SECS) as usize);
+        for part in steps.chain([seconds % STEP_SECS]) {
+            self.world.time.pass(part);
+            self.renew_lease().await;
+        }
+    }
+
+    /// The order book of an account, as the feed or a read gives it.
+    pub async fn rows(&self, follower: &str) -> Vec<OrderData> {
+        let token = Secret::new(self.world.newest_access());
+        let rows = client(self.fake()).orders(&token, &account(follower)).await;
+        rows.unwrap().expect("the account is known")
+    }
+
+    /// The feed brings all orders of the account.
+    pub async fn snapshot(&self, follower: &str) {
+        let rows = self.rows(follower).await;
+        take_orders(&self.ctx, &account(follower), &rows, true).await;
+    }
+
+    /// The feed brings one order.
+    pub async fn update(&self, follower: &str, row: OrderData) {
+        take_orders(&self.ctx, &account(follower), &[row], false).await;
+    }
+
+    pub async fn follow(&self) {
+        self.renew_lease().await;
+        follow_entries(&self.ctx, true).await;
+    }
+
+    /// The same while the feed is lost.
+    pub async fn follow_without_feed(&self) {
+        self.renew_lease().await;
+        follow_entries(&self.ctx, false).await;
+    }
+
+    /// Follows the entries once a second, for so long.
+    pub async fn follow_for(&self, seconds: u64) {
+        for _ in 0..seconds {
+            self.pass(1).await;
+            self.follow().await;
+        }
+    }
+
+    /// The requests that place orders.
+    pub fn requests(&self) -> Vec<Recorded> {
+        self.requests_to("POST", "/v1/orders")
+    }
+
+    pub fn cancels(&self) -> usize {
+        self.requests_to("DELETE", "/v1/orders/").len()
+    }
+
+    pub fn reads(&self) -> usize {
+        self.requests_to("GET", "/v1/portfolio/orders").len()
+    }
+
+    fn requests_to(&self, method: &str, path: &str) -> Vec<Recorded> {
+        let requests = self.fake().requests().into_iter();
+        let is_it = |row: &Recorded| row.method == method && row.path.starts_with(path);
+        requests.filter(is_it).collect()
+    }
+
+    /// The orders at the broker of one follower.
+    pub fn orders_of(&self, follower: &str) -> Vec<FakeOrder> {
+        let orders = self.fake().orders().into_iter();
+        orders.filter(|row| row.account == follower).collect()
+    }
+
+    /// What the user was told since the last time.
+    pub fn told(&mut self) -> Vec<(String, NoticeKind)> {
+        let mut told = Vec::new();
+        while let Ok(notice) = self.notices.try_recv() {
+            assert_eq!(notice.user, USER);
+            told.push((notice.copy_id, notice.kind));
+        }
+        told
+    }
+}
+
+pub fn states(copies: &[Copy]) -> Vec<CopyState> {
+    copies.iter().map(|copy| copy.state).collect()
+}
+
+/// The end of the key of a request, after the hash.
+pub fn key_end(request: &Recorded) -> String {
+    let key = request.idempotency_key.as_ref().unwrap();
+    key[key.rfind("-e").unwrap()..].to_string()
+}

@@ -1,0 +1,324 @@
+//! The live feed of one user: orders and positions as they change. It connects
+//! again by itself, for as long as the user's access lasts.
+
+mod reader;
+mod socket;
+mod waits;
+
+use std::future::Future;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::sync::mpsc;
+use tokio::time::{sleep, timeout, timeout_at, Instant};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_util::sync::CancellationToken;
+use tradinx_core::{AccountId, Secret};
+use url::Url;
+
+use crate::transport::is_safe;
+use crate::wire::{auth_message, resync_message, subscribe_message, OrderData, PositionRow};
+use reader::{Next, Reader};
+use socket::{connect, stream_client, Socket};
+use waits::Waits;
+
+/// Events that wait for the consumer. When it is full the feed waits too, and
+/// no event is dropped.
+const CHANNEL_SIZE: usize = 256;
+/// The login is missing, wrong or was ended.
+const CLOSE_NO_ACCESS: u16 = 4001;
+
+/// What the feed says. Each event holds all there is, never only a change, so
+/// the same one twice is harmless.
+///
+/// **Do nothing with orders or positions between `Connected` and `Ready`.** The
+/// orders and positions of one set of snapshots arrive in any order, so until
+/// `Ready` a part of them is missing. `Connected` can come again without a
+/// `Lost` before it, when a message got lost. The same holds then.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FeedEvent {
+    /// A new set of snapshots begins, for these accounts.
+    Connected { accounts: Vec<AccountId> },
+    /// All of today's orders of an account. Every account with data has them,
+    /// also when the list is empty.
+    Orders {
+        account: AccountId,
+        orders: Vec<OrderData>,
+    },
+    /// All positions of an account. In a set of snapshots, an account without
+    /// any may be left out.
+    Positions {
+        account: AccountId,
+        rows: Vec<PositionRow>,
+    },
+    /// Cirrus does not know this account now, or only `kind` of it. It never
+    /// means that there are no orders or no positions.
+    Missing {
+        account: AccountId,
+        kind: Option<String>,
+        code: String,
+    },
+    /// The whole set has arrived. What follows are changes.
+    Ready,
+    /// One order as it is now. An older state can come after a newer one.
+    Order {
+        account: AccountId,
+        order: Box<OrderData>,
+    },
+    /// There is no connection. It is said once, and `Connected` ends it. With
+    /// `access_removed` the user must log in again and the feed has ended.
+    Lost { access_removed: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoToken {
+    /// The user must log in again.
+    AccessRemoved,
+    /// Later there may be one.
+    Unavailable,
+}
+
+/// Where the feed gets access tokens. It asks at every connect.
+pub trait TokenSource: Send + Sync + 'static {
+    fn token(&self) -> impl Future<Output = Result<Secret, NoToken>> + Send;
+
+    /// Another token for one that Cirrus refused twice.
+    fn renew(&self, refused: &Secret) -> impl Future<Output = Result<Secret, NoToken>> + Send;
+}
+
+/// How long the feed waits. Tests bring shorter ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeedTimings {
+    /// To open a connection.
+    pub connect: Duration,
+    /// Without any frame. Cirrus sends a ping every 15 seconds.
+    pub silence: Duration,
+    /// From the start of a connection, or a `resync`, to `Ready`.
+    pub snapshots: Duration,
+    /// Before the second try. Doubles each time.
+    pub first_wait: Duration,
+    pub longest_wait: Duration,
+    /// Before a refused token is tried once more. A wrong refusal must not end
+    /// the user's access.
+    pub login_wait: Duration,
+}
+
+impl Default for FeedTimings {
+    fn default() -> Self {
+        FeedTimings {
+            connect: Duration::from_secs(10),
+            silence: Duration::from_secs(45),
+            snapshots: Duration::from_secs(60),
+            first_wait: Duration::from_secs(1),
+            longest_wait: Duration::from_secs(30),
+            login_wait: Duration::from_secs(3),
+        }
+    }
+}
+
+/// Opens the feed of the user of these tokens. It ends with `stop`, when the
+/// receiver is dropped, or after `Lost` with `access_removed`.
+pub fn open_feed(
+    base: Url,
+    tokens: impl TokenSource,
+    stop: CancellationToken,
+) -> mpsc::Receiver<FeedEvent> {
+    open_feed_with(base, tokens, stop, FeedTimings::default())
+}
+
+pub fn open_feed_with(
+    base: Url,
+    tokens: impl TokenSource,
+    stop: CancellationToken,
+    timings: FeedTimings,
+) -> mpsc::Receiver<FeedEvent> {
+    let (events, receiver) = mpsc::channel(CHANNEL_SIZE);
+    tokio::spawn(async move {
+        let feed = Feed::new(base, tokens, events, timings);
+        let gone = feed.events.clone();
+        tokio::select! {
+            () = stop.cancelled() => {}
+            () = gone.closed() => {}
+            () = feed.run() => {}
+        }
+    });
+    receiver
+}
+
+/// How a connection ended.
+struct End {
+    is_refused: bool,
+    was_logged_in: bool,
+    was_ready: bool,
+}
+
+/// What to do about a token that was refused.
+enum Login {
+    /// Try again after this long, with this token if there is one.
+    Again(Duration, Option<Secret>),
+    Over,
+}
+
+struct Feed<T> {
+    base: Url,
+    tokens: T,
+    events: mpsc::Sender<FeedEvent>,
+    timings: FeedTimings,
+}
+
+impl<T: TokenSource> Feed<T> {
+    fn new(base: Url, tokens: T, events: mpsc::Sender<FeedEvent>, timings: FeedTimings) -> Self {
+        Feed {
+            base,
+            tokens,
+            events,
+            timings,
+        }
+    }
+
+    /// Waits while the consumer is slow.
+    async fn tell(&self, event: FeedEvent) {
+        // When nobody listens any more, the whole task is about to end.
+        self.events.send(event).await.ok();
+    }
+
+    async fn tell_lost(&self, access_removed: bool) {
+        self.tell(FeedEvent::Lost { access_removed }).await;
+    }
+
+    async fn run(&self) {
+        let http = stream_client(&self.timings);
+        let (Ok(http), true, Ok(url)) = (http, is_safe(&self.base), self.base.join("v1/stream"))
+        else {
+            tracing::error!("the address of Cirrus cannot be used for the live feed");
+            return self.tell_lost(false).await;
+        };
+        let mut waits = Waits::new(self.timings.first_wait, self.timings.longest_wait);
+        let (mut refusals, mut is_told, mut renewed) = (0, false, None);
+        loop {
+            let token = match renewed.take() {
+                Some(token) => Ok(token),
+                None => self.tokens.token().await,
+            };
+            let end = match &token {
+                Ok(token) => self.follow(&http, &url, token).await,
+                Err(NoToken::AccessRemoved) => return self.tell_lost(true).await,
+                Err(NoToken::Unavailable) => End::early(false),
+            };
+            if end.was_logged_in {
+                (refusals, is_told) = (0, false);
+            }
+            if end.was_ready {
+                waits.start_again();
+            }
+            if !is_told {
+                self.tell_lost(false).await;
+                is_told = true;
+            }
+            let wait = match token {
+                Ok(token) if end.is_refused => {
+                    refusals += 1;
+                    match self.refused(&mut refusals, &token, &mut waits).await {
+                        Login::Again(wait, next) => {
+                            renewed = next;
+                            wait
+                        }
+                        Login::Over => return self.tell_lost(true).await,
+                    }
+                }
+                _ => waits.next(),
+            };
+            sleep(wait).await;
+        }
+    }
+
+    /// `refusals` counts them in a row, with this one.
+    async fn refused(&self, refusals: &mut u32, token: &Secret, waits: &mut Waits) -> Login {
+        match refusals {
+            1 => Login::Again(self.timings.login_wait, None),
+            2 => match self.tokens.renew(token).await {
+                Ok(token) => Login::Again(Duration::ZERO, Some(token)),
+                Err(NoToken::AccessRemoved) => Login::Over,
+                Err(NoToken::Unavailable) => {
+                    // The next refusal asks for a new one again.
+                    *refusals = 1;
+                    Login::Again(waits.next(), None)
+                }
+            },
+            _ => Login::Over,
+        }
+    }
+
+    /// One connection, from its start to its end.
+    async fn follow(&self, http: &reqwest::Client, url: &Url, token: &Secret) -> End {
+        let opened = timeout(self.timings.connect, connect(http, url)).await;
+        let Some(mut socket) = opened.ok().flatten() else {
+            return End::early(false);
+        };
+        let login = Message::text(auth_message(token));
+        if socket.send(login).await.is_err() {
+            return End::early(false);
+        }
+        let mut reader = Reader::new();
+        let is_refused = self.listen(&mut socket, &mut reader).await;
+        End {
+            is_refused,
+            was_logged_in: reader.is_logged_in,
+            was_ready: reader.was_ready,
+        }
+    }
+
+    /// Reads until the connection is over. True when Cirrus refused the login.
+    async fn listen(&self, socket: &mut Socket, reader: &mut Reader) -> bool {
+        let mut snapshots_end = Instant::now() + self.timings.snapshots;
+        loop {
+            let silence_end = Instant::now() + self.timings.silence;
+            let end = match reader.is_ready {
+                true => silence_end,
+                false => silence_end.min(snapshots_end),
+            };
+            // Reading also answers the pings.
+            let text = match timeout_at(end, socket.next()).await {
+                Ok(Some(Ok(Message::Text(text)))) => text,
+                Ok(Some(Ok(Message::Close(frame)))) => {
+                    let code = frame.map(|frame| u16::from(frame.code));
+                    tracing::info!(code, "the stream was closed");
+                    return code == Some(CLOSE_NO_ACCESS);
+                }
+                Ok(Some(Ok(_))) => continue,
+                Ok(Some(Err(_)) | None) | Err(_) => return false,
+            };
+            let was_logged_in = reader.is_logged_in;
+            let (events, next) = reader.read(&text);
+            for event in events {
+                self.tell(event).await;
+            }
+            let ask = match next {
+                Next::End => return false,
+                Next::Resync => {
+                    snapshots_end = Instant::now() + self.timings.snapshots;
+                    Some(resync_message())
+                }
+                // For the daily loss stop. Copying works without it.
+                Next::Go if reader.is_logged_in && !was_logged_in => Some(subscribe_message()),
+                Next::Go => None,
+            };
+            if let Some(ask) = ask {
+                if socket.send(Message::text(ask)).await.is_err() {
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+impl End {
+    /// It ended before the login.
+    fn early(is_refused: bool) -> End {
+        End {
+            is_refused,
+            was_logged_in: false,
+            was_ready: false,
+        }
+    }
+}

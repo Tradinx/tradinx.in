@@ -7,6 +7,8 @@ mod common;
 mod check;
 #[path = "contract/samples.rs"]
 mod samples;
+#[path = "contract/stream_samples.rs"]
+mod stream_samples;
 
 use check::problems;
 use serde_json::{json, Value};
@@ -156,4 +158,25 @@ fn a_parameter_that_moves_or_changes_type_is_noticed() {
         },
         "quantity",
     );
+}
+
+#[test]
+fn a_change_of_the_stream_is_noticed() {
+    assert_noticed(
+        |c| remove(c, "/schemas/StreamHello/properties", "accounts"),
+        "accounts",
+    );
+    assert_noticed(
+        |c| c["schemas"]["StreamOrderUpdate"]["properties"]["type"]["enum"] = json!(["order"]),
+        "order_update",
+    );
+    assert_noticed(
+        |c| remove(c, "/schemas/PositionRow/properties", "multiplier"),
+        "multiplier",
+    );
+    assert_noticed(
+        |c| remove(c, "/schemas/OrderData/properties", "split_from"),
+        "split_from",
+    );
+    assert_noticed(|c| remove(c, "/paths", "/v1/stream"), "/v1/stream");
 }

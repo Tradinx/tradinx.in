@@ -3,15 +3,16 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use tradinx_core::{OrderState, Product, Side};
 
 use crate::control::broker_id;
-use crate::model::{FakeAccount, FakeInstrument, FakeOrder, Recorded};
+use crate::model::{FakeAccount, FakeInstrument, FakeOrder, Recorded, Split};
 use crate::oauth::{OAuth, Tokens};
 use crate::reply::{failure, Reply};
 use crate::script::Behaviour;
+use crate::stream::{Streams, CLOSE_NO_ACCESS};
 
 /// How long an answer is remembered under its key.
 const KEY_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
@@ -32,7 +33,7 @@ pub struct World {
     pub accounts: BTreeMap<String, (String, FakeAccount)>,
     pub instruments: BTreeMap<String, FakeInstrument>,
     pub orders: Vec<FakeOrder>,
-    positions: BTreeMap<(String, String, Product), i64>,
+    pub positions: BTreeMap<(String, String, Product), i64>,
     pub keys: HashMap<(String, String), Key>,
     pub script: VecDeque<Behaviour>,
     pub requests: Vec<Recorded>,
@@ -41,6 +42,9 @@ pub struct World {
     pub hidden: HashMap<String, u32>,
     /// The time the test has let pass.
     pub now: Duration,
+    /// The time of day, when the test has its own.
+    pub clock: Option<Box<dyn Fn() -> DateTime<Utc> + Send>>,
+    pub streams: Streams,
     sequence: u64,
 }
 
@@ -92,7 +96,10 @@ impl World {
             Behaviour::RevokeAccess => {
                 self.tokens.clear();
                 self.disconnect_all();
+                self.streams.close_all(CLOSE_NO_ACCESS);
             }
+            Behaviour::DropStream => self.streams.drop_all(),
+            Behaviour::SkipSeq => self.streams.skip_all(),
             other => self.script.push_back(other),
         }
     }
@@ -118,6 +125,12 @@ impl World {
                 Some("account"),
             )),
         }
+    }
+
+    pub fn accounts_of<'a>(&'a self, user: &'a str) -> impl Iterator<Item = &'a FakeAccount> {
+        let all = self.accounts.values();
+        all.filter(move |(owner, _)| owner == user)
+            .map(|(_, account)| account)
     }
 
     pub fn position(&self, account: &str, instrument: &str, product: Product) -> i64 {
@@ -148,8 +161,7 @@ impl World {
     /// Puts an open order in the book and returns its place there.
     pub fn open_order(&mut self, new: NewOrder<'_>) -> usize {
         self.sequence += 1;
-        // The shape of a ULID: 26 characters.
-        let tag = format!("{:026}", self.sequence);
+        let tag = order_tag(self.sequence);
         self.orders.push(FakeOrder {
             order_id: Some(broker_id(&tag)),
             order_tag: tag,
@@ -163,9 +175,42 @@ impl World {
             price: new.price,
             filled: 0,
             state: OrderState::Open,
-            created_at: Utc::now(),
+            created_at: self.time_of_day(),
+            app: None,
+            split_from: None,
+            hides_price: false,
         });
         self.orders.len() - 1
+    }
+
+    fn time_of_day(&self) -> DateTime<Utc> {
+        self.clock.as_ref().map_or_else(Utc::now, |clock| clock())
+    }
+
+    /// The broker makes two orders out of this one. The first keeps the tag,
+    /// and the ID of the placed order is gone. Returns the tag of the second.
+    pub fn split(&mut self, index: usize, first: i64) -> String {
+        self.sequence += 1;
+        let tag = order_tag(self.sequence);
+        let placed = self.orders[index].clone();
+        assert!((1..placed.quantity).contains(&first), "not a part of it");
+        assert_eq!(placed.filled, 0, "it has filled already");
+        let part = |tag: &str, id: String, quantity| FakeOrder {
+            order_tag: tag.into(),
+            order_id: Some(id),
+            quantity,
+            split_from: Some(Split {
+                order_id: placed.order_id.clone(),
+                order_tag: placed.order_tag.clone(),
+                quantity: placed.quantity,
+            }),
+            ..placed.clone()
+        };
+        let first_id = format!("{}-1", broker_id(&placed.order_tag));
+        self.orders[index] = part(&placed.order_tag, first_id, first);
+        let second = part(&tag, broker_id(&tag), placed.quantity - first);
+        self.orders.push(second);
+        tag
     }
 
     pub fn lead_fill(
@@ -190,4 +235,9 @@ impl World {
         self.fill(index, quantity);
         broker_id(&self.orders[index].order_tag)
     }
+}
+
+/// The shape of a ULID: 26 characters.
+fn order_tag(sequence: u64) -> String {
+    format!("{sequence:026}")
 }

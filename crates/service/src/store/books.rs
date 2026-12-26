@@ -1,18 +1,17 @@
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use mongodb::bson::doc;
 use mongodb::bson::oid::ObjectId;
 use mongodb::ClientSession;
 use serde::Deserialize;
 use tradinx_core::{Book, Setup};
 
+use crate::india;
+
 use super::rows::{bson_date, by_id, check_size, BookRow, RowId};
 use super::transaction::{Failure, Work};
 use super::{limited, Lease, Store, StoreError};
-
-/// India is this far ahead of UTC, all year.
-const INDIA_OFFSET: TimeDelta = TimeDelta::minutes(5 * 60 + 30);
 
 impl Store {
     /// Saves the first book when a setup is turned on. `setup` is what the
@@ -88,6 +87,9 @@ impl Store {
     /// Refuses a book that begins before a fill that was saved today. The
     /// units in between would be counted, and copied, a second time. The fills
     /// can be from another setup with the same lead.
+    ///
+    /// The order list of a new day does not have the orders of yesterday, so
+    /// one that is missing only matters when it is of today.
     async fn check_orders(
         &self,
         work: &CreateBook<'_>,
@@ -98,16 +100,20 @@ impl Store {
         let known: BTreeMap<&str, i64> = orders
             .map(|(id, progress)| (id.as_str(), progress.filled_units))
             .collect();
-        let today = doc! { "$gte": bson_date(india_midnight(now)) };
-        let filter = doc! { "user": work.user, "lead": &work.setup.lead.0, "created_at": today };
+        let today = india::day_prefix(india::day(now));
+        let since = doc! { "$gte": bson_date(india::midnight(now)) };
+        let filter = doc! { "user": work.user, "lead": &work.setup.lead.0, "created_at": since };
         let fills = self.fills().clone_with_type::<CountedFill>();
         let fields = doc! { "order_id": 1, "filled_units": 1 };
         let find = fills.find(filter).projection(fields);
         let mut cursor = find.session(&mut *session).await?;
         while let Some(fill) = cursor.next(session).await {
             let fill = fill?;
-            let begins_at = known.get(fill.order_id.as_str());
-            if begins_at.is_none_or(|units| *units < fill.filled_units) {
+            let is_too_old = match known.get(fill.order_id.as_str()) {
+                Some(units) => *units < fill.filled_units,
+                None => fill.order_id.starts_with(&today),
+            };
+            if is_too_old {
                 return Err(StoreError::OldOrders.into());
             }
         }
@@ -120,12 +126,6 @@ impl Store {
 struct CountedFill {
     order_id: String,
     filled_units: i64,
-}
-
-/// The start of the India day.
-fn india_midnight(now: DateTime<Utc>) -> DateTime<Utc> {
-    let day = (now + INDIA_OFFSET).date_naive();
-    day.and_time(NaiveTime::MIN).and_utc() - INDIA_OFFSET
 }
 
 /// The version after this one.
