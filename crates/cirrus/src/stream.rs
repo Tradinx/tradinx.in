@@ -244,7 +244,10 @@ impl<T: TokenSource> Feed<T> {
             Advice::TryAgain => Login::Again(self.timings.login_wait, None),
             Advice::Wait => Login::Again(waits.next(), None),
             Advice::Renew => match self.tokens.renew(token).await {
-                Ok(token) => Login::Again(Duration::ZERO, Some(token)),
+                Ok(token) => {
+                    refusals.renewed(Instant::now());
+                    Login::Again(Duration::ZERO, Some(token))
+                }
                 Err(NoToken::AccessRemoved) => Login::Over,
                 Err(NoToken::Unavailable) => Login::Again(waits.next(), None),
             },

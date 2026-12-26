@@ -571,6 +571,23 @@ async fn another_token_is_asked_for_once_a_minute_at_most() {
     assert_eq!(tokens.renewed(), [TOKEN, NEW_TOKEN]);
 }
 
+/// The service could not reach Cirrus, so nothing was renewed.
+#[tokio::test]
+async fn a_renewal_that_failed_is_tried_again_after_the_usual_wait() {
+    let fake = fake().await;
+    refuse_logins(&fake, 3);
+    let failed = Err(NoToken::Unavailable);
+    let tokens = Tokens::that_renew_with(&[failed, Ok(NEW_TOKEN)]);
+    let seldom = FeedTimings {
+        renew_every: LONGEST,
+        ..timings()
+    };
+    let mut feed = open(&fake, &tokens, seldom);
+    feed.ready().await;
+    assert_eq!(tokens.renewed(), [TOKEN, TOKEN]);
+    assert_eq!(with_new_token(&fake), [false, false, false, true]);
+}
+
 #[tokio::test]
 async fn one_wrong_4001_renews_nothing() {
     let (fake, mut feed) = {
