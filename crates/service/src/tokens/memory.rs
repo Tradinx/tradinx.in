@@ -44,8 +44,8 @@ pub enum Verdict {
     Unclear,
 }
 
-/// The right to try, for one caller. None while there is no pause, when
-/// everybody may.
+/// The right to try. None when it was no caller's own: there is no pause, or a
+/// lost answer is asked for again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Claim(Option<u64>);
 
@@ -69,16 +69,16 @@ struct KeyState {
 pub struct Keys(Mutex<KeyState>);
 
 impl Keys {
-    /// None: not now. `own` is what the caller got before. With it, it may ask
-    /// again after a lost answer, for which it has only seconds.
-    pub fn may_try(&self, now: Duration, own: Option<Claim>) -> Option<Claim> {
+    /// None: not now. With `is_repeat` an answer that got lost is asked for
+    /// again. There are only seconds for that, so no pause is for it.
+    pub fn may_try(&self, now: Duration, is_repeat: bool) -> Option<Claim> {
         let mut state = locked(&self.0);
-        let Some(pause) = &state.pause else {
-            return Some(Claim(None));
+        let pause = match &state.pause {
+            Some(pause) if !is_repeat => pause,
+            _ => return Some(Claim(None)),
         };
         if pause.until > now {
-            let is_own = pause.claim.is_some() && own == Some(Claim(pause.claim));
-            return own.filter(|_| is_own);
+            return None;
         }
         let claim = Some(state.last_claim + 1);
         *state = KeyState {
@@ -135,7 +135,7 @@ mod tests {
     #[test]
     fn with_wrong_keys_one_caller_a_minute_may_try() {
         let keys = Keys::default();
-        let may_try = |seconds| keys.may_try(at(seconds), None);
+        let may_try = |seconds| keys.may_try(at(seconds), false);
         assert!(may_try(0).is_some() && may_try(0).is_some());
         keys.tried(at(1), Verdict::Wrong);
 
@@ -155,35 +155,35 @@ mod tests {
     #[test]
     fn an_older_try_does_not_end_the_pause() {
         let keys = Keys::default();
-        let older = keys.may_try(at(0), None).expect("no pause yet");
+        let older = keys.may_try(at(0), false).expect("no pause yet");
         keys.tried(at(1), Verdict::Wrong);
 
         keys.tried(at(2), Verdict::Unclear);
-        assert_eq!(keys.may_try(at(3), None), None, "no answer proves nothing");
+        assert_eq!(keys.may_try(at(3), false), None, "no answer proves nothing");
         keys.not_tried(at(4), older);
-        assert_eq!(keys.may_try(at(5), None), None, "it had no claim to undo");
-        assert_eq!(keys.may_try(at(60), Some(older)), None);
+        assert_eq!(keys.may_try(at(5), false), None, "it had no claim to undo");
 
         // A claim that a newer refusal has replaced, in the same second.
-        let claim = keys.may_try(at(61), None).expect("the minute is over");
+        let claim = keys.may_try(at(61), false).expect("the minute is over");
         keys.tried(at(61), Verdict::Wrong);
         keys.not_tried(at(61), claim);
-        assert_eq!(keys.may_try(at(120), Some(claim)), None);
-        assert!(keys.may_try(at(121), None).is_some());
+        assert_eq!(keys.may_try(at(120), false), None);
+        assert!(keys.may_try(at(121), false).is_some());
     }
 
     #[test]
-    fn who_got_no_answer_may_ask_again_but_nobody_else() {
+    fn a_lost_answer_may_be_asked_for_again_in_every_pause() {
         let keys = Keys::default();
         keys.tried(at(0), Verdict::Wrong);
-        let claim = keys.may_try(at(60), None).expect("the minute is over");
+        let repeat = keys.may_try(at(1), true).expect("it has only seconds");
+        keys.not_tried(at(1), repeat);
+        assert_eq!(keys.may_try(at(1), false), None, "the others still wait");
 
+        keys.may_try(at(60), false).expect("the minute is over");
         keys.tried(at(61), Verdict::Unclear);
-
-        assert_eq!(keys.may_try(at(62), None), None);
-        assert_eq!(keys.may_try(at(62), Some(claim)), Some(claim));
-        assert!(keys.may_try(at(120), None).is_some());
-        assert_eq!(keys.may_try(at(120), Some(claim)), None, "it is over");
+        assert!(keys.may_try(at(62), true).is_some());
+        assert_eq!(keys.may_try(at(62), false), None);
+        assert!(keys.may_try(at(120), false).is_some());
     }
 
     #[test]

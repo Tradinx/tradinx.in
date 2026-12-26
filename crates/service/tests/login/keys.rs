@@ -1,8 +1,10 @@
 //! Our own keys are wrong. That is the same for every user, so asking for each
 //! of them only makes noise.
 
+use std::time::Duration;
+
 use tradinx::tokens::TokenError;
-use tradinx_fake_cirrus::Behaviour;
+use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::world::{World, DAY, HOUR, MINUTE, OTHER_USER, USER};
 
@@ -89,4 +91,41 @@ async fn a_lost_answer_is_asked_for_again_while_the_keys_are_in_doubt() {
 
     assert!(world.works(&token).await);
     assert_eq!(world.refreshes().len(), 3);
+}
+
+/// Another user's try finds the keys wrong while the answer is on its way.
+#[tokio::test]
+async fn a_lost_answer_is_asked_for_again_when_others_find_the_keys_wrong() {
+    let world = World::with_still_time("keys_wrong_for_others").await;
+    for user in [USER, OTHER_USER] {
+        world.logged_in(user).await;
+    }
+    world.time.pass(DAY);
+    let gate = Gate::new();
+    world.fake.script(Behaviour::HoldTokens(gate.clone()));
+    let tokens = world.tokens.clone();
+    let call = tokio::spawn(async move { tokens.get(USER).await });
+    gate.reached().await;
+    wrong_keys(&world, 1);
+    let other = world.tokens.get(OTHER_USER).await;
+    assert_eq!(other, Err(TokenError::Unavailable));
+
+    world.fake.close().await;
+    world.fake.open_again().await;
+    // It is asked for again a second after the loss was noticed.
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if world.refreshes().len() == 3 {
+            break;
+        }
+        world.time.pass(1);
+    }
+
+    let token = call.await.unwrap().expect("the answer it lost");
+    assert!(world.works(token.expose()).await);
+    assert_eq!(world.refreshes().len(), 3);
+    // It says that the keys are right, so nobody waits any more.
+    assert!(world.tokens.get(OTHER_USER).await.is_err(), "its own pause");
+    world.time.pass(MINUTE);
+    assert!(world.works(&world.get(OTHER_USER).await).await);
 }

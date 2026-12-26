@@ -52,8 +52,6 @@ struct Progress {
     series: Option<DateTime<Utc>>,
     /// While it is held, no login can get new tokens.
     turn: Option<Turn>,
-    /// The right to try while the keys of this app may be wrong.
-    claim: Option<Claim>,
 }
 
 /// An answer, and what was saved when it was asked for.
@@ -163,8 +161,7 @@ impl Refresh<'_> {
             }
             Step::Try(this) => {
                 let steady = self.shared.clock.steady();
-                progress.claim = self.shared.keys.may_try(steady, progress.claim);
-                match progress.claim {
+                match self.shared.keys.may_try(steady, !this.is_first) {
                     Some(claim) => {
                         self.try_once(progress, connection, &refresh, &this, claim)
                             .await
