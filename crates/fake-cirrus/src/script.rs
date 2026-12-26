@@ -16,8 +16,8 @@ use crate::reply::{check_slice_reason, oauth_status_of, status_of};
 /// `DropAnswerAfterPlacing`, `SlowAnswer`, `HoldAnswer`, `RefuseTimes` and
 /// `AskToWait` fit a place, an exit or a cancel; `RefuseCancel` and
 /// `UnknownCancel` a cancel; `LoseTokens`, `HoldTokens`, `OddLife` and
-/// `RefuseTokens` a request for tokens; `LoseRefresh` a refresh of the
-/// positions; `CloseStream` a new stream; `OddSnapshot`, `GapInSnapshot` and
+/// `RefuseTokens` a request for tokens; `LoseRefresh`, `RefuseRefresh` and
+/// `HoldRefresh` a refresh of the positions; `CloseStream` a new stream; `OddSnapshot`, `GapInSnapshot` and
 /// `NoSnapshotDone` a set of snapshots; the others a place or an exit. A code
 /// or reason that the API does not have panics.
 #[derive(Clone, Debug)]
@@ -45,6 +45,11 @@ pub enum Behaviour {
     RefuseReads { code: &'static str, times: u32 },
     /// This many refreshes are taken, and then nothing is read.
     LoseRefresh { times: u32 },
+    /// Refuse this many refreshes with this error code. Nothing is read.
+    RefuseRefresh { code: &'static str, times: u32 },
+    /// The positions are read again, and the answer comes when the gate is
+    /// opened.
+    HoldRefresh(Gate),
     /// The orders stay open at the broker.
     RestUnfilled,
     /// Each order fills at most this many units and stays partly open.
@@ -116,7 +121,9 @@ impl Behaviour {
                 kind == Kind::Cancel
             }
             Behaviour::HoldRead(_) | Behaviour::RefuseReads { .. } => kind == Kind::Read,
-            Behaviour::LoseRefresh { .. } => kind == Kind::Refresh,
+            Behaviour::LoseRefresh { .. }
+            | Behaviour::RefuseRefresh { .. }
+            | Behaviour::HoldRefresh(_) => kind == Kind::Refresh,
             Behaviour::LoseTokens
             | Behaviour::HoldTokens(_)
             | Behaviour::OddLife(_)
@@ -132,7 +139,9 @@ impl Behaviour {
     /// Stops a test that scripts what the API cannot do.
     pub(crate) fn check(&self) {
         match self {
-            Behaviour::RefuseTimes { code, .. } | Behaviour::RefuseReads { code, .. } => {
+            Behaviour::RefuseTimes { code, .. }
+            | Behaviour::RefuseReads { code, .. }
+            | Behaviour::RefuseRefresh { code, .. } => {
                 status_of(code);
             }
             Behaviour::RefuseTokens { error, .. } => {
@@ -157,6 +166,7 @@ fn times_left(behaviour: &mut Behaviour) -> Option<&mut u32> {
         | Behaviour::AskToWait { times, .. }
         | Behaviour::RefuseReads { times, .. }
         | Behaviour::LoseRefresh { times }
+        | Behaviour::RefuseRefresh { times, .. }
         | Behaviour::RefuseTokens { times, .. }
         | Behaviour::CloseStream { times, .. }
         | Behaviour::OddSnapshot { times } => Some(times),

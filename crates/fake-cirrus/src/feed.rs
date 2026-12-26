@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
+use tradinx_core::OrderState;
 
 use crate::stream::{Out, Sent};
 use crate::FakeCirrus;
@@ -69,10 +70,18 @@ impl FakeCirrus {
 
     /// Cirrus lists the orders that `PlaceUnseen` left out.
     pub fn show_orders(&self) {
+        self.show_some(usize::MAX);
+    }
+
+    /// The same for the oldest of them.
+    pub fn show_one_order(&self) {
+        self.show_some(1);
+    }
+
+    fn show_some(&self, most: usize) {
         self.change(|world| {
-            for order in &mut world.orders {
-                order.is_unseen = false;
-            }
+            let unseen = world.orders.iter_mut().filter(|order| order.is_unseen);
+            unseen.take(most).for_each(|order| order.is_unseen = false);
         });
     }
 
@@ -105,6 +114,18 @@ impl FakeCirrus {
             let index = world.tagged(order_tag);
             world.split(index, first_units)
         })
+    }
+
+    /// All of a cancelled order had filled before the cancel, and the broker
+    /// says so late.
+    pub fn fill_after_cancel(&self, order_tag: &str) {
+        self.change(|world| {
+            let index = world.tagged(order_tag);
+            assert_eq!(world.orders[index].state, OrderState::Cancelled);
+            world.alter(index, |order| order.state = OrderState::Open);
+            let units = world.orders[index].open_units();
+            world.fill(index, units);
+        });
     }
 
     /// The last price moves. Only streams that asked for `live_pnl` are told.

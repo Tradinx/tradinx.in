@@ -158,10 +158,19 @@ async fn refresh(
     headers: HeaderMap,
 ) -> Reply {
     let query = query_pairs(query);
-    read(&world, &headers, |w, user| {
-        let is_lost = take(&mut w.script, Kind::Refresh).is_some();
+    let mut behaviour = None;
+    let reply = read(&world, &headers, |w, user| {
+        behaviour = take(&mut w.script, Kind::Refresh);
+        if let Some(Behaviour::RefuseRefresh { code, .. }) = behaviour {
+            return Err(failure(code, "refused by the script", None));
+        }
+        let is_lost = matches!(behaviour, Some(Behaviour::LoseRefresh { .. }));
         orders::refresh(w, user, &query, is_lost)
-    })
+    });
+    if let Some(Behaviour::HoldRefresh(gate)) = behaviour {
+        gate.hold().await;
+    }
+    reply
 }
 
 /// What stands between a finished request and its answer.
