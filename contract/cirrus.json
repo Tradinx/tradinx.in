@@ -1,0 +1,1731 @@
+{
+ "date": "2026-12-26",
+ "paths": {
+  "/v1/accounts": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Success_AccountList"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/instruments/{instrument_token}": {
+   "get": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "instrument_token",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Success_InstrumentRow"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/orders": {
+   "post": {
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PlaceOrdersRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Success_PlaceOrdersResponse"
+        }
+       }
+      },
+      "headers": {
+       "Idempotency-Key": {
+        "schema": {
+         "type": "string"
+        }
+       },
+       "Idempotent-Replayed": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/orders/{order_id}": {
+   "delete": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "order_id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "account",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "instrument_token",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "quantity",
+      "required": false,
+      "schema": {
+       "format": "int64",
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "legs",
+      "required": false,
+      "schema": {
+       "type": "boolean"
+      }
+     },
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": false,
+      "schema": {
+       "type": [
+        "string",
+        "null"
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Success_AmendResult"
+        }
+       }
+      },
+      "headers": {
+       "Idempotent-Replayed": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   },
+   "get": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "order_id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "account",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Success_OrderData"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/positions/exit": {
+   "post": {
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ExitRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Success_ExitResult"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "schemas": {
+  "AccountMissingField": {
+   "properties": {
+    "field": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    },
+    "required": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "field",
+    "label",
+    "required"
+   ],
+   "type": "object"
+  },
+  "AccountReadiness": {
+   "enum": [
+    "ready",
+    "login_required",
+    "setup_incomplete",
+    "unsupported"
+   ],
+   "type": "string"
+  },
+  "AccountUpdates": {
+   "enum": [
+    "stream",
+    "postback",
+    "polling"
+   ],
+   "type": "string"
+  },
+  "AccountView": {
+   "properties": {
+    "account": {
+     "type": "string"
+    },
+    "broker": {
+     "type": "string"
+    },
+    "broker_name": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "last_login_at": {
+     "format": "date-time",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "last_update_at": {
+     "format": "date-time",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "missing": {
+     "items": {
+      "$ref": "#/components/schemas/AccountMissingField"
+     },
+     "type": "array"
+    },
+    "multiplier": {
+     "format": "double",
+     "type": "number"
+    },
+    "protection": {
+     "$ref": "#/components/schemas/ProtectionSupportView"
+    },
+    "seat_assigned": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "session_expires_at": {
+     "format": "date-time",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "static_ip": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "status": {
+     "$ref": "#/components/schemas/AccountReadiness"
+    },
+    "supported": {
+     "type": "boolean"
+    },
+    "tag": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "updates": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/AccountUpdates"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "warnings": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "account",
+    "broker",
+    "broker_name",
+    "tag",
+    "multiplier",
+    "supported",
+    "status",
+    "missing",
+    "updates",
+    "static_ip",
+    "last_login_at",
+    "session_expires_at",
+    "seat_assigned",
+    "last_update_at",
+    "protection",
+    "warnings"
+   ],
+   "type": "object"
+  },
+  "ErrorBody": {
+   "properties": {
+    "available_from": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "code": {
+     "$ref": "#/components/schemas/ErrorCode"
+    },
+    "field": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "fields": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "limit": {
+     "format": "int32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "max_days": {
+     "format": "int64",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "message": {
+     "type": "string"
+    },
+    "plan": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "reason": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "replacement": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "retry_after_ms": {
+     "format": "int64",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "step_up": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/StepUpNeed"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "trading_limit": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/TradingLimitRefusal"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "upgrade": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "upgrade_to": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/PlanUpgrade"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "code",
+    "message",
+    "field"
+   ],
+   "type": "object"
+  },
+  "ErrorCode": {
+   "enum": [
+    "malformed_json",
+    "invalid_query",
+    "bad_request",
+    "idempotency_key_required",
+    "invalid_limit",
+    "invalid_idempotency_key",
+    "unauthorized",
+    "forbidden",
+    "own_session_required",
+    "step_up_required",
+    "step_up_invalid",
+    "limit_account",
+    "limit_segment",
+    "limit_loss_day",
+    "limit_order_value",
+    "limit_capital",
+    "limit_orders_day",
+    "limit_live_strategies",
+    "live_not_enabled",
+    "oms_not_enabled",
+    "not_shared",
+    "not_enabled",
+    "account_not_found",
+    "instrument_not_found",
+    "basket_not_found",
+    "watchlist_not_found",
+    "trigger_not_found",
+    "gone",
+    "api_key_not_found",
+    "connection_not_found",
+    "unknown_app",
+    "logo_not_found",
+    "not_pausable",
+    "not_restorable",
+    "endpoint_not_found",
+    "webhook_not_found",
+    "telegram_not_linked",
+    "activity_not_found",
+    "strategy_not_found",
+    "version_not_found",
+    "shared_not_found",
+    "reference_not_found",
+    "listing_not_found",
+    "deployment_not_found",
+    "backtest_not_found",
+    "schema_not_found",
+    "capability_not_found",
+    "order_not_found",
+    "request_in_progress",
+    "trigger_busy",
+    "trigger_fired",
+    "broker_held",
+    "watchlist_name_taken",
+    "webhook_limit_reached",
+    "trading_limit_busy",
+    "conflict",
+    "already_flat",
+    "stale_quote",
+    "bracket_position",
+    "position_protected",
+    "order_not_open",
+    "ambiguous_order",
+    "strategy_busy",
+    "strategy_in_use",
+    "deployment_finished",
+    "go_live_in_progress",
+    "not_active",
+    "rebalance_too_soon",
+    "deployment_limit_reached",
+    "plan_limit_reached",
+    "backtest_limit_reached",
+    "backtest_finished",
+    "bars_not_rebuildable",
+    "no_saved_version",
+    "not_enough_cycles",
+    "backtest_badge_off",
+    "backtest_not_finished",
+    "backtest_other_version",
+    "backtest_period",
+    "backtest_costs",
+    "listing_limit",
+    "listing_pending",
+    "purchase_required",
+    "own_listing",
+    "report_limit",
+    "insufficient_credits",
+    "purchase_failed",
+    "purchase_in_progress",
+    "pending_action_not_found",
+    "pending_action_closed",
+    "pending_action_busy",
+    "pending_action_expired",
+    "broker_login_required",
+    "broker_session_required",
+    "backtest_broker_not_allowed",
+    "not_flat",
+    "payload_too_large",
+    "invalid_request",
+    "alert_entry_not_backtestable",
+    "invalid_document",
+    "not_deployable",
+    "acknowledgement_required",
+    "idempotency_key_reused",
+    "partial_lot_position",
+    "exit_already_working",
+    "not_supported_by_broker",
+    "gtt_refused",
+    "archive_day_too_large",
+    "invalid_client",
+    "invalid_grant",
+    "invalid_client_metadata",
+    "unsupported_grant_type",
+    "slow_down",
+    "invalid_scope",
+    "invalid_target",
+    "unauthorized_client",
+    "access_denied",
+    "temporarily_unavailable",
+    "rate_limited",
+    "broker_refused",
+    "broker_outcome_unknown",
+    "service_unavailable",
+    "bars_rebuild_unavailable",
+    "credits_unavailable",
+    "instruments_unavailable",
+    "research_unavailable",
+    "trigger_worker_down",
+    "webhooks_disabled",
+    "notifications_disabled",
+    "limit_unavailable",
+    "step_up_unavailable",
+    "unavailable"
+   ],
+   "type": "string"
+  },
+  "ErrorResponse": {
+   "properties": {
+    "data": {
+     "type": "null"
+    },
+    "error": {
+     "$ref": "#/components/schemas/ErrorBody"
+    },
+    "status": {
+     "$ref": "#/components/schemas/ErrorStatus"
+    }
+   },
+   "required": [
+    "status",
+    "data",
+    "error"
+   ],
+   "type": "object"
+  },
+  "ErrorStatus": {
+   "enum": [
+    "error"
+   ],
+   "type": "string"
+  },
+  "ExitRequest": {
+   "additionalProperties": false,
+   "properties": {
+    "account": {
+     "type": "string"
+    },
+    "instrument_token": {
+     "type": "string"
+    },
+    "market_protection": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "product": {
+     "$ref": "#/components/schemas/Product"
+    },
+    "quantity": {
+     "format": "int64",
+     "minimum": 1,
+     "type": [
+      "integer",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "account",
+    "instrument_token",
+    "product"
+   ],
+   "type": "object"
+  },
+  "OrderInput": {
+   "additionalProperties": false,
+   "properties": {
+    "accounts": {
+     "items": {
+      "type": "string"
+     },
+     "minItems": 1,
+     "type": "array"
+    },
+    "chase": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/Chase"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "client_tag": {
+     "maxLength": 64,
+     "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "depends_on": {
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "depends_on_partial": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/DependsOnPartial"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "depends_on_timeout_ms": {
+     "format": "int64",
+     "maximum": 30000,
+     "minimum": 1000,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "instrument_token": {
+     "type": "string"
+    },
+    "market_protection": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "order_type": {
+     "$ref": "#/components/schemas/OrderType"
+    },
+    "price": {
+     "format": "double",
+     "type": "number"
+    },
+    "product": {
+     "$ref": "#/components/schemas/Product"
+    },
+    "protection": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/Rules"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "qty_is_in_lot": {
+     "type": "boolean"
+    },
+    "quantity": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "side": {
+     "$ref": "#/components/schemas/Side"
+    },
+    "strategy": {
+     "maxLength": 64,
+     "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "trigger_price": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "instrument_token",
+    "side",
+    "order_type",
+    "product",
+    "accounts"
+   ],
+   "type": "object"
+  },
+  "OrderState": {
+   "enum": [
+    "SUBMITTED",
+    "OPEN",
+    "TRIGGER_PENDING",
+    "PARTIALLY_FILLED",
+    "FILLED",
+    "CANCELLED",
+    "REJECTED",
+    "EXPIRED",
+    "UNKNOWN"
+   ],
+   "type": "string"
+  },
+  "OrderTag": {
+   "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+   "type": "string"
+  },
+  "OrderType": {
+   "enum": [
+    "MARKET",
+    "LIMIT",
+    "SL",
+    "SL_M"
+   ],
+   "type": "string"
+  },
+  "PartResult": {
+   "properties": {
+    "message": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "order_id": {
+     "type": "string"
+    },
+    "reason": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/SliceReason"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "status": {
+     "$ref": "#/components/schemas/SliceStatus"
+    }
+   },
+   "required": [
+    "order_id",
+    "status",
+    "message"
+   ],
+   "type": "object"
+  },
+  "PlaceOrdersRequest": {
+   "additionalProperties": false,
+   "properties": {
+    "amo": {
+     "type": "boolean"
+    },
+    "orders": {
+     "items": {
+      "$ref": "#/components/schemas/OrderInput"
+     },
+     "minItems": 1,
+     "type": "array"
+    },
+    "size_pct": {
+     "exclusiveMinimum": 0,
+     "format": "double",
+     "maximum": 100,
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "use_multiplier": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "orders"
+   ],
+   "type": "object"
+  },
+  "Product": {
+   "enum": [
+    "MIS",
+    "CARRYFORWARD",
+    "DELIVERY",
+    "MTF"
+   ],
+   "type": "string"
+  },
+  "Side": {
+   "enum": [
+    "BUY",
+    "SELL"
+   ],
+   "type": "string"
+  },
+  "SliceReason": {
+   "enum": [
+    "rate_limited",
+    "broker_rejected",
+    "validation",
+    "no_session",
+    "dependency_failed",
+    "protection_refused",
+    "broker_timeout",
+    "stale_quote",
+    "static_ip_unavailable"
+   ],
+   "type": "string"
+  },
+  "SliceResult": {
+   "properties": {
+    "account": {
+     "type": "string"
+    },
+    "client_tag": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "instrument_token": {
+     "type": "string"
+    },
+    "message": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "order_id": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "order_index": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "order_tag": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/OrderTag"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "order_type": {
+     "$ref": "#/components/schemas/OrderType"
+    },
+    "price": {
+     "format": "double",
+     "type": "number"
+    },
+    "protection": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/ProtectionRoute"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "protection_id": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "quantity": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "reason": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/SliceReason"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "reduced_from": {
+     "format": "int64",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "retry_after_ms": {
+     "format": "int64",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "status": {
+     "$ref": "#/components/schemas/SliceStatus"
+    },
+    "trigger_v2_id": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "order_index",
+    "account",
+    "instrument_token",
+    "order_tag",
+    "quantity",
+    "status",
+    "order_id",
+    "message",
+    "order_type",
+    "price"
+   ],
+   "type": "object"
+  },
+  "SliceStatus": {
+   "enum": [
+    "accepted",
+    "rejected",
+    "unknown"
+   ],
+   "type": "string"
+  },
+  "SuccessStatus": {
+   "enum": [
+    "success"
+   ],
+   "type": "string"
+  },
+  "Success_AccountList": {
+   "properties": {
+    "data": {
+     "properties": {
+      "items": {
+       "items": {
+        "$ref": "#/components/schemas/AccountView"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "items"
+     ],
+     "type": "object"
+    },
+    "error": {
+     "type": "null"
+    },
+    "status": {
+     "$ref": "#/components/schemas/SuccessStatus"
+    }
+   },
+   "required": [
+    "status",
+    "data",
+    "error"
+   ],
+   "type": "object"
+  },
+  "Success_AmendResult": {
+   "properties": {
+    "data": {
+     "properties": {
+      "account": {
+       "type": "string"
+      },
+      "message": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "order_id": {
+       "type": "string"
+      },
+      "reason": {
+       "oneOf": [
+        {
+         "$ref": "#/components/schemas/SliceReason"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "retry_after_ms": {
+       "format": "int64",
+       "minimum": 0,
+       "type": [
+        "integer",
+        "null"
+       ]
+      },
+      "split_orders": {
+       "items": {
+        "$ref": "#/components/schemas/PartResult"
+       },
+       "type": "array"
+      },
+      "status": {
+       "$ref": "#/components/schemas/SliceStatus"
+      },
+      "warning": {
+       "type": [
+        "string",
+        "null"
+       ]
+      }
+     },
+     "required": [
+      "account",
+      "order_id",
+      "status",
+      "message"
+     ],
+     "type": "object"
+    },
+    "error": {
+     "type": "null"
+    },
+    "status": {
+     "$ref": "#/components/schemas/SuccessStatus"
+    }
+   },
+   "required": [
+    "status",
+    "data",
+    "error"
+   ],
+   "type": "object"
+  },
+  "Success_ExitResult": {
+   "properties": {
+    "data": {
+     "properties": {
+      "account": {
+       "type": "string"
+      },
+      "cancelled_brackets": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "cancelled_triggers": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "exit_qty": {
+       "format": "int64",
+       "minimum": 0,
+       "type": "integer"
+      },
+      "instrument_token": {
+       "type": "string"
+      },
+      "net_qty": {
+       "format": "int64",
+       "type": "integer"
+      },
+      "product": {
+       "$ref": "#/components/schemas/Product"
+      },
+      "protection_errors": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "results": {
+       "items": {
+        "$ref": "#/components/schemas/SliceResult"
+       },
+       "type": "array"
+      },
+      "side": {
+       "$ref": "#/components/schemas/Side"
+      },
+      "working_exit_qty": {
+       "format": "int64",
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "account",
+      "instrument_token",
+      "product",
+      "net_qty",
+      "working_exit_qty",
+      "exit_qty",
+      "side",
+      "cancelled_triggers",
+      "cancelled_brackets",
+      "protection_errors",
+      "results"
+     ],
+     "type": "object"
+    },
+    "error": {
+     "type": "null"
+    },
+    "status": {
+     "$ref": "#/components/schemas/SuccessStatus"
+    }
+   },
+   "required": [
+    "status",
+    "data",
+    "error"
+   ],
+   "type": "object"
+  },
+  "Success_InstrumentRow": {
+   "properties": {
+    "data": {
+     "properties": {
+      "exchange": {
+       "type": "string"
+      },
+      "exchange_token": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "expiry": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "freeze_qty": {
+       "format": "int64",
+       "minimum": 0,
+       "type": [
+        "integer",
+        "null"
+       ]
+      },
+      "indices": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "instrument": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "instrument_token": {
+       "type": "string"
+      },
+      "isin": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "lot_size": {
+       "format": "int64",
+       "minimum": 0,
+       "type": "integer"
+      },
+      "name": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "option_type": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "sector": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "strike": {
+       "format": "double",
+       "type": [
+        "number",
+        "null"
+       ]
+      },
+      "tick_size": {
+       "format": "double",
+       "type": [
+        "number",
+        "null"
+       ]
+      },
+      "tradingsymbol": {
+       "type": "string"
+      },
+      "underlying_symbol": {
+       "type": [
+        "string",
+        "null"
+       ]
+      }
+     },
+     "required": [
+      "instrument_token",
+      "exchange",
+      "instrument",
+      "exchange_token",
+      "lot_size",
+      "expiry",
+      "strike",
+      "option_type",
+      "tick_size",
+      "underlying_symbol",
+      "isin",
+      "freeze_qty",
+      "name",
+      "tradingsymbol",
+      "sector",
+      "indices"
+     ],
+     "type": "object"
+    },
+    "error": {
+     "type": "null"
+    },
+    "status": {
+     "$ref": "#/components/schemas/SuccessStatus"
+    }
+   },
+   "required": [
+    "status",
+    "data",
+    "error"
+   ],
+   "type": "object"
+  },
+  "Success_OrderData": {
+   "properties": {
+    "data": {
+     "additionalProperties": false,
+     "properties": {
+      "account": {
+       "type": "string"
+      },
+      "algo_id": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "average_price": {
+       "format": "double",
+       "type": [
+        "number",
+        "null"
+       ]
+      },
+      "broker": {
+       "type": "string"
+      },
+      "broker_tag": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "broker_tradingsymbol": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "broker_updated_at": {
+       "format": "date-time",
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "chase": {
+       "oneOf": [
+        {
+         "$ref": "#/components/schemas/ChasePlan"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "chase_progress": {
+       "oneOf": [
+        {
+         "$ref": "#/components/schemas/ChaseProgress"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "client_tag": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "created_at": {
+       "format": "date-time",
+       "type": "string"
+      },
+      "exchange": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "expiry": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "filled_qty": {
+       "format": "int64",
+       "minimum": 0,
+       "type": "integer"
+      },
+      "indices": {
+       "items": {
+        "type": "string"
+       },
+       "type": [
+        "array",
+        "null"
+       ]
+      },
+      "instrument_missing": {
+       "type": [
+        "boolean",
+        "null"
+       ]
+      },
+      "instrument_token": {
+       "type": "string"
+      },
+      "instrument_type": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "isin": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "leg_role": {
+       "oneOf": [
+        {
+         "$ref": "#/components/schemas/LegRole"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "lot_size": {
+       "format": "int64",
+       "minimum": 0,
+       "type": [
+        "integer",
+        "null"
+       ]
+      },
+      "ltp": {
+       "format": "double",
+       "type": [
+        "number",
+        "null"
+       ]
+      },
+      "option_type": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "order_id": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "order_tag": {
+       "type": "string"
+      },
+      "order_type": {
+       "$ref": "#/components/schemas/OrderType"
+      },
+      "parent_tag": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "partner_client_id": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "prev_close": {
+       "format": "double",
+       "type": [
+        "number",
+        "null"
+       ]
+      },
+      "price": {
+       "format": "double",
+       "type": "number"
+      },
+      "product": {
+       "$ref": "#/components/schemas/Product"
+      },
+      "quantity": {
+       "format": "int64",
+       "minimum": 0,
+       "type": "integer"
+      },
+      "rejection_class": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "sector": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "side": {
+       "$ref": "#/components/schemas/Side"
+      },
+      "split_from": {
+       "oneOf": [
+        {
+         "$ref": "#/components/schemas/SplitFrom"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "state": {
+       "$ref": "#/components/schemas/OrderState"
+      },
+      "status_history": {
+       "items": {
+        "$ref": "#/components/schemas/StatusChange"
+       },
+       "type": "array"
+      },
+      "status_message": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "strategy": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "strike": {
+       "format": "double",
+       "type": [
+        "number",
+        "null"
+       ]
+      },
+      "symbol": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "tradingsymbol": {
+       "type": "string"
+      },
+      "trigger_price": {
+       "format": "double",
+       "type": [
+        "number",
+        "null"
+       ]
+      },
+      "username": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "order_tag",
+      "username",
+      "account",
+      "broker",
+      "instrument_token",
+      "tradingsymbol",
+      "side",
+      "order_type",
+      "product",
+      "quantity",
+      "price",
+      "state",
+      "filled_qty",
+      "created_at",
+      "status_history"
+     ],
+     "type": "object"
+    },
+    "error": {
+     "type": "null"
+    },
+    "status": {
+     "$ref": "#/components/schemas/SuccessStatus"
+    }
+   },
+   "required": [
+    "status",
+    "data",
+    "error"
+   ],
+   "type": "object"
+  },
+  "Success_PlaceOrdersResponse": {
+   "properties": {
+    "data": {
+     "properties": {
+      "accepted": {
+       "minimum": 0,
+       "type": "integer"
+      },
+      "rejected": {
+       "minimum": 0,
+       "type": "integer"
+      },
+      "results": {
+       "items": {
+        "$ref": "#/components/schemas/SliceResult"
+       },
+       "type": "array"
+      },
+      "sizing": {
+       "items": {
+        "$ref": "#/components/schemas/AccountSizing"
+       },
+       "type": "array"
+      },
+      "unknown": {
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "results",
+      "accepted",
+      "rejected",
+      "unknown"
+     ],
+     "type": "object"
+    },
+    "error": {
+     "type": "null"
+    },
+    "status": {
+     "$ref": "#/components/schemas/SuccessStatus"
+    }
+   },
+   "required": [
+    "status",
+    "data",
+    "error"
+   ],
+   "type": "object"
+  }
+ },
+ "source": "https://api.cirrus.trade/v1/openapi.json",
+ "version": "1.3.0"
+}
