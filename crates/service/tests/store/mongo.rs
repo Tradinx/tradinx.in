@@ -1,0 +1,180 @@
+//! One MongoDB for the whole test program, and a database per test.
+
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::{DateTime, TimeDelta, Utc};
+use mongodb::bson::{doc, Document};
+use mongodb::{Client, Database};
+use testcontainers::core::{IntoContainerPort, Mount, WaitFor};
+use testcontainers::runners::AsyncRunner;
+use testcontainers::{GenericImage, ImageExt};
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard, OnceCell};
+use tradinx::store::{Lease, Store};
+use tradinx_core::Secret;
+
+use crate::samples::now;
+
+const PORT: u16 = 27017;
+
+struct Server {
+    port: u16,
+    /// Removes the container when its input closes, so it must live as long as
+    /// the test program.
+    _remover: Child,
+}
+
+static SERVER: OnceCell<Server> = OnceCell::const_new();
+
+/// MongoDB has one place for forced failures, so these tests take turns.
+static FAILURES: AsyncMutex<()> = AsyncMutex::const_new(());
+
+/// Removes the container once this program is gone. Its input closes however
+/// the program ends: normally, after a failed test, or killed. It has its own
+/// process group, so Ctrl-C does not reach it.
+fn remove_at_the_end(name: &str) -> Child {
+    let script = format!("cat; docker rm --force --volumes {name}");
+    let mut command = Command::new("sh");
+    command.args(["-c", &script]).process_group(0);
+    command.stdin(Stdio::piped());
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    command.spawn().expect("sh starts")
+}
+
+async fn start() -> Server {
+    let name = format!("tradinx-store-test-{}", std::process::id());
+    let remover = remove_at_the_end(&name);
+    let container = GenericImage::new("mongo", "7")
+        .with_exposed_port(PORT.tcp())
+        .with_wait_for(WaitFor::message_on_stdout("Waiting for connections"))
+        .with_container_name(&name)
+        .with_mount(Mount::tmpfs_mount("/data/db"))
+        .with_cmd(["--replSet", "rs", "--setParameter", "enableTestCommands=1"])
+        .start()
+        .await
+        .expect("Docker runs MongoDB");
+    let port = container.get_host_port_ipv4(PORT).await.unwrap();
+    // The remover takes care of it from here.
+    std::mem::forget(container);
+    let admin = client(port, "start").await.database("admin");
+    let member = doc! { "_id": 0, "host": format!("localhost:{PORT}") };
+    let config = doc! { "_id": "rs", "members": [member] };
+    let initiate = doc! { "replSetInitiate": config };
+    admin.run_command(initiate).await.unwrap();
+    while !is_primary(&admin).await {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Server {
+        port,
+        _remover: remover,
+    }
+}
+
+async fn is_primary(admin: &Database) -> bool {
+    let hello = admin.run_command(doc! { "hello": 1 }).await.unwrap();
+    hello.get_bool("isWritablePrimary").unwrap()
+}
+
+fn uri(port: u16, app: &str) -> String {
+    format!("mongodb://127.0.0.1:{port}/?directConnection=true&appName={app}")
+}
+
+async fn client(port: u16, app: &str) -> Client {
+    Client::with_uri_str(uri(port, app)).await.unwrap()
+}
+
+/// A clock that stands still until a test moves it.
+#[derive(Clone)]
+pub struct Clock(Arc<Mutex<DateTime<Utc>>>);
+
+impl Clock {
+    pub fn now(&self) -> DateTime<Utc> {
+        *self.0.lock().unwrap()
+    }
+
+    pub fn advance(&self, seconds: i64) {
+        *self.0.lock().unwrap() += TimeDelta::seconds(seconds);
+    }
+}
+
+pub struct TestDb {
+    pub store: Store,
+    pub clock: Clock,
+    /// The same database without the store, to look at it and to break it.
+    pub raw: Database,
+    uri: Secret,
+}
+
+impl TestDb {
+    /// `name` must be different in each test.
+    pub async fn new(name: &str) -> TestDb {
+        let port = SERVER.get_or_init(start).await.port;
+        let uri = Secret::new(uri(port, name));
+        let clock = Clock(Arc::new(Mutex::new(now())));
+        let read = clock.clone();
+        let store = Store::connect(&uri, name).await.unwrap();
+        TestDb {
+            store: store.with_clock(move || read.now()),
+            clock,
+            raw: client(port, "raw").await.database(name),
+            uri,
+        }
+    }
+
+    /// Another store on the same database, like a second copy of the service.
+    pub async fn connect_again(&self) -> Store {
+        Store::connect(&self.uri, self.raw.name()).await.unwrap()
+    }
+
+    pub async fn lease(&self) -> Lease {
+        let taken = self.store.take_lease("A", self.clock.now()).await;
+        taken.unwrap().expect("the lease is free")
+    }
+
+    pub async fn count(&self, collection: &str) -> u64 {
+        let rows = self.raw.collection::<Document>(collection);
+        rows.count_documents(doc! {}).await.unwrap()
+    }
+
+    /// Makes MongoDB refuse every new document of a collection, or none.
+    pub async fn refuse_inserts(&self, collection: &str, is_refused: bool) {
+        let validator = if is_refused {
+            doc! { "never": { "$exists": true } }
+        } else {
+            doc! {}
+        };
+        let command = doc! { "collMod": collection, "validator": validator };
+        self.raw.run_command(command).await.unwrap();
+    }
+
+    /// Makes commands of this test's store fail inside MongoDB until the
+    /// returned value is given to `stop_failing`. `mode` is "alwaysOn" or
+    /// `{ times: n }`.
+    pub async fn fail(
+        &self,
+        mode: impl Into<mongodb::bson::Bson>,
+        command: &str,
+        how: Document,
+    ) -> MutexGuard<'static, ()> {
+        let turn = FAILURES.lock().await;
+        let mut data = doc! { "failCommands": [command], "appName": self.raw.name() };
+        data.extend(how);
+        self.fail_point(doc! { "mode": mode.into(), "data": data })
+            .await;
+        turn
+    }
+
+    pub async fn stop_failing(&self, turn: MutexGuard<'static, ()>) {
+        self.fail_point(doc! { "mode": "off" }).await;
+        drop(turn);
+    }
+
+    async fn fail_point(&self, settings: Document) {
+        let mut command = doc! { "configureFailPoint": "failCommand" };
+        command.extend(settings);
+        let admin = self.raw.client().database("admin");
+        admin.run_command(command).await.unwrap();
+    }
+}

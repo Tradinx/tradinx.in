@@ -1,0 +1,251 @@
+//! Books, steps and copies for the tests.
+
+use chrono::{DateTime, TimeDelta, Utc};
+use rust_decimal_macros::dec;
+use tradinx::store::{Lease, Saved};
+use tradinx_core::{
+    AccountId, Book, Copy, CopyKind, CopyState, Exiting, Fill, Follower, FollowerState, Held,
+    InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey, Product, Setup, SetupState,
+    Share, Side, Size, SkipReason, Step, Waiting,
+};
+
+use crate::mongo::TestDb;
+
+pub const USER: &str = "U1";
+
+pub fn now() -> DateTime<Utc> {
+    "2027-01-15T05:00:00.123456789Z".parse().unwrap()
+}
+
+pub fn account(name: &str) -> AccountId {
+    AccountId(name.to_string())
+}
+
+pub fn key(instrument: &str) -> PositionKey {
+    PositionKey {
+        instrument: InstrumentId(instrument.to_string()),
+        product: Product::Mis,
+    }
+}
+
+pub fn setup(id: &str, lead: &str, followers: &[&str]) -> Setup {
+    let follower =
+        |name: &&str| Follower::with_starting_limits(account(name), Size::Multiplier(dec!(1.50)));
+    Setup {
+        id: id.to_string(),
+        user: USER.to_string(),
+        lead: account(lead),
+        followers: followers.iter().map(follower).collect(),
+        state: SetupState::Off,
+    }
+}
+
+/// A setup where nothing is at its starting value.
+pub fn full_setup() -> Setup {
+    let first = setup("S1", "L", &["F", "G", "H"]);
+    let mut followers = first.followers.clone();
+    followers[0].state = FollowerState::Paused {
+        until: Some(now().date_naive()),
+    };
+    followers[1].state = FollowerState::Stopped;
+    followers[1].size = Size::FixedLots(3);
+    followers[2].max_gap_pct = dec!(0.123456789);
+    Setup {
+        state: SetupState::Paused,
+        followers,
+        ..first
+    }
+}
+
+pub fn empty_book(setup_id: &str) -> Book {
+    Book::begin(setup_id, &[], &[(key("I1"), 5)])
+}
+
+fn full_held() -> Held {
+    Held {
+        account: account("F"),
+        key: key("I1"),
+        units: -75,
+        lot_size: 25,
+        average_price: dec!(123.4567890123456789),
+        multiplier: dec!(0.01),
+        day_base_price: dec!(120.10),
+        realised_today: dec!(-0.05),
+        day: now().date_naive(),
+        shares: vec![
+            (
+                "2027-01-15:1".to_string(),
+                dec!(0.3333333333333333333333333333),
+            ),
+            ("2027-01-15:2".to_string(), dec!(12.50)),
+        ],
+    }
+}
+
+/// A book that uses every field.
+pub fn full_book(setup_id: &str) -> Book {
+    let progress = LeadProgress {
+        filled_units: 75,
+        value: dec!(9259.259175925925),
+        priced_units: 50,
+        net_at_start: -3,
+        opened_units: 72,
+        closed_units: 3,
+        is_done: true,
+    };
+    let layer = |order_id: &str, units| Layer {
+        key: key("I1"),
+        order_id: order_id.to_string(),
+        units,
+    };
+    Book {
+        setup_id: setup_id.to_string(),
+        version: 0,
+        lead_net: vec![(key("I1"), -75), (key("I2"), i64::MAX)],
+        lead_layers: vec![layer("", 3), layer("2027-01-15:1", 72)],
+        lead_orders: vec![("2027-01-15:1".to_string(), progress)],
+        held: vec![full_held()],
+        planned: vec![Planned {
+            account: account("F"),
+            order_id: "2027-01-15:1".to_string(),
+            entry_lots: u32::MAX,
+            exit_units: 25,
+            has_closed: true,
+        }],
+        waiting: vec![Waiting {
+            copy_id: "C1".to_string(),
+            lead_order_id: "2027-01-15:1".to_string(),
+            account: account("G"),
+            key: key("I1"),
+            side: Side::Buy,
+            units: 50,
+            lot_size: 25,
+        }],
+        exiting: vec![Exiting {
+            copy_id: "C2".to_string(),
+            account: account("F"),
+            key: key("I1"),
+            side: Side::Sell,
+            is_flat: true,
+        }],
+    }
+}
+
+pub fn copy(id: &str) -> Copy {
+    Copy {
+        id: id.to_string(),
+        setup_id: "S1".to_string(),
+        fill_id: "L:2027-01-15:1:10".to_string(),
+        lead_order_id: "2027-01-15:1".to_string(),
+        follower: account("F"),
+        key: key("I1"),
+        kind: CopyKind::Entry {
+            limit: Some(dec!(100.05)),
+        },
+        side: Side::Buy,
+        units: 10,
+        lot_size: 1,
+        state: CopyState::Pending,
+        reason: None,
+        message: None,
+        client_tag: None,
+        order_ids: Vec::new(),
+        filled_units: 0,
+        average_price: None,
+        attempt: 0,
+        created_at: now(),
+        sent_at: None,
+    }
+}
+
+/// An exit that uses every field.
+pub fn full_copy(id: &str) -> Copy {
+    let part = Part {
+        order_id: "2027-01-15:1".to_string(),
+        closes: 5,
+        units_before: 12,
+    };
+    Copy {
+        kind: CopyKind::Exit {
+            share: Share {
+                parts: vec![part],
+                is_flat: true,
+            },
+        },
+        side: Side::Sell,
+        state: CopyState::PartlyCopied,
+        reason: Some(SkipReason::PriceMoved),
+        message: Some("refused: $5 \u{20b9} \"margin\"".to_string()),
+        client_tag: Some("tag-1".to_string()),
+        order_ids: vec!["O1".to_string(), "O2".to_string()],
+        filled_units: 3,
+        average_price: Some(dec!(99.95000)),
+        attempt: 2,
+        sent_at: Some(now() + TimeDelta::nanoseconds(1)),
+        ..copy(id)
+    }
+}
+
+pub fn fill(id: &str) -> Fill {
+    Fill {
+        id: id.to_string(),
+        order_id: "2027-01-15:1".to_string(),
+        key: key("I1"),
+        side: Side::Buy,
+        units: 10,
+        price: Some(dec!(100.00)),
+        at: Some(now()),
+        closes: 0,
+        opens: 10,
+        parts: Vec::new(),
+        net_before: 5,
+        net_after: 15,
+    }
+}
+
+/// A step on `book` with one fill and two copies. The lead's net becomes `net`.
+pub fn step(book: &Book, fill_id: &str, net: i64) -> Step {
+    Step {
+        book: Book {
+            lead_net: vec![(key("I1"), net)],
+            ..book.clone()
+        },
+        fill: Some(fill(fill_id)),
+        copies: vec![
+            copy(&format!("{fill_id}:F:exit")),
+            copy(&format!("{fill_id}:F:entry")),
+        ],
+        late_price: None,
+    }
+}
+
+/// A database where setup S1 of U1 was turned on.
+pub async fn turned_on(name: &str) -> (TestDb, Lease, Book) {
+    let db = TestDb::new(name).await;
+    let lease = db.lease().await;
+    let first = empty_book("S1");
+    let book = db.store.create_book(&lease, USER, &first).await.unwrap();
+    (db, lease, book)
+}
+
+/// True when only the book from `turned_on` is there.
+pub async fn is_untouched(db: &TestDb, book: &Book) -> bool {
+    let saved = db.store.book(USER, "S1").await.unwrap();
+    saved.as_ref() == Some(book) && db.count("fills").await + db.count("copies").await == 0
+}
+
+/// True when the book, the fill and both copies of `step` are there once.
+pub async fn is_saved_once(db: &TestDb, before: &Book, step: &Step) -> bool {
+    let saved = db.store.book(USER, "S1").await.unwrap().unwrap();
+    let wanted = Book {
+        version: before.version + 1,
+        ..step.book.clone()
+    };
+    saved == wanted && db.count("fills").await == 1 && db.count("copies").await == 2
+}
+
+pub async fn save(db: &TestDb, lease: &Lease, step: &Step) -> Saved {
+    let version = step.book.version;
+    let saved = db.store.save_step(lease, USER, version, step).await;
+    saved.unwrap()
+}

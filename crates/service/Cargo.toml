@@ -1,0 +1,22 @@
+[package]
+name = "tradinx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+base64.workspace = true
+chrono = { workspace = true, features = ["now"] }
+mongodb.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tradinx-core.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+rust_decimal.workspace = true
+rust_decimal_macros.workspace = true
+testcontainers.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }

@@ -6,11 +6,13 @@ It is in early development. Do not use it with real money yet.
 
 ## Run the tests
 
-You need a recent stable Rust.
+You need a recent stable Rust and a running Docker. The database tests start MongoDB 7 in a container and remove it at the end.
 
 ```sh
 cargo test
 ```
+
+If Docker does not listen at its usual place, set `DOCKER_HOST` first. Without Docker, `cargo test -p tradinx-core` runs the tests of the copy rules.
 
 ## Licence
 

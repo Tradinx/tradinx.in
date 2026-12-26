@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core"]
+members = ["crates/core", "crates/service"]
 resolver = "2"
 
 [workspace.package]
@@ -9,8 +9,15 @@ license = "AGPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+aes-gcm = "0.11"
+base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["serde"] }
+mongodb = { version = "3.11", default-features = false, features = ["bson-3", "compat-3-3-0", "dns-resolver", "rustls-tls"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 rust_decimal = { version = "1", features = ["serde"] }
 rust_decimal_macros = "1"
 serde = { version = "1", features = ["derive"] }
+testcontainers = { version = "0.29", default-features = false }
+tokio = { version = "1", default-features = false, features = ["time"] }
+tradinx-core = { path = "crates/core" }
+url = "2"
