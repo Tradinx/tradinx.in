@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::{code, DUPLICATE_KEY};
 use super::rows::bson_date;
-use super::transaction::Failure;
+use super::transaction::{Failure, WRITE_LIMIT};
 use super::{limited, Store, StoreError};
 
 pub(super) const COLLECTION: &str = "lease";
@@ -22,11 +22,17 @@ const LASTS: TimeDelta = TimeDelta::seconds(30);
 pub const LEASE_RENEW_EVERY: Duration = Duration::from_secs(10);
 
 /// No write starts or commits with less time left. A write takes at most
-/// `transaction::WRITE_LIMIT`, 3 seconds, so it has ended before the lease does
-/// and before another holder can take over. That is why it is enough to read
-/// the lease inside a transaction. Writing it there would make every user wait
-/// for every other one. The other 2 seconds are for clocks that differ.
-const LEAST_LEFT: TimeDelta = TimeDelta::seconds(5);
+/// `WRITE_LIMIT`, so it has ended before the lease does and before another
+/// holder can take over. That is why it is enough to read the lease inside a
+/// transaction. Writing it there would make every user wait for every other one.
+const LEAST_LEFT: TimeDelta = TimeDelta::seconds(6);
+/// How much the clocks of two computers may differ.
+const CLOCK_MARGIN: TimeDelta = TimeDelta::seconds(2);
+const _: () = assert!(
+    WRITE_LIMIT.as_millis() as i64 + CLOCK_MARGIN.num_milliseconds()
+        < LEAST_LEFT.num_milliseconds(),
+    "a write could end after another holder took over"
+);
 
 /// The right to write. A new term starts each time the lease changes hands.
 #[derive(Clone, Debug, PartialEq, Eq)]

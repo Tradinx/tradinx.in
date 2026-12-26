@@ -3,13 +3,45 @@
 
 use chrono::{DateTime, Utc};
 use mongodb::bson::oid::ObjectId;
-use mongodb::bson::DateTime as BsonDateTime;
+use mongodb::bson::{doc, serialize_to_vec, DateTime as BsonDateTime, Document};
 use serde::{Deserialize, Serialize};
 use tradinx_core::{AccountId, Book, Copy, CopyState, Fill, Setup, SetupState};
 
+use super::StoreError;
+
+/// MongoDB takes 16 MiB per document. The rest is room for the other fields.
+const MOST_BYTES: usize = 15 * 1024 * 1024;
+
 /// Two users may link the same broker account, so the user is part of every ID.
-pub(super) fn row_id(user: &str, id: &str) -> String {
-    format!("{user}/{id}")
+/// It is a field of its own, so two different pairs can never look the same.
+#[derive(Serialize, Deserialize)]
+pub(super) struct RowId {
+    pub user: String,
+    pub id: String,
+}
+
+impl RowId {
+    pub fn new(user: &str, id: &str) -> Self {
+        RowId {
+            user: user.to_string(),
+            id: id.to_string(),
+        }
+    }
+}
+
+/// Finds one row. The fields of `_id` must be in the order of `RowId`.
+pub(super) fn by_id(user: &str, id: &str) -> Document {
+    doc! { "_id": { "user": user, "id": id }, "user": user }
+}
+
+/// Asked before a transaction starts.
+pub(super) fn check_size(value: &impl Serialize) -> Result<(), StoreError> {
+    let bytes = serialize_to_vec(value);
+    let bytes = bytes.map_err(|_| StoreError::Database("a document cannot be written".into()))?;
+    if bytes.len() > MOST_BYTES {
+        return Err(StoreError::TooLarge);
+    }
+    Ok(())
 }
 
 pub(super) fn bson_date(at: DateTime<Utc>) -> BsonDateTime {
@@ -22,36 +54,28 @@ pub(super) fn bson_date(at: DateTime<Utc>) -> BsonDateTime {
 #[derive(Serialize, Deserialize)]
 pub(super) struct BookRow {
     #[serde(rename = "_id")]
-    pub id: String,
+    pub id: RowId,
     pub user: String,
     pub setup_id: String,
     pub version: u64,
+    /// The version of the first book since the setup was turned on.
+    pub began_at: u64,
     pub write: ObjectId,
     pub book: Book,
-}
-
-impl BookRow {
-    pub fn new(user: &str, book: &Book, version: u64, write: ObjectId) -> Self {
-        BookRow {
-            id: row_id(user, &book.setup_id),
-            user: user.to_string(),
-            setup_id: book.setup_id.clone(),
-            version,
-            write,
-            book: Book {
-                version,
-                ..book.clone()
-            },
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct FillRow {
     #[serde(rename = "_id")]
-    pub id: String,
+    pub id: RowId,
     pub user: String,
     pub setup_id: String,
+    /// The version of the book it was saved with.
+    pub version: u64,
+    pub lead: AccountId,
+    pub order_id: String,
+    /// All that the order had filled after this fill.
+    pub filled_units: i64,
     /// When it was saved. The broker's own time can be wrong or missing.
     pub created_at: BsonDateTime,
     pub write: ObjectId,
@@ -61,7 +85,7 @@ pub(super) struct FillRow {
 #[derive(Serialize, Deserialize)]
 pub(super) struct CopyRow {
     #[serde(rename = "_id")]
-    pub id: String,
+    pub id: RowId,
     pub user: String,
     pub setup_id: String,
     pub state: CopyState,
@@ -77,7 +101,7 @@ pub(super) struct CopyRow {
 #[derive(Serialize, Deserialize)]
 pub(super) struct SetupRow {
     #[serde(rename = "_id")]
-    pub id: String,
+    pub id: RowId,
     pub user: String,
     pub setup_id: String,
     pub state: SetupState,
@@ -91,4 +115,5 @@ pub(super) struct AccountRow {
     pub user: String,
     pub account: AccountId,
     pub setup_id: String,
+    pub write: ObjectId,
 }

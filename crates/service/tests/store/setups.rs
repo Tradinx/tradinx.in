@@ -1,9 +1,9 @@
 use mongodb::bson::{doc, Document};
 use tradinx::store::StoreError;
-use tradinx_core::{Setup, SetupError, SetupState};
+use tradinx_core::{FollowerState, Setup, SetupError, SetupState};
 
 use crate::mongo::TestDb;
-use crate::samples::{account, full_setup, setup, USER};
+use crate::samples::{account, empty_book, full_setup, setup, USER};
 
 #[tokio::test]
 async fn an_account_follows_one_lead_even_when_two_requests_race() {
@@ -14,8 +14,8 @@ async fn an_account_follows_one_lead_even_when_two_requests_race() {
         let two = setup(&format!("B{round}"), &format!("LB{round}"), &[&follower]);
 
         let (one, two) = tokio::join!(
-            db.store.save_setup(USER, &one),
-            db.store.save_setup(USER, &two)
+            db.store.create_setup(USER, &one),
+            db.store.create_setup(USER, &two)
         );
 
         let already = SetupError::AlreadyFollows(account(&follower));
@@ -34,14 +34,14 @@ async fn an_account_follows_one_lead_even_when_two_requests_race() {
 async fn the_index_stops_an_account_that_the_checks_missed() {
     let db = TestDb::new("account_index").await;
     db.store
-        .save_setup(USER, &setup("S1", "L", &["F"]))
+        .create_setup(USER, &setup("S1", "L", &["F"]))
         .await
         .unwrap();
     // Without the setup the checks see nothing. The rows of its accounts stay.
     let setups = db.raw.collection::<Document>("setups");
     setups.delete_many(doc! {}).await.unwrap();
 
-    let refused = db.store.save_setup(USER, &setup("S2", "M", &["F"])).await;
+    let refused = db.store.create_setup(USER, &setup("S2", "M", &["F"])).await;
 
     assert_eq!(refused, Err(StoreError::AccountInUse));
     assert_eq!(db.store.setups(USER).await, Ok(Vec::new()));
@@ -57,12 +57,12 @@ async fn setups_come_back_equal_and_belong_to_one_user() {
         user: "U2".to_string(),
         ..first.clone()
     };
-    db.store.save_setup(USER, &second).await.unwrap();
-    db.store.save_setup(USER, &first).await.unwrap();
+    db.store.create_setup(USER, &second).await.unwrap();
+    db.store.create_setup(USER, &first).await.unwrap();
 
     // Another user may link the same accounts.
-    db.store.save_setup("U2", &of_another).await.unwrap();
-    let mixed_up = db.store.save_setup("U2", &first).await;
+    db.store.create_setup("U2", &of_another).await.unwrap();
+    let mixed_up = db.store.create_setup("U2", &first).await;
 
     assert_eq!(mixed_up, Err(StoreError::OtherUser));
     assert_eq!(db.store.setups(USER).await, Ok(vec![first, second]));
@@ -73,9 +73,9 @@ async fn setups_come_back_equal_and_belong_to_one_user() {
 async fn a_setup_is_checked_against_the_others() {
     let db = TestDb::new("checked").await;
     let first = setup("S1", "L", &["F"]);
-    db.store.save_setup(USER, &first).await.unwrap();
+    db.store.create_setup(USER, &first).await.unwrap();
 
-    let refused = db.store.save_setup(USER, &setup("S2", "F", &["G"])).await;
+    let refused = db.store.create_setup(USER, &setup("S2", "F", &["G"])).await;
 
     let error = SetupError::LeadIsFollower(account("F"));
     assert_eq!(refused, Err(StoreError::Invalid(error)));
@@ -85,17 +85,25 @@ async fn a_setup_is_checked_against_the_others() {
 #[tokio::test]
 async fn a_changed_setup_frees_the_accounts_it_no_longer_uses() {
     let db = TestDb::new("changed").await;
-    let save = |setup: Setup| {
+    let before = setup("S1", "L", &["F", "G"]);
+    let after = setup("S1", "L", &["G", "H"]);
+    let create = |setup: Setup| {
         let store = &db.store;
-        async move { store.save_setup(USER, &setup).await }
+        async move { store.create_setup(USER, &setup).await }
     };
-    save(setup("S1", "L", &["F", "G"])).await.unwrap();
+    create(before.clone()).await.unwrap();
 
-    save(setup("S1", "L", &["G", "H"])).await.unwrap();
+    let changed = db.store.change_setup(USER, &before, &after).await;
 
-    assert_eq!(save(setup("S2", "F", &["M"])).await, Ok(()));
+    assert_eq!(changed, Ok(()));
+    assert_eq!(create(setup("S2", "F", &["M"])).await, Ok(()));
     let error = SetupError::AlreadyFollows(account("H"));
-    let refused = save(setup("S3", "N", &["H"])).await;
+    let refused = create(setup("S3", "N", &["H"])).await;
+    assert_eq!(refused, Err(StoreError::Invalid(error)));
+    // The change itself is checked against the others too.
+    let taken = setup("S1", "L", &["M"]);
+    let error = SetupError::AlreadyFollows(account("M"));
+    let refused = db.store.change_setup(USER, &after, &taken).await;
     assert_eq!(refused, Err(StoreError::Invalid(error)));
 }
 
@@ -110,22 +118,112 @@ async fn deleting_a_setup_frees_its_accounts() {
         state: SetupState::Paused,
         ..on.clone()
     };
-    for busy in [on, paused] {
-        db.store.save_setup(USER, &busy).await.unwrap();
-        let refused = db.store.delete_setup(USER, "S1").await;
-        assert_eq!(refused, Err(StoreError::NotOff));
-        assert_eq!(db.store.setups(USER).await, Ok(vec![busy]));
-    }
     let off = setup("S1", "L", &["F"]);
-    db.store.save_setup(USER, &off).await.unwrap();
-    db.store.delete_setup("U2", "S1").await.unwrap();
-    assert_eq!(db.store.setups(USER).await, Ok(vec![off]));
+    db.store.create_setup(USER, &on).await.unwrap();
+    for (busy, next) in [(&on, &paused), (&paused, &off)] {
+        let refused = db.store.delete_setup(USER, busy).await;
+        assert_eq!(refused, Err(StoreError::NotOff));
+        assert_eq!(db.store.setups(USER).await, Ok(vec![busy.clone()]));
+        db.store.change_setup(USER, busy, next).await.unwrap();
+    }
+    db.store.delete_setup("U2", &off).await.unwrap();
+    assert_eq!(db.store.setups(USER).await, Ok(vec![off.clone()]));
 
-    db.store.delete_setup(USER, "S1").await.unwrap();
+    // The second time it is gone already.
+    for _ in 0..2 {
+        assert_eq!(db.store.delete_setup(USER, &off).await, Ok(()));
+    }
 
     assert_eq!(db.store.setups(USER).await, Ok(Vec::new()));
     let swapped = setup("S2", "F", &["L"]);
-    assert_eq!(db.store.save_setup(USER, &swapped).await, Ok(()));
+    assert_eq!(db.store.create_setup(USER, &swapped).await, Ok(()));
+}
+
+#[tokio::test]
+async fn a_form_from_an_old_view_changes_nothing() {
+    let db = TestDb::new("old_view").await;
+    let seen = setup("S1", "L", &["F"]);
+    db.store.create_setup(USER, &seen).await.unwrap();
+    // The loss limit stops the follower while the form is open.
+    let mut stopped = seen.clone();
+    stopped.followers[0].state = FollowerState::Stopped;
+    let stop = db.store.change_setup(USER, &seen, &stopped).await;
+    assert_eq!(stop, Ok(()));
+    let mut form = seen.clone();
+    form.followers[0].max_lots = 7;
+
+    let changed = db.store.change_setup(USER, &seen, &form).await;
+    let deleted = db.store.delete_setup(USER, &seen).await;
+    let created = db.store.create_setup(USER, &seen).await;
+
+    assert_eq!(changed, Err(StoreError::Conflict));
+    assert_eq!(deleted, Err(StoreError::Conflict));
+    assert_eq!(created, Err(StoreError::Exists));
+    assert_eq!(db.store.setups(USER).await, Ok(vec![stopped]));
+}
+
+#[tokio::test]
+async fn a_deleted_setup_does_not_come_back() {
+    let db = TestDb::new("comes_back_not").await;
+    let seen = setup("S1", "L", &["F"]);
+    let changed = setup("S1", "L", &["G"]);
+    db.store.create_setup(USER, &seen).await.unwrap();
+    db.store.delete_setup(USER, &seen).await.unwrap();
+
+    let late = db.store.change_setup(USER, &seen, &changed).await;
+
+    assert_eq!(late, Err(StoreError::NotFound));
+    assert_eq!(db.count("setups").await, 0);
+    assert_eq!(db.count("setup_accounts").await, 0);
+}
+
+#[tokio::test]
+async fn two_changes_from_the_same_view_never_both_win() {
+    let db = TestDb::new("same_view").await;
+    let mut seen = setup("S1", "L", &["F"]);
+    db.store.create_setup(USER, &seen).await.unwrap();
+    for round in 1..=10 {
+        let with_lots = |lots| {
+            let mut changed = seen.clone();
+            changed.followers[0].max_lots = lots;
+            changed
+        };
+        let (one, two) = (with_lots(100 + round), with_lots(200 + round));
+        let results = tokio::join!(
+            db.store.change_setup(USER, &seen, &one),
+            db.store.change_setup(USER, &seen, &two)
+        );
+        seen = match results {
+            (Ok(()), Err(StoreError::Conflict)) => one,
+            (Err(StoreError::Conflict), Ok(())) => two,
+            both => panic!("round {round}: {both:?}"),
+        };
+        assert_eq!(db.store.setups(USER).await, Ok(vec![seen.clone()]));
+    }
+}
+
+/// With one text as the key, both of these would be `a/b/c`.
+#[tokio::test]
+async fn users_and_setups_with_a_slash_stay_apart() {
+    let db = TestDb::new("slash").await;
+    let lease = db.lease().await;
+    let of = |user: &str, id: &str| Setup {
+        user: user.to_string(),
+        ..setup(id, "L", &["F"])
+    };
+    let (one, two) = (of("a", "b/c"), of("a/b", "c"));
+    for (user, setup) in [("a", &one), ("a/b", &two)] {
+        db.store.create_setup(user, setup).await.unwrap();
+        let book = empty_book(&setup.id);
+        let created = db.store.create_book(&lease, user, setup, None, &book);
+        assert_eq!(created.await, Ok(book));
+    }
+
+    assert_eq!(db.store.setups("a").await, Ok(vec![one]));
+    assert_eq!(db.store.setups("a/b").await, Ok(vec![two]));
+    let book = db.store.book("a", "b/c").await.unwrap();
+    assert_eq!(book, Some(empty_book("b/c")));
+    assert_eq!(db.count("books").await, 2);
 }
 
 #[tokio::test]

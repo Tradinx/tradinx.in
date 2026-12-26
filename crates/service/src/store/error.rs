@@ -7,14 +7,23 @@ const RETRYABLE_WRITE_ERROR: &str = "RetryableWriteError";
 /// Codes of MongoDB.
 pub(super) const DUPLICATE_KEY: i32 = 11000;
 pub(super) const NAMESPACE_EXISTS: i32 = 48;
+const DOCUMENT_TOO_LARGE: i32 = 10334;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum StoreError {
-    /// The book was changed by something else since it was read.
+    /// Something was changed since the caller read it. Read all of it again:
+    /// the setup, the book and the copy.
     Conflict,
+    /// The lead's orders that the book began with are older than fills that are
+    /// saved already. Read the orders again and begin a new book.
+    OldOrders,
+    /// The book, or another part, does not fit in one MongoDB document.
+    TooLarge,
     /// This process may no longer write.
     LeaseLost,
     NotFound,
+    /// There is a setup with this ID already.
+    Exists,
     /// A setup must be off before it is deleted.
     NotOff,
     /// The setup names another user than the one who saves it.
@@ -33,8 +42,11 @@ impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             StoreError::Conflict => write!(f, "The saved state has changed in the meantime."),
+            StoreError::OldOrders => write!(f, "The list of the lead's orders is too old."),
+            StoreError::TooLarge => write!(f, "There is too much to save in one piece."),
             StoreError::LeaseLost => write!(f, "Another copy of the service is in charge."),
             StoreError::NotFound => write!(f, "It does not exist."),
+            StoreError::Exists => write!(f, "It exists already."),
             StoreError::NotOff => write!(f, "Turn the setup off first."),
             StoreError::OtherUser => write!(f, "The setup belongs to another user."),
             StoreError::AccountInUse => write!(f, "An account is already used in another setup."),
@@ -58,6 +70,7 @@ impl From<Error> for StoreError {
             (ErrorKind::Write(WriteFailure::WriteConcernError(_)), _) => {
                 return StoreError::Unavailable
             }
+            (_, Some(DOCUMENT_TOO_LARGE)) => return StoreError::TooLarge,
             (_, Some(code)) => format!("error {code}"),
             (ErrorKind::Bson(_), _) => "a document cannot be read or written".to_string(),
             (ErrorKind::Authentication { .. }, _) => "login failed".to_string(),

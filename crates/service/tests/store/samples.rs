@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, TimeDelta, Utc};
 use rust_decimal_macros::dec;
-use tradinx::store::{Lease, Saved};
+use tradinx::store::{Lease, Saved, StoreError};
 use tradinx_core::{
     AccountId, Book, Copy, CopyKind, CopyState, Exiting, Fill, Follower, FollowerState, Held,
     InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey, Product, Setup, SetupState,
@@ -12,6 +12,7 @@ use tradinx_core::{
 use crate::mongo::TestDb;
 
 pub const USER: &str = "U1";
+pub const ORDER: &str = "2027-01-15:1";
 
 pub fn now() -> DateTime<Utc> {
     "2027-01-15T05:00:00.123456789Z".parse().unwrap()
@@ -203,12 +204,29 @@ pub fn fill(id: &str) -> Fill {
     }
 }
 
+/// The same book, but `ORDER` has filled this much.
+pub fn with_order(book: &Book, filled_units: i64) -> Book {
+    let progress = LeadProgress {
+        filled_units,
+        value: dec!(1000),
+        priced_units: filled_units,
+        net_at_start: 5,
+        opened_units: filled_units,
+        closed_units: 0,
+        is_done: false,
+    };
+    Book {
+        lead_orders: vec![(ORDER.to_string(), progress)],
+        ..book.clone()
+    }
+}
+
 /// A step on `book` with one fill and two copies. The lead's net becomes `net`.
 pub fn step(book: &Book, fill_id: &str, net: i64) -> Step {
     Step {
         book: Book {
             lead_net: vec![(key("I1"), net)],
-            ..book.clone()
+            ..with_order(book, 10)
         },
         fill: Some(fill(fill_id)),
         copies: vec![
@@ -219,13 +237,40 @@ pub fn step(book: &Book, fill_id: &str, net: i64) -> Step {
     }
 }
 
+/// The setup of `turned_on`.
+pub fn running() -> Setup {
+    Setup {
+        state: SetupState::On,
+        ..setup("S1", "L", &["F"])
+    }
+}
+
 /// A database where setup S1 of U1 was turned on.
 pub async fn turned_on(name: &str) -> (TestDb, Lease, Book) {
     let db = TestDb::new(name).await;
     let lease = db.lease().await;
     let first = empty_book("S1");
-    let book = db.store.create_book(&lease, USER, &first).await.unwrap();
+    db.store.create_setup(USER, &running()).await.unwrap();
+    let book = begin_again(&db, &lease, None, &first).await.unwrap();
     (db, lease, book)
+}
+
+/// Turns S1 of U1 on, in place of the book with `old_version`.
+pub async fn begin_again(
+    db: &TestDb,
+    lease: &Lease,
+    old_version: Option<u64>,
+    book: &Book,
+) -> Result<Book, StoreError> {
+    let setup = running();
+    let store = &db.store;
+    store
+        .create_book(lease, USER, &setup, old_version, book)
+        .await
+}
+
+pub async fn saved_book(db: &TestDb) -> Book {
+    db.store.book(USER, "S1").await.unwrap().unwrap()
 }
 
 /// True when only the book from `turned_on` is there.
@@ -246,6 +291,9 @@ pub async fn is_saved_once(db: &TestDb, before: &Book, step: &Step) -> bool {
 
 pub async fn save(db: &TestDb, lease: &Lease, step: &Step) -> Saved {
     let version = step.book.version;
-    let saved = db.store.save_step(lease, USER, version, step).await;
+    let saved = db
+        .store
+        .save_step(lease, USER, &running(), version, step)
+        .await;
     saved.unwrap()
 }

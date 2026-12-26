@@ -103,6 +103,9 @@ impl Store {
         let open = doc! { "user": 1, "state": 1, "created_at": 1 };
         let open = index(open, IndexOptions::default());
         self.copies().create_index(open).await?;
+        let counted = doc! { "user": 1, "lead": 1, "created_at": 1 };
+        let counted = index(counted, IndexOptions::default());
+        self.fills().create_index(counted).await?;
         let expiring = IndexOptions::builder().expire_after(KEEP_FOR).build();
         let expiring = index(doc! { "created_at": 1 }, expiring);
         self.copies().create_index(expiring.clone()).await?;

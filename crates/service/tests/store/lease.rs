@@ -4,7 +4,7 @@ use chrono::TimeDelta;
 use tradinx::store::{Lease, Saved, StoreError};
 
 use crate::mongo::TestDb;
-use crate::samples::{copy, is_untouched, save, step, turned_on, USER};
+use crate::samples::{begin_again, copy, is_untouched, running, save, step, turned_on, USER};
 
 #[tokio::test]
 async fn only_one_holder_gets_the_lease() {
@@ -95,11 +95,15 @@ async fn a_lost_lease_cannot_write() {
 
     for lease in [&old, &wrong_term, &wrong_holder] {
         let store = &db.store;
-        let saved = store.save_step(lease, USER, book.version, &step).await;
+        let saved = store
+            .save_step(lease, USER, &running(), book.version, &step)
+            .await;
         assert_eq!(saved, Err(StoreError::LeaseLost));
-        let copied = store.save_copy(lease, USER, &copy("c1"), None).await;
+        let copied = store
+            .save_copy(lease, USER, &copy("c1"), &copy("c1"), None)
+            .await;
         assert_eq!(copied, Err(StoreError::LeaseLost));
-        let created = store.create_book(lease, USER, &book).await;
+        let created = begin_again(&db, lease, Some(0), &book).await;
         assert_eq!(created, Err(StoreError::LeaseLost));
     }
     assert!(is_untouched(&db, &book).await);
@@ -111,13 +115,16 @@ async fn a_lease_that_ends_soon_cannot_write() {
     let (db, lease, book) = turned_on("ends_soon").await;
     let step = step(&book, "f1", 15);
 
-    db.clock.advance(26);
-    let refused = db.store.save_step(&lease, USER, book.version, &step).await;
+    db.clock.advance(25);
+    let refused = db
+        .store
+        .save_step(&lease, USER, &running(), book.version, &step)
+        .await;
     assert_eq!(refused, Err(StoreError::LeaseLost));
     assert!(is_untouched(&db, &book).await);
 
     db.lease().await;
-    db.clock.advance(24);
+    db.clock.advance(23);
     assert_eq!(save(&db, &lease, &step).await, Saved::New);
 }
 
@@ -135,7 +142,9 @@ async fn a_process_that_was_paused_does_not_commit() {
             start + TimeDelta::seconds(if is_first { first } else { later })
         });
 
-        let refused = store.save_step(&lease, USER, book.version, &step).await;
+        let refused = store
+            .save_step(&lease, USER, &running(), book.version, &step)
+            .await;
 
         assert_eq!(refused, Err(StoreError::LeaseLost));
         assert!(is_untouched(&db, &book).await);
@@ -151,7 +160,10 @@ async fn a_released_lease_is_free_at_once() {
     db.store.release_lease(&lease).await.unwrap();
 
     let step = step(&book, "f1", 15);
-    let refused = db.store.save_step(&lease, USER, book.version, &step).await;
+    let refused = db
+        .store
+        .save_step(&lease, USER, &running(), book.version, &step)
+        .await;
     assert_eq!(refused, Err(StoreError::LeaseLost));
     let next = db.store.take_lease("B", db.clock.now()).await;
     let next = next.unwrap().unwrap();

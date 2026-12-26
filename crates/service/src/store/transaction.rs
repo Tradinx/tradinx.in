@@ -12,8 +12,8 @@ use tokio::time::{sleep, timeout, timeout_at, Instant};
 use super::lease::check_time_left;
 use super::{primary, Lease, Store, StoreError};
 
-/// For all tries together. `lease::LEAST_LEFT` depends on it.
-const WRITE_LIMIT: Duration = Duration::from_secs(3);
+/// For all tries together. The time limits of the lease build on it.
+pub(super) const WRITE_LIMIT: Duration = Duration::from_secs(3);
 /// How long to look for the result of a commit that was not answered.
 const LOOK_LIMIT: Duration = Duration::from_secs(2);
 const RETRY_PAUSE: Duration = Duration::from_millis(10);
@@ -68,6 +68,16 @@ struct Limits<'a> {
     deadline: Instant,
 }
 
+/// What is known about the tries so far, also when the deadline cuts one off.
+#[derive(Default)]
+struct Progress {
+    /// Of the last try. An open transaction is aborted by the driver, in the
+    /// background, when its session is dropped. Waiting for that could be cut
+    /// off by the deadline, and MongoDB would keep the documents locked.
+    session: Option<ClientSession>,
+    is_commit_sent: bool,
+}
+
 impl Store {
     /// Books and copies need a lease, setups do not.
     ///
@@ -83,15 +93,15 @@ impl Store {
     ) -> Result<W::Done, StoreError> {
         let deadline = Instant::now() + WRITE_LIMIT;
         let limits = Limits { lease, deadline };
-        let mut is_commit_sent = false;
-        let tries = self.try_until_done(&limits, work, &mut is_commit_sent);
+        let mut progress = Progress::default();
+        let tries = self.try_until_done(&limits, work, &mut progress);
         let result = timeout_at(deadline, tries).await;
-        match result {
-            Ok(Ok(done)) => Ok(done),
+        match (result, progress.session) {
+            (Ok(Ok(done)), _) => Ok(done),
             // It may be saved, whatever the error says.
-            _ if is_commit_sent => self.look_for(work).await,
-            Ok(Err(error)) => Err(error),
-            Err(_) => Err(StoreError::Unavailable),
+            (_, Some(session)) if progress.is_commit_sent => self.look_for(work, session).await,
+            (Ok(Err(error)), _) => Err(error),
+            (Err(_), _) => Err(StoreError::Unavailable),
         }
     }
 
@@ -99,10 +109,10 @@ impl Store {
         &self,
         limits: &Limits<'_>,
         work: &W,
-        is_commit_sent: &mut bool,
+        progress: &mut Progress,
     ) -> Result<W::Done, StoreError> {
         loop {
-            match self.try_once(limits, work, is_commit_sent).await {
+            match self.try_once(limits, work, progress).await {
                 Ok(done) => return Ok(done),
                 Err(Failure::Final(error)) => return Err(error),
                 Err(Failure::Again) => sleep(RETRY_PAUSE).await,
@@ -114,26 +124,17 @@ impl Store {
         &self,
         limits: &Limits<'_>,
         work: &W,
-        is_commit_sent: &mut bool,
+        progress: &mut Progress,
     ) -> Result<W::Done, Failure> {
-        let mut session = self.client.start_session().await?;
-        session
-            .start_transaction()
-            .read_concern(ReadConcern::snapshot())
-            .write_concern(WriteConcern::majority())
-            .selection_criteria(primary())
-            .max_commit_time(WRITE_LIMIT)
-            .await?;
-        let written = self.write_all(limits, work, &mut session).await;
-        // An error drops the session, and then the driver aborts the transaction
-        // in the background. Waiting for it here could be cut off by the
-        // deadline, and MongoDB would keep the documents locked for a minute.
-        let (done, lease_end) = written?;
+        let session = self.client.start_session().await?;
+        let session = progress.session.insert(session);
+        begin(session).await?;
+        let (done, lease_end) = self.write_all(limits, work, session).await?;
         self.check_limits(limits, lease_end)?;
         // Also when there was nothing to write: only a commit proves that what
         // was read will not be lost.
         loop {
-            *is_commit_sent = true;
+            progress.is_commit_sent = true;
             match session.commit_transaction().await {
                 Ok(()) => return Ok(done),
                 Err(error) if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) => {
@@ -184,21 +185,51 @@ impl Store {
     }
 
     /// Looks whether a commit without an answer was saved after all.
-    async fn look_for<W: Work>(&self, work: &W) -> Result<W::Done, StoreError> {
+    async fn look_for<W: Work>(
+        &self,
+        work: &W,
+        mut session: ClientSession,
+    ) -> Result<W::Done, StoreError> {
         let look = async {
             loop {
-                if let Ok(Some(done)) = self.look_once(work).await {
-                    return done;
+                match self.look_once(work, &mut session).await {
+                    Ok(found) => return found,
+                    Err(_) => sleep(RETRY_PAUSE).await,
                 }
-                sleep(RETRY_PAUSE).await;
             }
         };
         let found = timeout(LOOK_LIMIT, look).await;
-        found.map_err(|_| StoreError::Unavailable)
+        found.ok().flatten().ok_or(StoreError::Unavailable)
     }
 
-    async fn look_once<W: Work>(&self, work: &W) -> Result<Option<W::Done>, Failure> {
-        let mut session = self.client.start_session().await?;
-        work.done(self, &mut session).await
+    /// None when the work is not saved. An error means to look again.
+    async fn look_once<W: Work>(
+        &self,
+        work: &W,
+        session: &mut ClientSession,
+    ) -> Result<Option<W::Done>, Failure> {
+        // A new transaction in the same session ends the old one: MongoDB undoes
+        // it when it is still open, which frees its documents, and refuses its
+        // commit when that arrives later.
+        let _ = session.abort_transaction().await;
+        begin(session).await?;
+        let seen = work.done(self, session).await?;
+        let _ = session.abort_transaction().await;
+        if seen.is_none() {
+            return Ok(None);
+        }
+        // Outside a transaction only what is safe on most servers is read.
+        let safe = work.done(self, session).await?;
+        safe.map(Some).ok_or(Failure::Again)
     }
+}
+
+async fn begin(session: &mut ClientSession) -> mongodb::error::Result<()> {
+    session
+        .start_transaction()
+        .read_concern(ReadConcern::snapshot())
+        .write_concern(WriteConcern::majority())
+        .selection_criteria(primary())
+        .max_commit_time(WRITE_LIMIT)
+        .await
 }

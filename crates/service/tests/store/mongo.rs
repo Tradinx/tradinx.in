@@ -51,6 +51,8 @@ async fn start() -> Server {
         .with_wait_for(WaitFor::message_on_stdout("Waiting for connections"))
         .with_container_name(&name)
         .with_mount(Mount::tmpfs_mount("/data/db"))
+        // MongoDB keeps files open for every collection of every test.
+        .with_ulimit("nofile", 64_000, Some(64_000))
         .with_cmd(["--replSet", "rs", "--setParameter", "enableTestCommands=1"])
         .start()
         .await
@@ -126,6 +128,13 @@ impl TestDb {
     /// Another store on the same database, like a second copy of the service.
     pub async fn connect_again(&self) -> Store {
         Store::connect(&self.uri, self.raw.name()).await.unwrap()
+    }
+
+    /// Like `connect_again`, but `fail` does not reach it.
+    pub async fn connect_apart(&self) -> Store {
+        let uri = Secret::new(self.uri.expose().replace("appName=", "appName=apart_"));
+        let store = Store::connect(&uri, self.raw.name()).await;
+        store.unwrap()
     }
 
     pub async fn lease(&self) -> Lease {

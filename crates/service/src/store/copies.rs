@@ -5,31 +5,39 @@ use mongodb::ClientSession;
 use serde::Serialize;
 use tradinx_core::{Book, Copy, CopyState};
 
-use super::rows::{row_id, BookRow};
+use super::books::next;
+use super::rows::{by_id, check_size, CopyRow};
 use super::transaction::{Failure, Work};
 use super::{all, limited, Lease, Store, StoreError};
 
 impl Store {
-    /// Saves a changed copy, and with it the book, if one is given. The version
-    /// of `book` is the one that was read. It is saved one higher.
+    /// Puts `after` in place of the copy `before`, which is what the caller
+    /// read, and with it saves the book, if one is given. The version of `book`
+    /// is the one that was read. It is saved one higher.
+    ///
+    /// It is also Ok when `after` was saved before. The book can be further by
+    /// then, so read it again after an `Unavailable`.
     pub async fn save_copy(
         &self,
         lease: &Lease,
         user: &str,
-        copy: &Copy,
+        before: &Copy,
+        after: &Copy,
         book: Option<&Book>,
     ) -> Result<(), StoreError> {
-        let write = ObjectId::new();
+        check_size(after)?;
+        book.map_or(Ok(()), check_size)?;
         let work = SaveCopy {
             user,
-            copy,
-            new_state: to_bson(&copy.state)?,
-            new_copy: to_bson(copy)?,
-            book: book.map(|book| {
-                let version = book.version.saturating_add(1);
-                (book.version, BookRow::new(user, book, version, write))
+            before,
+            after,
+            new_state: to_bson(&after.state)?,
+            new_copy: to_bson(after)?,
+            book: book.map(|book| Book {
+                version: next(book.version),
+                ..book.clone()
             }),
-            write,
+            write: ObjectId::new(),
         };
         self.transact(Some(lease), &work).await
     }
@@ -44,15 +52,27 @@ impl Store {
         let rows = limited(async { all(copies.find(filter).sort(order).await?).await });
         Ok(rows.await?.into_iter().map(|row| row.copy).collect())
     }
+
+    async fn copy_row(
+        &self,
+        user: &str,
+        id: &str,
+        session: &mut ClientSession,
+    ) -> Result<Option<CopyRow>, Failure> {
+        let copies = self.copies();
+        let find = copies.find_one(by_id(user, id));
+        Ok(find.session(session).await?)
+    }
 }
 
 struct SaveCopy<'a> {
     user: &'a str,
-    copy: &'a Copy,
+    before: &'a Copy,
+    after: &'a Copy,
     new_state: Bson,
     new_copy: Bson,
-    /// The version that was read, and the new book.
-    book: Option<(u64, BookRow)>,
+    /// The new book, with its new version.
+    book: Option<Book>,
     write: ObjectId,
 }
 
@@ -64,23 +84,12 @@ impl Work for SaveCopy<'_> {
         store: &Store,
         session: &mut ClientSession,
     ) -> Result<Option<()>, Failure> {
-        let filter = doc! { "_id": row_id(self.user, &self.copy.id), "user": self.user };
-        let copies = store.copies();
-        let row = copies.find_one(filter).session(&mut *session);
-        let Some(row) = row.await? else {
-            return Ok(None);
-        };
-        if row.write == self.write {
-            return Ok(Some(()));
-        }
-        let is_book_saved = match &self.book {
-            Some((_, new)) => {
-                let saved = store.book_row(self.user, &new.setup_id, session).await?;
-                saved.is_some_and(|saved| saved.book == new.book)
-            }
-            None => true,
-        };
-        Ok((is_book_saved && row.copy == *self.copy).then_some(()))
+        let row = store.copy_row(self.user, &self.after.id, session).await?;
+        // Without a change in the copy only the own mark tells.
+        let is_change = self.before != self.after;
+        let is_saved =
+            |row: &CopyRow| row.write == self.write || is_change && row.copy == *self.after;
+        Ok(row.filter(is_saved).map(|_| ()))
     }
 
     async fn write(
@@ -89,20 +98,24 @@ impl Work for SaveCopy<'_> {
         session: &mut ClientSession,
         _now: DateTime<Utc>,
     ) -> Result<(), Failure> {
+        let row = store.copy_row(self.user, &self.after.id, session).await?;
+        let row = row.ok_or(StoreError::NotFound)?;
+        if row.copy != *self.before {
+            return Err(StoreError::Conflict.into());
+        }
         // Its date and its place among the others stay as they are.
         let change = doc! { "$set": {
             "state": &self.new_state,
             "copy": &self.new_copy,
             "write": self.write,
         } };
-        let filter = doc! { "_id": row_id(self.user, &self.copy.id), "user": self.user };
         let copies = store.copies();
-        let update = copies.update_one(filter, change).session(&mut *session);
-        if update.await?.matched_count == 0 {
-            return Err(StoreError::NotFound.into());
-        }
-        if let Some((old_version, new)) = &self.book {
-            store.replace_book(new, *old_version, session).await?;
+        let update = copies.update_one(by_id(self.user, &self.after.id), change);
+        update.session(&mut *session).await?;
+        if let Some(book) = &self.book {
+            store
+                .replace_book(self.user, book, self.write, session)
+                .await?;
         }
         Ok(())
     }

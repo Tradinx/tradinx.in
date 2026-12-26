@@ -5,19 +5,44 @@ use mongodb::ClientSession;
 use tradinx_core::{validate, Setup, SetupState};
 
 use super::error::{code, DUPLICATE_KEY};
-use super::rows::{row_id, AccountRow, SetupRow};
+use super::rows::{by_id, AccountRow, RowId, SetupRow};
 use super::transaction::{Failure, Work};
 use super::{all, limited, Store, StoreError};
 
 impl Store {
-    /// Checks a setup against the user's other ones and saves it, new or
-    /// changed, together with the list of its accounts.
-    pub async fn save_setup(&self, user: &str, setup: &Setup) -> Result<(), StoreError> {
-        if setup.user != user {
+    /// Checks a new setup against the user's other ones and saves it together
+    /// with the list of its accounts.
+    pub async fn create_setup(&self, user: &str, setup: &Setup) -> Result<(), StoreError> {
+        self.save_setup(user, None, setup).await
+    }
+
+    /// The same for a changed setup. `before` is what the caller read. When the
+    /// setup is no longer like that, nothing is saved.
+    pub async fn change_setup(
+        &self,
+        user: &str,
+        before: &Setup,
+        after: &Setup,
+    ) -> Result<(), StoreError> {
+        self.save_setup(user, Some(before), after).await
+    }
+
+    async fn save_setup(
+        &self,
+        user: &str,
+        before: Option<&Setup>,
+        after: &Setup,
+    ) -> Result<(), StoreError> {
+        if after.user != user {
             return Err(StoreError::OtherUser);
         }
-        let write = ObjectId::new();
-        self.transact(None, &SaveSetup { user, setup, write }).await
+        let work = SaveSetup {
+            user,
+            before,
+            after,
+            write: ObjectId::new(),
+        };
+        self.transact(None, &work).await
     }
 
     pub async fn setups(&self, user: &str) -> Result<Vec<Setup>, StoreError> {
@@ -27,11 +52,35 @@ impl Store {
         Ok(rows.into_iter().map(|row| row.setup).collect())
     }
 
-    /// Deletes a setup that is off and frees its accounts. One that does not
-    /// exist counts as deleted. The book stays until the setup's ID is used
-    /// again, because books are only changed under the lease.
-    pub async fn delete_setup(&self, user: &str, setup_id: &str) -> Result<(), StoreError> {
-        self.transact(None, &DeleteSetup { user, setup_id }).await
+    /// Deletes a setup that is off and frees its accounts. `setup` is what the
+    /// caller read. One that does not exist counts as deleted. The book stays,
+    /// because books are only changed under the lease.
+    pub async fn delete_setup(&self, user: &str, setup: &Setup) -> Result<(), StoreError> {
+        self.transact(None, &DeleteSetup { user, setup }).await
+    }
+
+    /// Makes sure that the setup is still what the caller read, until this
+    /// transaction ends. The mark on the row of the lead account does that:
+    /// every change of a setup writes this row too, and MongoDB lets only one
+    /// of two such transactions through.
+    pub(super) async fn hold_setup(
+        &self,
+        user: &str,
+        setup: &Setup,
+        write: ObjectId,
+        session: &mut ClientSession,
+    ) -> Result<(), Failure> {
+        let saved = self.setup_row(user, &setup.id, session).await?;
+        if saved.ok_or(StoreError::NotFound)?.setup != *setup {
+            return Err(StoreError::Conflict.into());
+        }
+        let lead = doc! { "user": user, "account": &setup.lead.0, "setup_id": &setup.id };
+        let accounts = self.setup_accounts();
+        let mark = accounts.update_one(lead, doc! { "$set": { "write": write } });
+        if mark.session(session).await?.matched_count == 0 {
+            return Err(StoreError::Conflict.into());
+        }
+        Ok(())
     }
 
     async fn setup_row(
@@ -40,8 +89,9 @@ impl Store {
         setup_id: &str,
         session: &mut ClientSession,
     ) -> Result<Option<SetupRow>, Failure> {
-        let filter = doc! { "_id": row_id(user, setup_id), "user": user };
-        Ok(self.setup_rows().find_one(filter).session(session).await?)
+        let setups = self.setup_rows();
+        let find = setups.find_one(by_id(user, setup_id));
+        Ok(find.session(session).await?)
     }
 
     async fn free_accounts(
@@ -59,48 +109,62 @@ impl Store {
 
 struct SaveSetup<'a> {
     user: &'a str,
-    setup: &'a Setup,
+    /// None for a new setup.
+    before: Option<&'a Setup>,
+    after: &'a Setup,
     write: ObjectId,
 }
 
 impl SaveSetup<'_> {
-    async fn check(&self, store: &Store, session: &mut ClientSession) -> Result<(), Failure> {
-        let filter = doc! { "user": self.user };
-        let mut cursor = store
-            .setup_rows()
-            .find(filter)
-            .session(&mut *session)
-            .await?;
+    fn check_saved(&self, saved: Option<&Setup>) -> Result<(), StoreError> {
+        match (self.before, saved) {
+            (None, None) => Ok(()),
+            (None, Some(_)) => Err(StoreError::Exists),
+            (Some(_), None) => Err(StoreError::NotFound),
+            (Some(before), Some(saved)) if before == saved => Ok(()),
+            (Some(_), Some(_)) => Err(StoreError::Conflict),
+        }
+    }
+
+    async fn check_accounts(
+        &self,
+        store: &Store,
+        session: &mut ClientSession,
+    ) -> Result<(), Failure> {
+        let setups = store.setup_rows();
+        let find = setups.find(doc! { "user": self.user });
+        let mut cursor = find.session(&mut *session).await?;
         let mut others = Vec::new();
         while let Some(row) = cursor.next(session).await {
             others.push(row?.setup);
         }
-        Ok(validate(self.setup, &others).map_err(StoreError::Invalid)?)
+        Ok(validate(self.after, &others).map_err(StoreError::Invalid)?)
     }
 
     fn row(&self) -> SetupRow {
         SetupRow {
-            id: row_id(self.user, &self.setup.id),
+            id: RowId::new(self.user, &self.after.id),
             user: self.user.to_string(),
-            setup_id: self.setup.id.clone(),
-            state: self.setup.state.clone(),
+            setup_id: self.after.id.clone(),
+            state: self.after.state.clone(),
             write: self.write,
-            setup: self.setup.clone(),
+            setup: self.after.clone(),
         }
     }
 
     fn account_rows(&self) -> Vec<AccountRow> {
         let followers = self
-            .setup
+            .after
             .followers
             .iter()
             .map(|follower| &follower.account);
-        let accounts = [&self.setup.lead].into_iter().chain(followers);
+        let accounts = [&self.after.lead].into_iter().chain(followers);
         accounts
             .map(|account| AccountRow {
                 user: self.user.to_string(),
                 account: account.clone(),
-                setup_id: self.setup.id.clone(),
+                setup_id: self.after.id.clone(),
+                write: self.write,
             })
             .collect()
     }
@@ -114,7 +178,7 @@ impl Work for SaveSetup<'_> {
         store: &Store,
         session: &mut ClientSession,
     ) -> Result<Option<()>, Failure> {
-        let row = store.setup_row(self.user, &self.setup.id, session).await?;
+        let row = store.setup_row(self.user, &self.after.id, session).await?;
         Ok(row.filter(|row| row.write == self.write).map(|_| ()))
     }
 
@@ -124,17 +188,14 @@ impl Work for SaveSetup<'_> {
         session: &mut ClientSession,
         _now: DateTime<Utc>,
     ) -> Result<(), Failure> {
-        self.check(store, session).await?;
-        let row = self.row();
+        let (user, id) = (self.user, &self.after.id);
+        let saved = store.setup_row(user, id, session).await?;
+        self.check_saved(saved.as_ref().map(|row| &row.setup))?;
+        self.check_accounts(store, session).await?;
         let setups = store.setup_rows();
-        setups
-            .replace_one(doc! { "_id": &row.id }, &row)
-            .upsert(true)
-            .session(&mut *session)
-            .await?;
-        store
-            .free_accounts(self.user, &self.setup.id, session)
-            .await?;
+        let replace = setups.replace_one(by_id(user, id), self.row());
+        replace.upsert(true).session(&mut *session).await?;
+        store.free_accounts(user, id, session).await?;
         let accounts = store.setup_accounts();
         let insert = accounts.insert_many(self.account_rows()).session(session);
         match insert.await {
@@ -149,7 +210,7 @@ impl Work for SaveSetup<'_> {
 
 struct DeleteSetup<'a> {
     user: &'a str,
-    setup_id: &'a str,
+    setup: &'a Setup,
 }
 
 impl Work for DeleteSetup<'_> {
@@ -160,7 +221,7 @@ impl Work for DeleteSetup<'_> {
         store: &Store,
         session: &mut ClientSession,
     ) -> Result<Option<()>, Failure> {
-        let row = store.setup_row(self.user, self.setup_id, session).await?;
+        let row = store.setup_row(self.user, &self.setup.id, session).await?;
         Ok(row.is_none().then_some(()))
     }
 
@@ -170,13 +231,17 @@ impl Work for DeleteSetup<'_> {
         session: &mut ClientSession,
         _now: DateTime<Utc>,
     ) -> Result<(), Failure> {
-        let row = store.setup_row(self.user, self.setup_id, session).await?;
-        if row.is_some_and(|row| row.state != SetupState::Off) {
+        let (user, id) = (self.user, &self.setup.id);
+        let saved = store.setup_row(user, id, session).await?;
+        if saved.is_some_and(|row| row.setup != *self.setup) {
+            return Err(StoreError::Conflict.into());
+        }
+        if self.setup.state != SetupState::Off {
             return Err(StoreError::NotOff.into());
         }
-        let filter = doc! { "_id": row_id(self.user, self.setup_id) };
         let setups = store.setup_rows();
-        setups.delete_one(filter).session(&mut *session).await?;
-        store.free_accounts(self.user, self.setup_id, session).await
+        let delete = setups.delete_one(by_id(user, id));
+        delete.session(&mut *session).await?;
+        store.free_accounts(user, id, session).await
     }
 }
