@@ -121,6 +121,19 @@ pub async fn market_of(ctx: &Ctx, instrument: &InstrumentId) -> Option<Market> {
     None
 }
 
+/// `known` is what `market_of` gave before a wait. When it was not known, it can
+/// matter by now, and then Cirrus is asked again.
+pub async fn market_by_now(
+    ctx: &Ctx,
+    instrument: &InstrumentId,
+    known: Option<Market>,
+) -> Option<Market> {
+    match known {
+        None if !are_all_open(ctx) => market_of(ctx, instrument).await,
+        known => known,
+    }
+}
+
 async fn look_up(ctx: &Ctx, instrument: &InstrumentId) -> Answer {
     let cirrus = &ctx.cirrus;
     let call = |token| async move { cirrus.instrument(&token, instrument).await };

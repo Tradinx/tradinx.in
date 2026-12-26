@@ -3,6 +3,8 @@
 use tradinx_cirrus::{OrderData, PositionRow};
 use tradinx_core::AccountId;
 
+use super::super::exits::count_order;
+use super::super::ids::PREFIX;
 use super::super::login::with_login;
 use super::super::Ctx;
 use super::count::count;
@@ -16,17 +18,22 @@ use crate::store::StoreError;
 /// What cannot be saved now is counted by a later `follow_entries`.
 pub async fn take_orders(ctx: &Ctx, account: &AccountId, orders: &[OrderData], is_all: bool) {
     let today = india::day(ctx.clock.now());
-    for tag in ctx.known.take(account, orders, is_all, today) {
+    let changed = ctx
+        .known
+        .take(account, orders, is_all, (today, &ctx.own_app));
+    for tag in changed {
         count_tag(ctx, account, &tag).await;
     }
 }
 
-/// Keeps the factors of the contracts, which orders do not have.
+/// Keeps what the account holds and the factors of the contracts. `rows` are all
+/// positions of the account.
 pub fn take_positions(ctx: &Ctx, account: &AccountId, rows: &[PositionRow]) {
     ctx.known.take_positions(account, rows);
 }
 
-/// The entry is found by the tag in whatever state it is.
+/// An entry is found by the client tag that its orders carry, and an exit by the
+/// tag that Cirrus gave the order. Either can be in any state.
 async fn count_tag(ctx: &Ctx, account: &AccountId, tag: &str) {
     if let Err(error) = try_count_tag(ctx, account, tag).await {
         tracing::error!(account = account.0, %error, "a fill was not saved, it is counted later");
@@ -35,6 +42,9 @@ async fn count_tag(ctx: &Ctx, account: &AccountId, tag: &str) {
 }
 
 async fn try_count_tag(ctx: &Ctx, account: &AccountId, tag: &str) -> Result<(), StoreError> {
+    if !tag.starts_with(PREFIX) {
+        return count_order(ctx, account, tag).await;
+    }
     let copy = ctx.store.copy_by_tag(&ctx.user, tag).await?;
     let Some(copy) = copy.filter(|copy| copy.follower == *account) else {
         return Ok(());

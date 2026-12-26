@@ -31,6 +31,10 @@ pub enum SkipReason {
     MaxLots,
     DailyLoss,
     BelowOneLot,
+    /// There was nothing left to exit.
+    AlreadyFlat,
+    /// The account holds the other side, which is not from copying.
+    PositionTurned,
 }
 
 /// What is true at the moment an entry is checked.

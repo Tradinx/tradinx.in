@@ -8,16 +8,16 @@
 //!    show up. Call it every second, for each account on its own.
 //! 5. `settle_entry` ends one before its time.
 
-mod answer;
+pub(super) mod answer;
 mod check;
-mod count;
+pub(super) mod count;
 mod counted;
-mod feed;
-mod follow;
-mod matching;
+pub(super) mod feed;
+pub(super) mod follow;
+pub(super) mod matching;
 mod price;
 mod request;
-mod save;
+pub(super) mod save;
 mod send;
 
 pub use feed::{take_orders, take_positions};

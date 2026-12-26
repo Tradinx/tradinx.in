@@ -6,10 +6,12 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, Mutex};
 use tradinx_cirrus::Cirrus;
-use tradinx_core::{AccountId, Copy, PositionKey};
 
+use super::entries::save::Tries;
+use super::exits::Lanes;
 use super::known::Known;
 use super::market::Markets;
+use crate::alerts::Alert;
 use crate::clock::Clock;
 use crate::store::{Lease, Store};
 use crate::tokens::Tokens;
@@ -65,29 +67,11 @@ impl Default for Timings {
     }
 }
 
-/// Something that the user should be told.
+/// An alert was raised, for whoever shows it at once. It is saved already.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
     pub user: String,
-    pub setup_id: String,
-    pub copy_id: String,
-    pub account: AccountId,
-    pub key: PositionKey,
-    pub kind: NoticeKind,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NoticeKind {
-    /// Nobody knows whether all of the entry was placed. It is still looked for
-    /// until the end of the day.
-    UnknownResult,
-    /// Three cancels did not end the entry. It can still fill.
-    StillOpen,
-    /// An entry filled after it was given up, and no exit follows, because the
-    /// follower does not copy any more.
-    LateFillNotExited,
-    /// The user must log in to Cirrus again.
-    AccessRemoved,
+    pub alert: Alert,
 }
 
 /// One per user. Clone it, and never make a second one for the same user at the
@@ -98,6 +82,7 @@ pub struct Ctx {
     parts: Arc<Parts>,
     pub(super) known: Arc<Known>,
     pub(super) markets: Arc<Markets>,
+    pub(super) lanes: Arc<Lanes>,
     /// Held while it is decided which request of a fill is the first.
     pub(super) first_request: Arc<Mutex<()>>,
 }
@@ -109,27 +94,33 @@ impl Ctx {
             parts: Arc::new(parts.clone()),
             known: Arc::default(),
             markets: Arc::default(),
+            lanes: Arc::default(),
             first_request: Arc::default(),
         }
     }
 
-    pub(super) fn tell(&self, copy: &Copy, kind: NoticeKind) {
+    /// Saves an alert and tells it. When it cannot be saved, it is still told.
+    pub(super) async fn raise(&self, alert: Alert) {
+        let mut tries = Tries::default();
+        while let Err(error) = self.store.raise_alert(&self.user, &alert).await {
+            if !tries.go_on(self, &error).await {
+                tracing::error!(kind = ?alert.kind, %error, "an alert was not saved");
+                break;
+            }
+        }
+        self.tell(&alert);
+    }
+
+    /// Tells an alert that is saved.
+    pub(super) fn tell(&self, alert: &Alert) {
+        let copy = alert.copy_id.as_deref();
+        tracing::warn!(copy, kind = ?alert.kind, "an alert was raised");
         let notice = Notice {
             user: self.user.clone(),
-            setup_id: copy.setup_id.clone(),
-            copy_id: copy.id.clone(),
-            account: copy.follower.clone(),
-            key: copy.key.clone(),
-            kind,
+            alert: alert.clone(),
         };
-        tracing::warn!(
-            copy = copy.id,
-            account = copy.follower.0,
-            ?kind,
-            "an entry needs a look"
-        );
         if self.notices.send(notice).is_err() {
-            tracing::error!(copy = copy.id, "nobody takes notices any more");
+            tracing::error!(copy, "nobody takes notices any more");
         }
     }
 }

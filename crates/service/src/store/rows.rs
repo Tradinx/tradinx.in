@@ -48,6 +48,11 @@ pub(super) fn bson_date(at: DateTime<Utc>) -> BsonDateTime {
     BsonDateTime::from_millis(at.timestamp_millis())
 }
 
+/// The other way round.
+pub(super) fn date(at: BsonDateTime) -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(at.timestamp_millis()).unwrap_or_default()
+}
+
 // `write` in these rows names the call that wrote them last. After a commit
 // without an answer it tells the own work from the same work done before.
 

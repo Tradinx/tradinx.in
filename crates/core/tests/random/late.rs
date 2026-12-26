@@ -128,7 +128,7 @@ impl Late {
             self.has_crossed |= held * entry.side.sign() < 0;
             let (price, day) = (Decimal::ONE_HUNDRED, today());
             let (units, one) = (entry.units, Decimal::ONE);
-            self.book = on_late_fill(&self.book, &entry, units, price, one, day);
+            self.book = on_late_fill(&self.book, &entry, units, price, one, day).book;
             self.catch_up(&entry.id)?;
         }
         Ok(())

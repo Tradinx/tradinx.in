@@ -7,7 +7,7 @@ use tradinx_core::{AccountId, Copy, CopyKind, CopyState, SkipReason};
 
 use super::super::known::has_passed;
 use super::super::login::with_login;
-use super::super::{Ctx, NoticeKind};
+use super::super::{texts, Ctx};
 use super::counted::why_unfilled;
 use super::feed::{count_missed, read_orders};
 use super::matching::{match_entry, OpenOrder};
@@ -51,7 +51,7 @@ fn is_followed(copy: &Copy) -> bool {
 
 /// True when the order book was read now. An account never has two of these
 /// reads at the same time.
-async fn read_when_due(ctx: &Ctx, account: &AccountId) -> bool {
+pub async fn read_when_due(ctx: &Ctx, account: &AccountId) -> bool {
     let (every, now) = (ctx.timings.read_every, ctx.clock.now());
     let Some(_reading) = ctx.known.read_now(account, every, now) else {
         return false;
@@ -116,7 +116,7 @@ async fn cancel_when_due(ctx: &Ctx, copy: &Copy, open: &[OpenOrder]) -> Result<(
         return Ok(());
     };
     if earlier == CANCELS_BEFORE_NOTICE {
-        ctx.tell(copy, NoticeKind::StillOpen);
+        ctx.raise(texts::still_open(copy)).await;
     }
     if !cancel(ctx, copy, open).await {
         // A read that is running already serves as well. If it was too early,
@@ -131,7 +131,7 @@ async fn cancel_when_due(ctx: &Ctx, copy: &Copy, open: &[OpenOrder]) -> Result<(
 /// True when every cancel was taken. Otherwise the orders must be read again:
 /// they may have filled, or be cancelled already. The orders of one entry do not
 /// wait for each other.
-async fn cancel(ctx: &Ctx, copy: &Copy, open: &[OpenOrder]) -> bool {
+pub async fn cancel(ctx: &Ctx, copy: &Copy, open: &[OpenOrder]) -> bool {
     let cancels = open.iter().map(|order| cancel_one(ctx, copy, order));
     join_all(cancels).await.into_iter().all(|is_taken| is_taken)
 }
@@ -145,7 +145,7 @@ async fn cancel_one(ctx: &Ctx, copy: &Copy, order: &OpenOrder) -> bool {
     };
     let result = with_login(ctx, call).await;
     if let Err(error) = &result {
-        tracing::warn!(copy = copy.id, %error, "an entry was not cancelled");
+        tracing::warn!(copy = copy.id, %error, "an order was not cancelled");
     }
     result.is_ok()
 }
@@ -172,14 +172,19 @@ async fn give_up(ctx: &Ctx, copy: &Copy) -> Result<(), StoreError> {
     if copy.state != CopyState::Sent || !open_orders(ctx, &copy).is_empty() {
         return Ok(());
     }
+    end_unknown(ctx, &copy).await
+}
+
+/// Ends an entry of which nobody knows what became.
+pub async fn end_unknown(ctx: &Ctx, copy: &Copy) -> Result<(), StoreError> {
     let unknown = Copy {
         state: CopyState::Unknown,
         ..copy.clone()
     };
-    let saved = end(ctx, &copy, &unknown).await?;
+    let saved = end(ctx, copy, &unknown).await?;
     // Two calls at once can both see it end.
     if saved == unknown && ctx.known.is_first_give_up(&copy.id) {
-        ctx.tell(&unknown, NoticeKind::UnknownResult);
+        ctx.raise(texts::unknown_entry(&unknown)).await;
     }
     Ok(())
 }

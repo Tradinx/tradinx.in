@@ -5,6 +5,7 @@ use mongodb::ClientSession;
 use serde::Serialize;
 use tradinx_core::{AccountId, Book, Copy, CopyKind, CopyState, Setup};
 
+use crate::alerts::AlertChanges;
 use crate::india;
 
 use super::books::next;
@@ -27,29 +28,21 @@ impl Store {
         after: &Copy,
         book: Option<&Book>,
     ) -> Result<(), StoreError> {
-        let work = SaveCopy::new(user, before, after, book)?;
-        self.transact(Some(lease), &work).await
+        let change = CopyChange {
+            book,
+            ..CopyChange::new(before, after)
+        };
+        self.save_change(lease, user, &change).await
     }
 
-    /// The same for an entry that filled after it had ended, together with the
-    /// exit that is due for it, if there is one. `setup` is what the exit was
-    /// worked out from. When it has changed since, it is a `Conflict`: the
-    /// follower may be stopped by now.
-    pub async fn save_late_fill(
+    /// The same with everything else that belongs to it, all or nothing.
+    pub async fn save_change(
         &self,
         lease: &Lease,
         user: &str,
-        setup: &Setup,
-        (before, after): (&Copy, &Copy),
-        book: &Book,
-        exit: Option<&Copy>,
+        change: &CopyChange<'_>,
     ) -> Result<(), StoreError> {
-        exit.map_or(Ok(()), check_size)?;
-        let work = SaveCopy {
-            setup: Some(setup),
-            exit,
-            ..SaveCopy::new(user, before, after, Some(book))?
-        };
+        let work = SaveCopy::new(user, *change)?;
         self.transact(Some(lease), &work).await
     }
 
@@ -74,6 +67,23 @@ impl Store {
     pub async fn copy_by_tag(&self, user: &str, tag: &str) -> Result<Option<Copy>, StoreError> {
         self.one_copy(doc! { "user": user, "copy.client_tag": tag })
             .await
+    }
+
+    /// The exit in this account with an order that has one of these tags or
+    /// broker IDs.
+    pub async fn copy_by_order(
+        &self,
+        user: &str,
+        follower: &AccountId,
+        names: &[&str],
+    ) -> Result<Option<Copy>, StoreError> {
+        let is_one = doc! { "$in": names };
+        let any = [
+            doc! { "copy.tries.order_tags": is_one.clone() },
+            doc! { "copy.tries.order_ids": is_one },
+        ];
+        let filter = doc! { "user": user, "copy.follower": &follower.0, "$or": any.to_vec() };
+        self.one_copy(filter).await
     }
 
     async fn one_copy(&self, filter: Document) -> Result<Option<Copy>, StoreError> {
@@ -132,42 +142,60 @@ impl Store {
     }
 }
 
+/// A copy that changes, with all that is saved in the same step.
+#[derive(Clone, Copy)]
+pub struct CopyChange<'a> {
+    /// As the caller read it.
+    pub before: &'a Copy,
+    pub after: &'a Copy,
+    /// With the version that was read.
+    pub book: Option<&'a Book>,
+    /// What `exit` and `book` were worked out from. When it has changed since,
+    /// it is a `Conflict`: the follower may be stopped by now.
+    pub setup: Option<&'a Setup>,
+    /// A new copy.
+    pub exit: Option<&'a Copy>,
+    pub alerts: Option<&'a AlertChanges>,
+}
+
+impl<'a> CopyChange<'a> {
+    /// Only the copy.
+    pub fn new(before: &'a Copy, after: &'a Copy) -> Self {
+        CopyChange {
+            before,
+            after,
+            book: None,
+            setup: None,
+            exit: None,
+            alerts: None,
+        }
+    }
+}
+
 struct SaveCopy<'a> {
     user: &'a str,
-    before: &'a Copy,
-    after: &'a Copy,
+    change: CopyChange<'a>,
     new_state: Bson,
     new_copy: Bson,
     /// The new book, with its new version.
     book: Option<Book>,
-    /// What `exit` was worked out from. None when nothing depends on it.
-    setup: Option<&'a Setup>,
-    /// A new copy to save with this one.
-    exit: Option<&'a Copy>,
     write: ObjectId,
 }
 
 impl<'a> SaveCopy<'a> {
-    fn new(
-        user: &'a str,
-        before: &'a Copy,
-        after: &'a Copy,
-        book: Option<&Book>,
-    ) -> Result<Self, StoreError> {
-        check_size(after)?;
-        book.map_or(Ok(()), check_size)?;
+    fn new(user: &'a str, change: CopyChange<'a>) -> Result<Self, StoreError> {
+        check_size(change.after)?;
+        change.book.map_or(Ok(()), check_size)?;
+        change.exit.map_or(Ok(()), check_size)?;
         Ok(SaveCopy {
             user,
-            before,
-            after,
-            new_state: to_bson(&after.state)?,
-            new_copy: to_bson(after)?,
-            book: book.map(|book| Book {
+            change,
+            new_state: to_bson(&change.after.state)?,
+            new_copy: to_bson(change.after)?,
+            book: change.book.map(|book| Book {
                 version: next(book.version),
                 ..book.clone()
             }),
-            setup: None,
-            exit: None,
             write: ObjectId::new(),
         })
     }
@@ -181,11 +209,13 @@ impl Work for SaveCopy<'_> {
         store: &Store,
         session: &mut ClientSession,
     ) -> Result<Option<()>, Failure> {
-        let row = store.copy_row(self.user, &self.after.id, session).await?;
+        let row = store
+            .copy_row(self.user, &self.change.after.id, session)
+            .await?;
         // Without a change in the copy only the own mark tells.
-        let is_change = self.before != self.after;
+        let is_change = self.change.before != self.change.after;
         let is_saved =
-            |row: &CopyRow| row.write == self.write || is_change && row.copy == *self.after;
+            |row: &CopyRow| row.write == self.write || is_change && row.copy == *self.change.after;
         Ok(row.filter(is_saved).map(|_| ()))
     }
 
@@ -193,14 +223,16 @@ impl Work for SaveCopy<'_> {
         &self,
         store: &Store,
         session: &mut ClientSession,
-        _now: DateTime<Utc>,
+        now: DateTime<Utc>,
     ) -> Result<(), Failure> {
-        let row = store.copy_row(self.user, &self.after.id, session).await?;
+        let row = store
+            .copy_row(self.user, &self.change.after.id, session)
+            .await?;
         let row = row.ok_or(StoreError::NotFound)?;
-        if row.copy != *self.before {
+        if row.copy != *self.change.before {
             return Err(StoreError::Conflict.into());
         }
-        if let Some(setup) = self.setup {
+        if let Some(setup) = self.change.setup {
             let hold = store.hold_setup(self.user, setup, self.write, session);
             hold.await?;
         }
@@ -211,17 +243,21 @@ impl Work for SaveCopy<'_> {
             "write": self.write,
         } };
         let copies = store.copies();
-        let update = copies.update_one(by_id(self.user, &self.after.id), change);
+        let update = copies.update_one(by_id(self.user, &self.change.after.id), change);
         update.session(&mut *session).await?;
         if let Some(book) = &self.book {
             store
                 .replace_book(self.user, book, self.write, &mut *session)
                 .await?;
         }
-        if let Some(exit) = self.exit {
+        if let Some(exit) = self.change.exit {
             let version = self.book.as_ref().map_or(0, |book| book.version);
             let row = CopyRow::new(self.user, exit, (version, 0), self.write);
-            copies.insert_one(row).session(session).await?;
+            copies.insert_one(row).session(&mut *session).await?;
+        }
+        if let Some(alerts) = self.change.alerts {
+            let write = store.write_alerts(self.user, alerts, self.write, now, session);
+            write.await?;
         }
         Ok(())
     }

@@ -39,6 +39,27 @@ pub struct Refused {
     pub units: i64,
 }
 
+/// One time that an exit was sent. All that a repeat needs is here, because
+/// Cirrus remembers a key only together with the same request.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitTry {
+    /// Units that were asked for. 0 when nothing was sent, because the position
+    /// was not certain.
+    pub units: i64,
+    /// Units of the orders that came out of it.
+    pub placed_units: i64,
+    /// When it was sent for the first time.
+    pub sent_at: DateTime<Utc>,
+    /// False while nobody knows what became of it.
+    pub is_answered: bool,
+    /// The tags of the orders that came out of it, and the IDs of those that
+    /// have no tag.
+    pub order_tags: Vec<String>,
+    pub order_ids: Vec<String>,
+    /// The code of a refusal, of all or of a part.
+    pub refusal: Option<String>,
+}
+
 /// An order for one follower, or the reason why there is none.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Copy {
@@ -66,8 +87,12 @@ pub struct Copy {
     /// without this the units would never add up.
     #[serde(default)]
     pub refused: Vec<Refused>,
+    /// Of an exit, the first one first. The place is in the key of the request.
+    #[serde(default)]
+    pub tries: Vec<ExitTry>,
     pub filled_units: i64,
     pub average_price: Option<Decimal>,
+    /// The number in the key of the last request.
     pub attempt: u32,
     pub created_at: DateTime<Utc>,
     pub sent_at: Option<DateTime<Utc>>,

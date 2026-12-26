@@ -8,9 +8,10 @@ use std::time::Duration;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tradinx::alerts::AlertKind;
 use tradinx::clock::Clock;
 use tradinx::run::entries::{follow_entries, send_entries, take_orders};
-use tradinx::run::{Ctx, Notice, NoticeKind, Parts, Timings};
+use tradinx::run::{Ctx, Notice, Parts, Timings};
 use tradinx::store::Lease;
 use tradinx_cirrus::{Cirrus, OrderData, Timeouts};
 use tradinx_core::{
@@ -100,7 +101,12 @@ impl Desk {
     }
 
     pub async fn with(name: &str, setup: Setup) -> Desk {
-        let world = World::new(&format!("entries_{name}")).await;
+        Desk::starting(name, setup, 0).await
+    }
+
+    /// The lead holds `lead_units` from before.
+    pub async fn starting(name: &str, setup: Setup, lead_units: i64) -> Desk {
+        let world = World::new(&format!("desk_{name}")).await;
         world.logged_in(USER).await;
         let fake = &world.fake;
         let clock = world.db.clock.clone();
@@ -121,7 +127,7 @@ impl Desk {
         let store = world.db.store.clone();
         let lease = world.db.lease().await;
         store.create_setup(USER, &setup).await.unwrap();
-        let first = Book::begin("S1", &[], &[]);
+        let first = Book::begin("S1", &[], &[(key(INSTRUMENT), lead_units)]);
         let begun = store.create_book(&lease, USER, &setup, None, &first);
         begun.await.unwrap();
         let (tell, notices) = unbounded_channel();
@@ -166,7 +172,7 @@ impl Desk {
             move || now.now(),
             move || steady.steady(),
             move |pause: Duration| {
-                time.pass(pause.as_secs());
+                time.pass_by(pause);
                 act()
             },
         );
@@ -338,7 +344,7 @@ impl Desk {
         self.requests_to("GET", "/v1/portfolio/orders").len()
     }
 
-    fn requests_to(&self, method: &str, path: &str) -> Vec<Recorded> {
+    pub fn requests_to(&self, method: &str, path: &str) -> Vec<Recorded> {
         let requests = self.fake().requests().into_iter();
         let is_it = |row: &Recorded| row.method == method && row.path.starts_with(path);
         requests.filter(is_it).collect()
@@ -351,11 +357,12 @@ impl Desk {
     }
 
     /// What the user was told since the last time.
-    pub fn told(&mut self) -> Vec<(String, NoticeKind)> {
+    pub fn told(&mut self) -> Vec<(String, AlertKind)> {
         let mut told = Vec::new();
         while let Ok(notice) = self.notices.try_recv() {
             assert_eq!(notice.user, USER);
-            told.push((notice.copy_id, notice.kind));
+            let alert = notice.alert;
+            told.push((alert.copy_id.expect("a copy"), alert.kind));
         }
         told
     }

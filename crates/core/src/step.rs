@@ -344,6 +344,7 @@ impl<'a> Update<'a> {
             client_tag: None,
             order_ids: Vec::new(),
             refused: Vec::new(),
+            tries: Vec::new(),
             filled_units: 0,
             average_price: None,
             attempt: 0,

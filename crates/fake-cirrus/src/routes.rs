@@ -16,7 +16,7 @@ use url::Url;
 
 use crate::gate::Gate;
 use crate::model::Recorded;
-use crate::reply::{failure, Reply};
+use crate::reply::{failure, limited, Reply};
 use crate::script::{take, Behaviour, Kind};
 use crate::server::Cut;
 use crate::world::{Key, World};
@@ -33,6 +33,7 @@ pub fn router(world: Shared, base: Url) -> Router {
         .route("/v1/user/profile", get(profile))
         .route("/v1/accounts", get(accounts))
         .route("/v1/instruments/{id}", get(instrument))
+        .route("/v1/portfolio/refresh", post(refresh))
         .route("/v1/portfolio/{kind}", get(portfolio))
         .route("/v1/stream", get(socket::open))
         .route("/v1/orders", post(place_orders))
@@ -151,6 +152,18 @@ async fn portfolio(
     .await
 }
 
+async fn refresh(
+    State(world): State<Shared>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Reply {
+    let query = query_pairs(query);
+    read(&world, &headers, |w, user| {
+        let is_lost = take(&mut w.script, Kind::Refresh).is_some();
+        orders::refresh(w, user, &query, is_lost)
+    })
+}
+
 /// What stands between a finished request and its answer.
 enum Wait {
     For(Duration),
@@ -192,6 +205,9 @@ fn act(
     if let Some(Behaviour::RefuseTimes { code, .. }) = behaviour {
         let message = format!("refused by the script: {code}");
         return Outcome::now(failure(code, &message, None));
+    }
+    if let Some(Behaviour::AskToWait { wait, .. }) = behaviour {
+        return Outcome::now(limited(wait));
     }
     let reply = action(world, behaviour.as_ref()).unwrap_or_else(|refusal| refusal);
     // The feed can be faster than the answer.

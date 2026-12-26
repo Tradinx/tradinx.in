@@ -9,6 +9,14 @@ pub const RETRYABLE: [&str; 7] = [
     "request_in_progress",
 ];
 
+/// The same for one slice of an answer: its reason.
+pub const RETRYABLE_SLICES: [&str; 3] = ["rate_limited", "stale_quote", "static_ip_unavailable"];
+
+/// The refusals that end when the user logs in to the broker again.
+pub const LOGIN_NEEDED: [&str; 1] = ["broker_login_required"];
+/// The same for a slice.
+pub const NO_SESSION: &str = "no_session";
+
 /// Why a call did not succeed. No variant holds a token or a request.
 #[derive(Debug, thiserror::Error)]
 pub enum CirrusError {

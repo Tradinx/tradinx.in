@@ -1,5 +1,6 @@
 //! Tests of the store against a real MongoDB. They need Docker.
 
+mod alerts;
 mod books;
 mod copies;
 mod failures;

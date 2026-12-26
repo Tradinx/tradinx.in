@@ -1,0 +1,250 @@
+use chrono::TimeDelta;
+use mongodb::bson::{doc, Document};
+use tradinx::alerts::{Alert, AlertChanges, AlertKind, Solved};
+use tradinx::store::{CopyChange, StoreError};
+use tradinx_core::{Copy, CopyState, ExitTry, Setup, SetupState};
+
+use crate::copies::with_copies;
+use crate::mongo::TestDb;
+use crate::samples::*;
+
+fn alert(kind: AlertKind) -> Alert {
+    Alert {
+        kind,
+        setup_id: Some("S1".into()),
+        account: Some(account("F")),
+        key: Some(key("I1")),
+        copy_id: Some("C1".into()),
+        text: "The first text.".into(),
+    }
+}
+
+fn solved(kinds: &[AlertKind]) -> Solved {
+    Solved {
+        kinds: kinds.to_vec(),
+        account: account("F"),
+        key: Some(key("I1")),
+        copy_id: None,
+    }
+}
+
+#[tokio::test]
+async fn the_same_open_problem_is_one_alert() {
+    let db = TestDb::new("alert_once").await;
+    let first = alert(AlertKind::ExitNeeded);
+    db.store.raise_alert(USER, &first).await.unwrap();
+    let began = db.clock.now();
+    db.clock.advance(60);
+    let again = Alert {
+        copy_id: Some("C2".into()),
+        text: "The second text.".into(),
+        ..first
+    };
+    db.store.raise_alert(USER, &again).await.unwrap();
+
+    let saved = db.store.open_alerts(USER).await.unwrap();
+
+    assert_eq!(saved.len(), 1);
+    assert_eq!((&saved[0].alert, saved[0].count), (&again, 2));
+    let passed = saved[0].at - saved[0].first_at;
+    assert_eq!(passed, TimeDelta::seconds(60));
+    assert_eq!(saved[0].first_at.timestamp(), began.timestamp());
+}
+
+#[tokio::test]
+async fn other_problems_are_alerts_of_their_own() {
+    let db = TestDb::new("alert_apart").await;
+    let first = alert(AlertKind::ExitNeeded);
+    let others = [
+        alert(AlertKind::PositionTurned),
+        Alert {
+            account: Some(account("G")),
+            ..first.clone()
+        },
+        Alert {
+            key: Some(key("I2")),
+            ..first.clone()
+        },
+        Alert {
+            key: None,
+            ..first.clone()
+        },
+    ];
+    for one in [&first].into_iter().chain(&others) {
+        db.store.raise_alert(USER, one).await.unwrap();
+    }
+    db.store.raise_alert("U2", &first).await.unwrap();
+    assert_eq!(db.store.open_alerts(USER).await.unwrap().len(), 5);
+    assert_eq!(db.store.open_alerts("U2").await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_solved_problem_closes_and_can_come_back() {
+    let db = TestDb::new("alert_solved").await;
+    let (store, exit) = (&db.store, alert(AlertKind::ExitNeeded));
+    store.raise_alert(USER, &exit).await.unwrap();
+    store.raise_alert("U2", &exit).await.unwrap();
+    let elsewhere = Solved {
+        account: account("G"),
+        ..solved(&[AlertKind::ExitNeeded])
+    };
+    let another_copy = Solved {
+        copy_id: Some("C9".into()),
+        ..solved(&[AlertKind::ExitNeeded])
+    };
+    for other in [elsewhere, another_copy, solved(&[AlertKind::LoginNeeded])] {
+        store.solve_alerts(USER, &other).await.unwrap();
+        assert_eq!(store.open_alerts(USER).await.unwrap().len(), 1);
+    }
+
+    let own = solved(&[AlertKind::LoginNeeded, AlertKind::ExitNeeded]);
+    store.solve_alerts(USER, &own).await.unwrap();
+    assert_eq!(store.open_alerts(USER).await.unwrap(), []);
+    assert_eq!(store.open_alerts("U2").await.unwrap().len(), 1);
+    let row = db.raw.collection::<Document>("alerts");
+    let row = row.find_one(doc! { "user": USER }).await.unwrap().unwrap();
+    assert!(row.get_datetime("closed_at").is_ok());
+
+    store.raise_alert(USER, &exit).await.unwrap();
+    let saved = store.open_alerts(USER).await.unwrap();
+    assert_eq!((saved.len(), saved[0].count), (1, 1));
+    assert_eq!(db.count("alerts").await, 3);
+}
+
+/// Without a key it is about the whole account, for example a login.
+#[tokio::test]
+async fn a_whole_account_can_be_solved() {
+    let db = TestDb::new("alert_account").await;
+    for name in ["I1", "I2"] {
+        let one = Alert {
+            key: Some(key(name)),
+            ..alert(AlertKind::LoginNeeded)
+        };
+        db.store.raise_alert(USER, &one).await.unwrap();
+    }
+    let all = Solved {
+        key: None,
+        ..solved(&[AlertKind::LoginNeeded])
+    };
+    db.store.solve_alerts(USER, &all).await.unwrap();
+    assert_eq!(db.store.open_alerts(USER).await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn closed_alerts_are_kept_for_90_days() {
+    let db = TestDb::new("alert_kept").await;
+    let mut indexes = db
+        .raw
+        .collection::<Document>("alerts")
+        .list_indexes()
+        .await
+        .unwrap();
+    let mut kept = None;
+    while indexes.advance().await.unwrap() {
+        let index = indexes.deserialize_current().unwrap();
+        if index.keys == doc! { "closed_at": 1 } {
+            kept = index.options.and_then(|options| options.expire_after);
+        }
+    }
+    assert_eq!(kept.map(|time| time.as_secs()), Some(90 * 24 * 60 * 60));
+}
+
+#[tokio::test]
+async fn two_raises_at_once_make_one_alert() {
+    let db = TestDb::new("alert_race").await;
+    let one = alert(AlertKind::ExitNeeded);
+    let raises = (0..8).map(|_| db.store.raise_alert(USER, &one));
+    for raised in futures_util::future::join_all(raises).await {
+        raised.unwrap();
+    }
+    let saved = db.store.open_alerts(USER).await.unwrap();
+    assert_eq!((saved.len(), saved[0].count), (1, 8));
+}
+
+/// A copy, its book, the next exit and the alerts: all of it or nothing.
+#[tokio::test]
+async fn alerts_are_saved_with_their_copy_or_not_at_all() {
+    let (db, lease, book, copies) = with_copies("alert_with_copy").await;
+    let store = &db.store;
+    store
+        .raise_alert(USER, &alert(AlertKind::LoginNeeded))
+        .await
+        .unwrap();
+    let after = Copy {
+        state: CopyState::Rejected,
+        ..copies[0].clone()
+    };
+    let alerts = AlertChanges {
+        raised: vec![alert(AlertKind::ExitNeeded)],
+        solved: vec![solved(&[AlertKind::LoginNeeded])],
+    };
+    let off = Setup {
+        state: SetupState::Off,
+        ..running()
+    };
+    let next = full_copy("next");
+    let running = running();
+    let change = CopyChange {
+        book: Some(&book),
+        setup: Some(&off),
+        exit: Some(&next),
+        alerts: Some(&alerts),
+        ..CopyChange::new(&copies[0], &after)
+    };
+    let kinds = || async {
+        let open = store.open_alerts(USER).await.unwrap();
+        open.iter().map(|row| row.alert.kind).collect::<Vec<_>>()
+    };
+
+    let refused = store.save_change(&lease, USER, &change).await;
+    assert_eq!(refused, Err(StoreError::Conflict));
+    assert_eq!(kinds().await, [AlertKind::LoginNeeded]);
+
+    let change = CopyChange {
+        setup: Some(&running),
+        ..change
+    };
+    for _ in 0..2 {
+        store.save_change(&lease, USER, &change).await.unwrap();
+    }
+    assert_eq!(kinds().await, [AlertKind::ExitNeeded]);
+    assert_eq!(store.open_alerts(USER).await.unwrap()[0].count, 1);
+    assert_eq!(store.copy(USER, &after.id).await, Ok(Some(after)));
+    assert_eq!(store.copy(USER, "next").await, Ok(Some(next)));
+}
+
+#[tokio::test]
+async fn an_exit_is_found_by_the_tag_and_the_id_of_its_orders() {
+    let (db, lease, _, copies) = with_copies("exit_by_order").await;
+    let store = &db.store;
+    let after = Copy {
+        tries: vec![exit_try(&["T1", "T2"], &[]), exit_try(&["T3"], &["B4"])],
+        ..copies[0].clone()
+    };
+    let change = CopyChange::new(&copies[0], &after);
+    store.save_change(&lease, USER, &change).await.unwrap();
+    let follower = &after.follower;
+    for name in ["T1", "T2", "T3", "B4"] {
+        let found = store.copy_by_order(USER, follower, &[name]).await.unwrap();
+        assert_eq!(found.as_ref(), Some(&after), "{name}");
+    }
+    let found = store.copy_by_order(USER, follower, &["T9", "B4"]).await;
+    assert_eq!(found, Ok(Some(after.clone())));
+    assert_eq!(store.copy_by_order(USER, follower, &["T9"]).await, Ok(None));
+    assert_eq!(store.copy_by_order("U2", follower, &["T1"]).await, Ok(None));
+    let other = account("G");
+    assert_eq!(store.copy_by_order(USER, &other, &["T1"]).await, Ok(None));
+}
+
+fn exit_try(tags: &[&str], ids: &[&str]) -> ExitTry {
+    let texts = |all: &[&str]| all.iter().map(|text| text.to_string()).collect();
+    ExitTry {
+        units: 75,
+        placed_units: 75,
+        sent_at: now(),
+        is_answered: true,
+        order_tags: texts(tags),
+        order_ids: texts(ids),
+        refusal: None,
+    }
+}

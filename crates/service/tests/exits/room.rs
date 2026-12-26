@@ -1,0 +1,272 @@
+//! The desk of the entry tests, with a feed that brings the orders and
+//! positions of all followers whenever the code waits.
+
+use std::future::pending;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::time::timeout;
+use tradinx::alerts::{AlertKind, SavedAlert};
+use tradinx::run::entries::{take_orders, take_positions};
+use tradinx::run::exits::{follow_exits, run_copies};
+use tradinx::run::Ctx;
+use tradinx::store::Store;
+use tradinx_cirrus::ExitOrder;
+use tradinx_core::{Copy, CopyKind, CopyState, Secret, Setup, Side};
+use tradinx_fake_cirrus::{FakeCirrus, FakeOrder, Recorded};
+
+use crate::desk::*;
+use crate::world::USER;
+
+/// Far longer than any test works.
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+const HOLDER: &str = "A";
+
+type Act = Box<dyn FnOnce(&FakeCirrus) + Send>;
+
+/// What happens each time the code waits.
+struct Feed {
+    ctx: Mutex<Option<Ctx>>,
+    fake: Arc<FakeCirrus>,
+    store: Store,
+    clock: crate::mongo::Clock,
+    followers: Vec<String>,
+    /// The feed brings nothing.
+    is_lost: AtomicBool,
+    /// Whoever waits now never goes on, as if the service had stopped.
+    is_dead: AtomicBool,
+    /// Each with the time at which it happens.
+    acts: Mutex<Vec<(chrono::DateTime<chrono::Utc>, Act)>>,
+}
+
+impl Feed {
+    async fn bring(&self) {
+        if self.is_dead.load(Ordering::SeqCst) {
+            pending::<()>().await;
+        }
+        let now = self.clock.now();
+        let due: Vec<Act> = {
+            let mut acts = self.acts.lock().unwrap();
+            let (due, later) = acts.drain(..).partition(|(at, _)| *at <= now);
+            *acts = later;
+            due.into_iter().map(|(_, act)| act).collect()
+        };
+        due.into_iter().for_each(|act| act(&self.fake));
+        self.store.take_lease(HOLDER, now).await.unwrap();
+        self.tell().await;
+    }
+
+    async fn tell(&self) {
+        let ctx = self.ctx.lock().unwrap().clone();
+        let Some(ctx) = ctx.filter(|_| !self.is_lost.load(Ordering::SeqCst)) else {
+            return;
+        };
+        for name in &self.followers {
+            let orders: Vec<_> = serde_json::from_str(&self.fake.order_rows(name)).unwrap();
+            let rows: Vec<_> = serde_json::from_str(&self.fake.position_rows(name)).unwrap();
+            take_positions(&ctx, &account(name), &rows);
+            take_orders(&ctx, &account(name), &orders, true).await;
+        }
+    }
+}
+
+pub struct Room {
+    pub desk: Desk,
+    feed: Arc<Feed>,
+}
+
+impl Room {
+    /// `name` must be different in each test.
+    pub async fn new(name: &str, followers: &[&str]) -> Room {
+        Room::with(name, setup(followers)).await
+    }
+
+    pub async fn with(name: &str, setup: Setup) -> Room {
+        Room::starting(name, setup, 0).await
+    }
+
+    /// The lead holds `lead_units` from before.
+    pub async fn starting(name: &str, setup: Setup, lead_units: i64) -> Room {
+        let followers = setup.followers.iter().map(|row| row.account.0.clone());
+        let followers = followers.collect();
+        let mut desk = Desk::starting(&format!("exits_{name}"), setup, lead_units).await;
+        let feed = Arc::new(Feed {
+            ctx: Mutex::default(),
+            fake: desk.world.fake.clone(),
+            store: desk.ctx.store.clone(),
+            clock: desk.world.db.clock.clone(),
+            followers,
+            is_lost: AtomicBool::new(false),
+            is_dead: AtomicBool::new(false),
+            acts: Mutex::default(),
+        });
+        let bringing = feed.clone();
+        desk.on_pause(move || {
+            let feed = bringing.clone();
+            async move { feed.bring().await }
+        });
+        *feed.ctx.lock().unwrap() = Some(desk.ctx.clone());
+        Room { desk, feed }
+    }
+
+    /// The followers of `name` hold `units` that the lead has bought.
+    pub async fn holding(name: &str, followers: &[&str], units: i64) -> Room {
+        let room = Room::new(name, followers).await;
+        room.open(units).await;
+        room
+    }
+
+    /// The lead buys, and the entries fill.
+    pub async fn open(&self, units: i64) {
+        self.desk.sent(units).await;
+        self.tell().await;
+        assert_eq!(self.desk.waiting().await, 0, "every entry has ended");
+        self.tell().await;
+    }
+
+    pub fn fake(&self) -> &FakeCirrus {
+        self.desk.fake()
+    }
+
+    /// The feed brings all orders and positions.
+    pub async fn tell(&self) {
+        self.feed.tell().await;
+    }
+
+    pub fn lose_feed(&self, is_lost: bool) {
+        self.feed.is_lost.store(is_lost, Ordering::SeqCst);
+    }
+
+    /// Whoever waits from now on never goes on.
+    pub fn stop_service(&self) {
+        self.feed.is_dead.store(true, Ordering::SeqCst);
+    }
+
+    /// Nothing of the feed is remembered, and nothing runs.
+    pub fn restart(&mut self) {
+        self.feed.is_dead.store(false, Ordering::SeqCst);
+        self.desk.restart();
+        *self.feed.ctx.lock().unwrap() = Some(self.desk.ctx.clone());
+    }
+
+    /// This happens when so many seconds have passed.
+    pub fn after(&self, seconds: i64, act: impl FnOnce(&FakeCirrus) + Send + 'static) {
+        let at = self.feed.clock.now() + chrono::TimeDelta::seconds(seconds);
+        self.feed.acts.lock().unwrap().push((at, Box::new(act)));
+    }
+
+    /// Runs copies to their end.
+    pub async fn run(&self, copies: &[Copy]) -> Vec<Copy> {
+        self.desk.renew_lease().await;
+        in_time(run_copies(&self.desk.ctx, copies)).await
+    }
+
+    /// The lead sells, and the copies of that run to their end.
+    pub async fn sell(&self, number: &str, units: i64) -> Vec<Copy> {
+        let copies = self.desk.lead(number, Side::Sell, units).await;
+        self.run(&copies).await
+    }
+
+    /// Follows the exits of all followers until none is open.
+    pub async fn follow_to_the_end(&self) {
+        let ends = async {
+            while !self.open_exits().await.is_empty() {
+                self.follow().await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        in_time(ends).await;
+    }
+
+    pub async fn follow(&self) {
+        self.desk.renew_lease().await;
+        for name in &self.feed.followers {
+            follow_exits(&self.desk.ctx, &account(name), true).await;
+        }
+    }
+
+    pub async fn open_exits(&self) -> Vec<Copy> {
+        let open = self.desk.ctx.store.open_copies(USER).await.unwrap();
+        let is_exit = |copy: &Copy| matches!(copy.kind, CopyKind::Exit { .. });
+        open.into_iter().filter(is_exit).collect()
+    }
+
+    /// The requests that exit positions.
+    pub fn exits(&self) -> Vec<Recorded> {
+        self.desk.requests_to("POST", "/v1/positions/exit")
+    }
+
+    pub fn refreshes(&self) -> usize {
+        let path = "/v1/portfolio/refresh";
+        self.desk.requests_to("POST", path).len()
+    }
+
+    /// The orders of a follower that sell.
+    pub fn sells(&self, follower: &str) -> Vec<FakeOrder> {
+        let orders = self.desk.orders_of(follower).into_iter();
+        orders.filter(|row| row.side == Side::Sell).collect()
+    }
+
+    pub fn position(&self, follower: &str) -> i64 {
+        let product = key(INSTRUMENT).product;
+        self.fake().position(follower, INSTRUMENT, product)
+    }
+
+    /// The user trades by hand, in the app of the broker.
+    pub fn by_hand(&self, follower: &str, side: Side, units: i64) {
+        let product = key(INSTRUMENT).product;
+        self.fake()
+            .lead_fill(follower, INSTRUMENT, product, side, units, PRICE);
+    }
+
+    /// This app exits something, and the copier does not know of it.
+    pub async fn exit_unseen(&self, name: &str, units: i64) {
+        let token = Secret::new(self.desk.world.newest_access());
+        let order = ExitOrder {
+            account: account("F1"),
+            instrument_token: key(INSTRUMENT).instrument,
+            product: key(INSTRUMENT).product,
+            quantity: units,
+        };
+        let sent = client(self.fake()).exit(&token, name, &order).await;
+        sent.unwrap();
+    }
+
+    pub async fn alerts(&self) -> Vec<SavedAlert> {
+        self.desk.ctx.store.open_alerts(USER).await.unwrap()
+    }
+
+    pub async fn alert_kinds(&self) -> Vec<AlertKind> {
+        let alerts = self.alerts().await;
+        alerts.iter().map(|row| row.alert.kind).collect()
+    }
+}
+
+pub async fn in_time<T>(work: impl std::future::Future<Output = T>) -> T {
+    let done = timeout(LONGEST_WAIT, work).await;
+    done.expect("the work never ended")
+}
+
+/// The numbers at the end of the keys.
+pub fn attempts(requests: &[Recorded]) -> Vec<String> {
+    let end = |request: &Recorded| {
+        let key = request.idempotency_key.clone().unwrap();
+        key[key.rfind('-').unwrap() + 1..].to_string()
+    };
+    requests.iter().map(end).collect()
+}
+
+/// The units that a request asks for.
+pub fn asked_units(requests: &[Recorded]) -> Vec<i64> {
+    let units = |request: &Recorded| {
+        let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+        body["quantity"].as_i64().unwrap()
+    };
+    requests.iter().map(units).collect()
+}
+
+/// State, units and filled units.
+pub fn end(copy: &Copy) -> (CopyState, i64, i64) {
+    (copy.state, copy.units, copy.filled_units)
+}

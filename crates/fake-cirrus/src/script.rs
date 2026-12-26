@@ -13,10 +13,11 @@ use crate::reply::{check_slice_reason, oauth_status_of, status_of};
 /// the first one given that fits it, and one that does not fit waits. A replay
 /// of a remembered key uses none.
 ///
-/// `DropAnswerAfterPlacing`, `SlowAnswer`, `HoldAnswer` and `RefuseTimes` fit
-/// a place, an exit or a cancel; `RefuseCancel` and `UnknownCancel` a cancel;
-/// `LoseTokens`, `HoldTokens`, `OddLife` and `RefuseTokens` a request for
-/// tokens; `CloseStream` a new stream; `OddSnapshot`, `GapInSnapshot` and
+/// `DropAnswerAfterPlacing`, `SlowAnswer`, `HoldAnswer`, `RefuseTimes` and
+/// `AskToWait` fit a place, an exit or a cancel; `RefuseCancel` and
+/// `UnknownCancel` a cancel; `LoseTokens`, `HoldTokens`, `OddLife` and
+/// `RefuseTokens` a request for tokens; `LoseRefresh` a refresh of the
+/// positions; `CloseStream` a new stream; `OddSnapshot`, `GapInSnapshot` and
 /// `NoSnapshotDone` a set of snapshots; the others a place or an exit. A code
 /// or reason that the API does not have panics.
 #[derive(Clone, Debug)]
@@ -29,11 +30,15 @@ pub enum Behaviour {
     HoldAnswer(Gate),
     /// Refuse this many requests with this error code. Nothing is done.
     RefuseTimes { code: &'static str, times: u32 },
+    /// Refuse this many requests with `rate_limited` and this wait.
+    AskToWait { wait: Duration, times: u32 },
     /// Read an instrument or an order book now, and answer when the gate is
     /// opened.
     HoldRead(Gate),
     /// Refuse this many of those reads with this error code.
     RefuseReads { code: &'static str, times: u32 },
+    /// This many refreshes are taken, and then nothing is read.
+    LoseRefresh { times: u32 },
     /// The orders stay open at the broker.
     RestUnfilled,
     /// Each order fills at most this many units and stays partly open.
@@ -85,6 +90,8 @@ pub enum Kind {
     Cancel,
     /// Of an instrument or an order book.
     Read,
+    /// Of the positions.
+    Refresh,
     Tokens,
     Stream,
     /// A set of snapshots, at the start of a stream or after a `resync`.
@@ -97,11 +104,13 @@ impl Behaviour {
             Behaviour::DropAnswerAfterPlacing
             | Behaviour::SlowAnswer(_)
             | Behaviour::HoldAnswer(_)
+            | Behaviour::AskToWait { .. }
             | Behaviour::RefuseTimes { .. } => matches!(kind, Kind::Order | Kind::Cancel),
             Behaviour::RefuseCancel { .. } | Behaviour::UnknownCancel { .. } => {
                 kind == Kind::Cancel
             }
             Behaviour::HoldRead(_) | Behaviour::RefuseReads { .. } => kind == Kind::Read,
+            Behaviour::LoseRefresh { .. } => kind == Kind::Refresh,
             Behaviour::LoseTokens
             | Behaviour::HoldTokens(_)
             | Behaviour::OddLife(_)
@@ -139,7 +148,9 @@ impl Behaviour {
 fn times_left(behaviour: &mut Behaviour) -> Option<&mut u32> {
     match behaviour {
         Behaviour::RefuseTimes { times, .. }
+        | Behaviour::AskToWait { times, .. }
         | Behaviour::RefuseReads { times, .. }
+        | Behaviour::LoseRefresh { times }
         | Behaviour::RefuseTokens { times, .. }
         | Behaviour::CloseStream { times, .. }
         | Behaviour::OddSnapshot { times } => Some(times),

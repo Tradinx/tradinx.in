@@ -10,6 +10,7 @@ mod entry;
 mod exit;
 mod exposure;
 mod fills;
+mod gone;
 mod held;
 mod layers;
 mod pnl;
@@ -22,7 +23,7 @@ mod types;
 pub use average::on_average_changed;
 pub use book::{Book, Exiting, Held, LeadOrder, LeadProgress, Planned, Waiting};
 pub use catch_up::{catch_up, CatchUp};
-pub use copy::{Copy, CopyKind, CopyState, Refused};
+pub use copy::{Copy, CopyKind, CopyState, ExitTry, Refused};
 pub use entry::{
     check_delay, check_entry, check_state, entry_lots, limit_price, Conditions, Exposure,
     SkipReason,
@@ -30,7 +31,10 @@ pub use entry::{
 pub use exit::{exit_units, Share};
 pub use exposure::is_within_maximum;
 pub use fills::{late_price, see, Fill, Seen};
-pub use held::{holds_other_side, on_copy_ended, on_copy_filled, on_late_fill, plan_exit};
+pub use gone::{on_units_gone, HoldsLess};
+pub use held::{
+    holds_other_side, on_copy_ended, on_copy_filled, on_late_fill, plan_exit, LateFill,
+};
 pub use layers::{Layer, Part};
 pub use pnl::{day_pnl, start_day};
 pub use secret::Secret;

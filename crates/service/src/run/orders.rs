@@ -67,7 +67,7 @@ fn side(side: OrderSide) -> Result<Side, OddOrder> {
     }
 }
 
-fn product(product: ProductCode) -> Result<Product, OddOrder> {
+pub(super) fn product(product: ProductCode) -> Result<Product, OddOrder> {
     match product {
         ProductCode::Mis => Ok(Product::Mis),
         ProductCode::Carryforward => Ok(Product::Carryforward),

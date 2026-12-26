@@ -55,6 +55,22 @@ impl FakeCirrus {
         self.world().streams.tell(user, || Out::Raw(text.into()));
     }
 
+    /// Cirrus reads the positions of this account only once more each time that
+    /// it is asked to. Until then it tells the ones of now.
+    pub fn lag_positions(&self, account: &str) {
+        self.world().lag_positions(account);
+    }
+
+    /// The positions of an account as Cirrus tells them now.
+    pub fn position_rows(&self, account: &str) -> String {
+        serde_json::to_string(&self.world().position_rows(account)).expect("JSON")
+    }
+
+    /// The order book of an account as Cirrus tells it now.
+    pub fn order_rows(&self, account: &str) -> String {
+        serde_json::to_string(&self.world().order_rows(account)).expect("JSON")
+    }
+
     /// The order as the API writes it now, to push it again later.
     pub fn order_row(&self, order_tag: &str) -> String {
         let world = self.world();

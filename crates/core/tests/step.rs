@@ -119,6 +119,7 @@ fn a_new_copy_leaves_the_service_fields_empty() {
         client_tag: None,
         order_ids: vec![],
         refused: vec![],
+        tries: vec![],
         filled_units: 0,
         average_price: None,
         attempt: 0,

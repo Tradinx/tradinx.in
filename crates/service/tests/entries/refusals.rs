@@ -1,7 +1,7 @@
 //! What Cirrus can say to a request, other than yes.
 
+use tradinx::alerts::AlertKind;
 use tradinx::run::entries::take_orders;
-use tradinx::run::NoticeKind;
 use tradinx_core::{Copy, CopyState, FollowerState, OrderState, SkipReason};
 use tradinx_fake_cirrus::{Behaviour, FakeAccount, Recorded};
 
@@ -272,7 +272,7 @@ async fn an_order_that_never_shows_up_is_unknown_after_60_seconds() {
     let unknown = desk.copy(&sent[0].id).await;
     assert_eq!(unknown.state, CopyState::Unknown);
     assert_eq!(desk.waiting().await, 0, "exits can go on");
-    let told = [(unknown.id, NoticeKind::UnknownResult)];
+    let told = [(unknown.id, AlertKind::UnknownResult)];
     assert_eq!(desk.told(), told);
     assert!(desk.reads() > 0, "the order book was read before");
     desk.follow_for(30).await;
@@ -330,7 +330,7 @@ async fn a_removed_access_ends_the_entries_and_is_passed_on() {
     assert_eq!(told.len(), 2);
     assert!(told
         .iter()
-        .all(|(_, kind)| *kind == NoticeKind::AccessRemoved));
+        .all(|(_, kind)| *kind == AlertKind::AccessRemoved));
     assert_eq!(desk.waiting().await, 0);
 }
 

@@ -17,7 +17,7 @@ use tradinx_core::{Copy, CopyKind, CopyState, Secret};
 use super::super::hours::Market;
 use super::super::ids::client_tag;
 use super::super::login::Login;
-use super::super::market::market_of;
+use super::super::market::{market_by_now, market_of};
 use super::super::Ctx;
 use super::check::Checked;
 use super::request::Request;
@@ -123,10 +123,10 @@ impl<'a> Sending<'a> {
     ) -> (Option<Prepared>, Vec<Copy>) {
         let (mut left, mut ended, mut wait) = (copies, Vec::new(), wait);
         while let Some(first) = left.first() {
-            let market = market_of(self.ctx, &first.key.instrument).await;
-            let market = market.as_ref();
+            let instrument = first.key.instrument.clone();
+            let market = market_of(self.ctx, &instrument).await;
             if !wait.is_zero() {
-                let (in_time, late) = self.check_all(left, market, wait).await;
+                let (in_time, late) = self.check_all(left, market.as_ref(), wait).await;
                 ended.extend(late);
                 left = copies_of(&in_time);
                 if left.is_empty() {
@@ -136,6 +136,8 @@ impl<'a> Sending<'a> {
             }
             match login.token(self.ctx).await {
                 Ok(token) => {
+                    let market = market_by_now(self.ctx, &instrument, market).await;
+                    let market = market.as_ref();
                     let (ready, late) = self.check_all(left, market, Duration::ZERO).await;
                     ended.extend(late);
                     let prepared = Prepared { token, ready };

@@ -50,7 +50,7 @@ impl Time {
         self.pass_by(Duration::from_secs(seconds));
     }
 
-    fn pass_by(&self, time: Duration) {
+    pub fn pass_by(&self, time: Duration) {
         self.clock.advance_by(TimeDelta::from_std(time).unwrap());
         *self.steady.lock().unwrap() += time;
         self.fake.pass_time(time);

@@ -166,3 +166,21 @@ async fn an_entry_that_gets_too_old_while_its_market_is_read_is_not_sent() {
     assert_eq!(sent[0].reason, Some(SkipReason::TooLate));
     assert_eq!(desk.requests().len(), 0);
 }
+
+/// The wait after a refusal ends when the first markets have closed. Now it
+/// matters which market it is, so Cirrus is asked again.
+#[tokio::test]
+async fn a_market_is_asked_for_again_when_it_begins_to_matter() {
+    let desk = desk_at("lookup_later", until(15, 30) - 1, MARKET_WAIT).await;
+    let code = "instruments_unavailable";
+    desk.fake()
+        .script(Behaviour::RefuseReads { code, times: 1 });
+    let code = "service_unavailable";
+    desk.fake()
+        .script(Behaviour::RefuseTimes { code, times: 1 });
+
+    let sent = desk.sent(75).await;
+
+    assert_eq!(states(&sent), [CopyState::Sent; 2]);
+    assert_eq!((desk.requests().len(), desk.lookups()), (2, 2));
+}

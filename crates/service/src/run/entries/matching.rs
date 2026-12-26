@@ -132,9 +132,12 @@ fn own_rows(copy: &Copy, orders: &[OrderData]) -> Vec<OrderData> {
         row.client_tag.as_deref() == Some(client_tag)
             || row.client_tag.is_none() && parent(row).is_some_and(|tag| tags.contains(tag))
     };
-    let newest = of_account()
-        .filter(is_own)
-        .fold(Vec::new(), |rows: Vec<OrderData>, row| with_row(&rows, row));
+    newest_rows(of_account().filter(is_own))
+}
+
+/// Each order once, and a split order either whole or in parts.
+pub fn newest_rows<'a>(rows: impl Iterator<Item = &'a OrderData>) -> Vec<OrderData> {
+    let newest = rows.fold(Vec::new(), |rows: Vec<OrderData>, row| with_row(&rows, row));
     // Until its first part arrives, a split order is still there as a whole.
     // Its units would count twice.
     let split: BTreeSet<&str> = newest.iter().filter_map(|row| parent(row)).collect();
@@ -207,24 +210,24 @@ fn unnamed<'a>(
     found.map(|row| row.order_tag.as_str())
 }
 
-fn filled_of(row: &OrderData) -> i64 {
+pub fn filled_of(row: &OrderData) -> i64 {
     row.filled_qty.max(0)
 }
 
 /// A filled order whose units have not all arrived is not over.
-fn is_over(row: &OrderData) -> bool {
+pub fn is_over(row: &OrderData) -> bool {
     let is_filled = row.state == OrderState::Filled;
     row.state.is_final() && (!is_filled || row.filled_qty >= row.quantity)
 }
 
-fn open_order(row: &OrderData) -> Option<OpenOrder> {
+pub fn open_order(row: &OrderData) -> Option<OpenOrder> {
     let order_id = row.order_id.clone().filter(|_| !row.state.is_final())?;
     let units = row.quantity - filled_of(row);
     Some(OpenOrder { order_id, units })
 }
 
 /// The price that the broker has said.
-fn price_of(row: &OrderData) -> Option<Decimal> {
+pub fn price_of(row: &OrderData) -> Option<Decimal> {
     row.average_price.filter(|price| *price > Decimal::ZERO)
 }
 

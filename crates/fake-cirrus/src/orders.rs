@@ -7,7 +7,7 @@ use serde::Serialize;
 use tradinx_core::OrderState;
 
 use crate::model::FakeOrder;
-use crate::reply::{failure, success, Reply};
+use crate::reply::{accepted, failure, success, Reply};
 use crate::rows::OrderRow;
 use crate::script::Behaviour;
 use crate::world::World;
@@ -167,6 +167,36 @@ pub fn books(
         accounts: accounts.collect(),
         missing: missing.collect(),
     }))
+}
+
+/// `POST /v1/portfolio/refresh`. With `is_lost` nothing comes of it.
+pub fn refresh(
+    world: &mut World,
+    user: &str,
+    query: &HashMap<String, String>,
+    is_lost: bool,
+) -> Result<Reply, Reply> {
+    if query.keys().any(|k| k != "account") {
+        return Err(failure("invalid_query", "unknown parameter", None));
+    }
+    let asked = query.get("account");
+    if let Some(account) = asked {
+        world.owned(user, account)?;
+    }
+    let all = world.accounts_of(user).filter(|row| row.can_trade());
+    let all = all.filter(|row| asked.is_none_or(|id| *id == row.id));
+    let all: Vec<String> = all.map(|row| row.id.clone()).collect();
+    for account in all.iter().filter(|_| !is_lost) {
+        world.read_again(account);
+    }
+    Ok(accepted(Refreshing {
+        requested: all.len(),
+    }))
+}
+
+#[derive(Serialize)]
+struct Refreshing {
+    requested: usize,
 }
 
 pub fn order(

@@ -1,6 +1,7 @@
 //! The TradinX service: settings, encryption, the database, the login and the
 //! copying of orders.
 
+pub mod alerts;
 pub mod clock;
 pub mod config;
 pub mod crypto;

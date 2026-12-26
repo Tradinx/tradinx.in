@@ -1,6 +1,6 @@
 //! Entries that turn up after they were given up.
 
-use tradinx::run::NoticeKind;
+use tradinx::alerts::AlertKind;
 use tradinx_core::{plan_exit, Copy, CopyKind, CopyState, FollowerState, LeadOrder, OrderState};
 use tradinx_core::{SetupState, Side};
 use tradinx_fake_cirrus::{Behaviour, Settlement};
@@ -26,7 +26,7 @@ async fn given_up(name: &str) -> (Desk, Copy, String) {
     desk.follow_for(60).await;
     let copy = desk.copy(&copies[0].id).await;
     assert_eq!(copy.state, CopyState::Unknown);
-    let told = [(copy.id.clone(), NoticeKind::UnknownResult)];
+    let told = [(copy.id.clone(), AlertKind::UnknownResult)];
     assert_eq!(desk.told(), told);
     let tag = desk.orders_of("F1")[0].order_tag.clone();
     (desk, copy, tag)
@@ -120,7 +120,7 @@ async fn a_late_fill_of_a_follower_that_does_not_copy_is_only_told() {
         desk.snapshot("F1").await;
         assert_eq!(desk.held("F1").await, 100, "{name}");
         assert_eq!(exits(&desk).await, []);
-        let told = [(copy.id, NoticeKind::LateFillNotExited)];
+        let told = [(copy.id, AlertKind::LateFillNotExited)];
         assert_eq!(desk.told(), told);
     }
 }

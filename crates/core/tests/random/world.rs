@@ -250,7 +250,7 @@ impl World {
             let before = held(&self.book, &entry.follower.0, &entry.key);
             self.has_lost |= before * entry.side.sign() < 0;
             let (price, one) = (Decimal::ONE_HUNDRED, Decimal::ONE);
-            self.book = on_late_fill(&self.book, &entry, total, price, one, today());
+            self.book = on_late_fill(&self.book, &entry, total, price, one, today()).book;
             self.model.fill_late(&entry, units);
             self.model.compare(&self.book)?;
             self.refused.insert(entry.follower.clone());

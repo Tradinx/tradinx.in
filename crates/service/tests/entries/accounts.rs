@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use tokio::time::timeout;
+use tradinx::alerts::AlertKind;
 use tradinx::run::entries::follow_entries;
-use tradinx::run::NoticeKind;
 use tradinx_core::CopyState;
 use tradinx_fake_cirrus::{Behaviour, FakeInstrument, Gate};
 
@@ -145,7 +145,7 @@ async fn two_calls_for_one_account_at_once_give_up_and_tell_once() {
     follow_twice_at_once(&desk, true).await;
 
     assert_eq!(desk.copy(&sent.id).await.state, CopyState::Unknown);
-    let told = [(sent.id, NoticeKind::UnknownResult)];
+    let told = [(sent.id, AlertKind::UnknownResult)];
     assert_eq!(desk.told(), told);
 }
 

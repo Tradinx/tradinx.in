@@ -1,0 +1,130 @@
+use rust_decimal_macros::dec;
+use tradinx_cirrus::{OrderSide, ProductCode, SplitFrom};
+use tradinx_core::ExitTry;
+
+use super::super::samples::exit;
+use super::*;
+
+fn order(tag: &str, units: i64, filled: i64) -> OrderData {
+    OrderData {
+        order_tag: tag.into(),
+        order_id: Some(format!("B-{tag}")),
+        client_tag: None,
+        partner_client_id: Some("app".into()),
+        split_from: None,
+        account: exit().follower,
+        instrument_token: exit().key.instrument,
+        instrument_type: None,
+        lot_size: Some(75),
+        side: OrderSide::Sell,
+        product: ProductCode::Mis,
+        quantity: units,
+        price: Decimal::ZERO,
+        state: match filled == units {
+            true => OrderState::Filled,
+            false => OrderState::Open,
+        },
+        filled_qty: filled,
+        average_price: Some(dec!(100)),
+        status_message: None,
+        broker_updated_at: None,
+        created_at: Default::default(),
+    }
+}
+
+/// Its one try gave these orders.
+fn sent(tags: &[&str], ids: &[&str], placed_units: i64) -> Copy {
+    let texts = |all: &[&str]| all.iter().map(|text| text.to_string()).collect();
+    Copy {
+        tries: vec![ExitTry {
+            units: 150,
+            placed_units,
+            is_answered: true,
+            order_tags: texts(tags),
+            order_ids: texts(ids),
+            ..ExitTry::default()
+        }],
+        ..exit()
+    }
+}
+
+#[test]
+fn only_orders_of_its_own_tries_count() {
+    let copy = sent(&["T1"], &["B-T2"], 150);
+    let rows = [
+        order("T1", 75, 75),
+        order("T2", 75, 25),
+        order("T3", 75, 75),
+    ];
+    let progress = progress(&copy, &rows);
+    assert_eq!((progress.filled_units, progress.is_finished), (100, false));
+    let open = OpenOrder {
+        order_id: "B-T2".into(),
+        units: 50,
+    };
+    assert_eq!(progress.open, [open]);
+}
+
+#[test]
+fn an_order_that_has_not_shown_up_is_waited_for() {
+    let copy = sent(&["T1", "T2"], &[], 150);
+    assert!(!progress(&copy, &[]).is_finished);
+    assert!(!progress(&copy, &[order("T1", 75, 75)]).is_finished);
+    let both = [order("T1", 75, 75), order("T2", 75, 75)];
+    assert!(progress(&copy, &both).is_finished);
+}
+
+/// The whole order is still known when its first part arrives.
+#[test]
+fn a_split_order_counts_once() {
+    let part = |tag: &str, units, filled| OrderData {
+        split_from: Some(SplitFrom {
+            order_id: Some("B-T1".into()),
+            order_tag: "T1".into(),
+            quantity: 150,
+        }),
+        ..order(tag, units, filled)
+    };
+    let copy = sent(&["T1"], &[], 150);
+    let first = [order("T1", 150, 75), part("T9", 75, 75)];
+    let progress_of = |rows: &[OrderData]| {
+        let progress = progress(&copy, rows);
+        (progress.filled_units, progress.is_finished)
+    };
+    assert_eq!(progress_of(&first), (75, false));
+    let all = [part("T1", 75, 75), part("T9", 75, 75)];
+    assert_eq!(progress_of(&all), (150, true));
+}
+
+/// A market order has the price 0. Counted like that, it would look like a very
+/// large loss until the broker says the price.
+#[test]
+fn a_missing_price_is_never_zero() {
+    let hidden = OrderData {
+        average_price: None,
+        ..order("T1", 75, 75)
+    };
+    let rows = [hidden, order("T2", 75, 75)];
+    let progress = progress(&sent(&["T1", "T2"], &[], 150), &rows);
+    assert!(!progress.is_priced);
+    assert_eq!(progress.average_price(dec!(90)), Some(dec!(95)));
+}
+
+#[test]
+fn a_stand_in_never_replaces_a_price() {
+    let copy = Copy {
+        filled_units: 75,
+        average_price: Some(dec!(110)),
+        ..sent(&["T1"], &[], 75)
+    };
+    let hidden = OrderData {
+        average_price: None,
+        ..order("T1", 75, 75)
+    };
+    let counted = |row| {
+        let progress = progress(&copy, &[row]);
+        updated(&copy, &progress, progress.average_price(dec!(90))).average_price
+    };
+    assert_eq!(counted(hidden), Some(dec!(110)));
+    assert_eq!(counted(order("T1", 75, 75)), Some(dec!(100)));
+}

@@ -7,7 +7,7 @@ use tradinx_core::{Product, Side};
 
 use crate::model::{FakeInstrument, FakeOrder};
 use crate::rows::product_name;
-use crate::world::World;
+use crate::world::{Positions, World};
 
 /// What one account holds of an instrument.
 #[derive(Clone, Debug, Default)]
@@ -107,8 +107,30 @@ impl World {
         self.positions.insert(key, before.with(order, units));
     }
 
+    /// The positions as Cirrus knows them, which can be older than the fills.
+    fn known_positions(&self, account: &str) -> &Positions {
+        let read = self.read_positions.get(account);
+        read.unwrap_or(&self.positions)
+    }
+
+    /// From now on Cirrus reads the positions of this account only when it is
+    /// asked to.
+    pub fn lag_positions(&mut self, account: &str) {
+        let now = self.positions.clone();
+        self.read_positions.insert(account.into(), now);
+    }
+
+    /// Reads the positions of an account from the broker, and tells them even
+    /// when nothing has changed.
+    pub fn read_again(&mut self, account: &str) {
+        if self.read_positions.contains_key(account) {
+            self.lag_positions(account);
+        }
+        self.tell_positions(account);
+    }
+
     pub fn position_rows<'a>(&'a self, account: &str) -> Vec<PositionRow<'a>> {
-        let all = self.positions.iter();
+        let all = self.known_positions(account).iter();
         let own = all.filter(|((owner, ..), _)| owner == account);
         let rows = own.filter_map(|((account, id, product), position)| {
             let instrument = self.instruments.get(id)?;
@@ -142,7 +164,7 @@ impl World {
 
     /// What an account holds, without what only moves with the price.
     pub fn holds(&self, account: &str) -> String {
-        let all = self.positions.iter();
+        let all = self.known_positions(account).iter();
         let own = all.filter(|((owner, ..), _)| owner == account);
         format!("{:?}", own.collect::<Vec<_>>())
     }

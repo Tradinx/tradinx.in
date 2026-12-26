@@ -1,5 +1,5 @@
 {
- "date": "2026-12-26",
+ "date": "2026-12-27",
  "error_statuses": {
   "access_denied": 400,
   "account_not_found": 404,
@@ -395,6 +395,31 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Success_OrderData"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/portfolio/refresh": {
+   "post": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "account",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Success_PortfolioRefresh"
         }
        }
       }
@@ -3202,6 +3227,34 @@
       "accepted",
       "rejected",
       "unknown"
+     ],
+     "type": "object"
+    },
+    "error": {
+     "type": "null"
+    },
+    "status": {
+     "$ref": "#/components/schemas/SuccessStatus"
+    }
+   },
+   "required": [
+    "status",
+    "data",
+    "error"
+   ],
+   "type": "object"
+  },
+  "Success_PortfolioRefresh": {
+   "properties": {
+    "data": {
+     "properties": {
+      "requested": {
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "requested"
      ],
      "type": "object"
     },

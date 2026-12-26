@@ -7,7 +7,7 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
     catch_up, on_copy_ended, on_late_fill, plan_exit, Book, CatchUp, Copy, CopyKind, CopyState,
-    Follower, FollowerState, PositionKey, Setup, SetupState, Share, Side,
+    Follower, FollowerState, HoldsLess, LateFill, PositionKey, Setup, SetupState, Share, Side,
 };
 use Side::{Buy, Sell};
 
@@ -28,6 +28,10 @@ fn lead_trades(book: &Book, id: &str, side: Side, units: i64) -> Book {
 }
 
 fn late(book: &Book, entry: &Copy, units: i64) -> Book {
+    late_fill(book, entry, units).book
+}
+
+fn late_fill(book: &Book, entry: &Copy, units: i64) -> LateFill {
     on_late_fill(book, entry, units, dec!(100), dec!(1), today())
 }
 
@@ -289,4 +293,59 @@ fn a_late_fill_counts_what_was_closed_since_its_own_entry() {
         assert_eq!(held_by_f(&book), 50, "first is late: {is_first_late}");
         assert_eq!(share_of(&book, "A"), dec!(50));
     }
+}
+
+/// At three times the size: the lead has 1 from before and sells 3, and the
+/// follower's sell of 6 is late. The lead buys 3, the follower buys 3, and then
+/// the 6 fill. They close the 3, and nothing buys those back.
+#[test]
+fn a_late_fill_says_when_the_follower_ends_with_less() {
+    let setup = setup(&[follower("F", times(dec!(3)))]);
+    let sold = step(&lead_holds(1), &setup, &order("A", Sell, 3));
+    let entry = sold.copies[0].clone();
+    assert_eq!((entry.side, entry.units), (Sell, 6));
+    let book = on_copy_ended(&sold.book, &entry.id);
+    let book = settle_all(&step(&book, &setup, &order("B", Buy, 3)));
+    assert_eq!(held_by_f(&book), 3);
+
+    let late = late_fill(&book, &entry, 6);
+
+    let less = HoldsLess {
+        side: Buy,
+        units: 0,
+        share: dec!(3),
+    };
+    assert_eq!(late.holds_less, Some(less));
+    let (book, exit) = exit_due(&late.book, &setup);
+    let (book, sent) = exited(&book, &exit);
+    assert_eq!((sent, held_by_f(&book)), (3, 0));
+}
+
+/// A part of what it held was still owed, and more than that is gone.
+#[test]
+fn only_units_that_were_rightly_held_count_as_less() {
+    let (book, entry) = given_up(100);
+    // The lead turned to short 30 and back to short 10. The last exit did not
+    // fill, so F holds 30 of which 20 are owed.
+    let setup = one_to_one();
+    let book = settle_all(&step(&book, &setup, &order("B", Sell, 130)));
+    let closed = step(&book, &setup, &order("C", Buy, 20));
+    let (planned, _) = plan_exit(&closed.book, &closed.copies[0]);
+    let book = on_copy_ended(&planned, &closed.copies[0].id);
+    assert_eq!(held_by_f(&book), -30);
+
+    assert_eq!(late_fill(&book, &entry, 20).holds_less, None);
+    let less = HoldsLess {
+        side: Sell,
+        units: 5,
+        share: dec!(10),
+    };
+    assert_eq!(late_fill(&book, &entry, 25).holds_less, Some(less));
+}
+
+#[test]
+fn a_late_fill_that_crosses_nothing_is_no_loss() {
+    let (book, entry) = given_up(100);
+    assert_eq!(late_fill(&book, &entry, 100).holds_less, None);
+    assert_eq!(late_fill(&book, &entry, 0).holds_less, None);
 }

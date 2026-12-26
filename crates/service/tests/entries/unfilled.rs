@@ -1,11 +1,12 @@
 //! Entries that do not fill, and how they end.
 
+use tradinx::alerts::AlertKind;
 use tradinx::run::entries::settle_entry;
-use tradinx::run::NoticeKind;
 use tradinx_core::{CopyState, FollowerState, Side, SkipReason};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::desk::*;
+use crate::world::USER;
 
 /// An entry that rests at the broker, and the tag of its order.
 async fn resting(name: &str, units: i64) -> (Desk, tradinx_core::Copy, String) {
@@ -130,7 +131,7 @@ async fn a_cancel_without_an_answer_reads_the_order_again() {
 
 #[tokio::test]
 async fn an_entry_that_cannot_be_cancelled_stays_and_is_told_once() {
-    let (mut desk, sent, _) = resting("cannot_cancel", 75).await;
+    let (mut desk, sent, tag) = resting("cannot_cancel", 75).await;
     for _ in 0..20 {
         let reason = "rate_limited";
         desk.fake().script(Behaviour::RefuseCancel { reason });
@@ -139,8 +140,12 @@ async fn an_entry_that_cannot_be_cancelled_stays_and_is_told_once() {
     assert_eq!(desk.cancels(), 3);
     assert_eq!(desk.told(), []);
     desk.follow_for(4).await;
-    let told = [(sent.id.clone(), NoticeKind::StillOpen)];
+    let told = [(sent.id.clone(), AlertKind::StillOpen)];
     assert_eq!(desk.told(), told);
+    let saved = desk.ctx.store.open_alerts(USER).await.unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].alert.kind, AlertKind::StillOpen);
+    assert!(saved[0].alert.text.contains("75 units of I1 in account F1"));
 
     desk.follow_for(60).await;
 
@@ -148,6 +153,12 @@ async fn an_entry_that_cannot_be_cancelled_stays_and_is_told_once() {
     assert_eq!(copy.state, CopyState::Sent, "it can still fill");
     assert_eq!((desk.waiting().await, desk.told().len()), (1, 0));
     assert!((5..=7).contains(&desk.cancels()), "{}", desk.cancels());
+
+    // It fills after all, and the alert ends with it.
+    desk.fake().fill(&tag, 75);
+    desk.snapshot("F1").await;
+    let saved = desk.ctx.store.open_alerts(USER).await.unwrap();
+    assert_eq!(saved, []);
 }
 
 /// The user stops the follower while its order is on the way.

@@ -255,6 +255,13 @@ pub struct Placed {
     pub results: Vec<SliceResult>,
 }
 
+/// `data` of a refresh.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Refreshing {
+    /// How many accounts are read again.
+    pub requested: u64,
+}
+
 /// `error` of an answer that is not a success.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ErrorBody {

@@ -25,7 +25,7 @@ const ORDER_ID: Parameter = ("order_id", "path", "string");
 /// The one body that is not sent as JSON.
 const TOKEN_PATH: &str = "/v1/oauth/token";
 
-const OPERATIONS: [Operation; 11] = [
+const OPERATIONS: [Operation; 12] = [
     (
         "get",
         "/.well-known/oauth-authorization-server",
@@ -100,6 +100,13 @@ const OPERATIONS: [Operation; 11] = [
         None,
         Some("Success_PortfolioResponse"),
         &[("kind", "path", "string"), ("account", "query", "string")],
+    ),
+    (
+        "post",
+        "/v1/portfolio/refresh",
+        None,
+        Some("Success_PortfolioRefresh"),
+        &[("account", "query", "string")],
     ),
     ("get", "/v1/stream", None, None, &[]),
 ];
@@ -190,8 +197,11 @@ impl Check<'_> {
         if name_of(body) != request {
             self.found.push(format!("{at}: request body changed"));
         }
-        let ok = &described["responses"]["200"]["content"]["application/json"]["schema"];
-        if name_of(ok) != answer {
+        let responses = &described["responses"];
+        // A refresh is only taken note of, which is a 202.
+        let ok = responses.get("200").or_else(|| responses.get("202"));
+        let ok = ok.map(|ok| &ok["content"]["application/json"]["schema"]);
+        if ok.and_then(name_of) != answer {
             self.found.push(format!("{at}: answer changed"));
         }
     }

@@ -2,6 +2,7 @@
 //!
 //! MongoDB must run as a replica set, because transactions need one.
 
+mod alerts;
 mod books;
 mod connections;
 mod copies;
@@ -27,16 +28,20 @@ use serde::de::DeserializeOwned;
 use tradinx_core::Secret;
 
 pub(crate) use connections::{Connection, Marks, SealedTokens};
+pub use copies::CopyChange;
 pub use error::StoreError;
 pub use lease::{Lease, LEASE_RENEW_EVERY};
 pub(crate) use logins::LoginRow;
 pub use steps::Saved;
 
+use alerts::AlertRow;
 use rows::{AccountRow, BookRow, CopyRow, FillRow, SetupRow};
 
 /// How long a single call may take, and how long MongoDB is looked for.
 const CALL_LIMIT: Duration = Duration::from_secs(3);
 const KEEP_FOR: Duration = Duration::from_secs(2 * 365 * 24 * 60 * 60);
+/// For alerts, once they are closed.
+const KEEP_ALERTS_FOR: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 
 #[derive(Clone)]
 pub struct Store {
@@ -80,6 +85,7 @@ impl Store {
     async fn make_collections(&self) -> Result<(), StoreError> {
         for name in [
             lease::COLLECTION,
+            "alerts",
             "books",
             "copies",
             "fills",
@@ -110,7 +116,12 @@ impl Store {
         let open = doc! { "user": 1, "state": 1, "created_at": 1 };
         let open = index(open, IndexOptions::default());
         self.copies().create_index(open).await?;
-        for field in ["copy.client_tag", "copy.fill_id"] {
+        for field in [
+            "copy.client_tag",
+            "copy.fill_id",
+            "copy.tries.order_tags",
+            "copy.tries.order_ids",
+        ] {
             let by_field = index(doc! { "user": 1, field: 1 }, IndexOptions::default());
             self.copies().create_index(by_field).await?;
         }
@@ -121,6 +132,7 @@ impl Store {
         let expiring = index(doc! { "created_at": 1 }, expiring);
         self.copies().create_index(expiring.clone()).await?;
         self.fills().create_index(expiring).await?;
+        self.make_alert_indexes().await?;
         let at_once = IndexOptions::builder().expire_after(Duration::ZERO).build();
         let at_its_time = index(doc! { "expires_at": 1 }, at_once);
         for name in [logins::LOGINS, logins::SESSIONS] {
@@ -128,6 +140,28 @@ impl Store {
             rows.create_index(at_its_time.clone()).await?;
         }
         Ok(())
+    }
+
+    async fn make_alert_indexes(&self) -> Result<(), StoreError> {
+        // One open alert per problem, also when it is raised twice at once.
+        let one_open = IndexOptions::builder()
+            .unique(true)
+            .partial_filter_expression(doc! { "is_open": true })
+            .build();
+        let same = doc! { "user": 1, "kind": 1, "account": 1, "key": 1 };
+        self.alerts().create_index(index(same, one_open)).await?;
+        let by_write = index(doc! { "user": 1, "write": 1 }, IndexOptions::default());
+        self.alerts().create_index(by_write).await?;
+        let expiring = IndexOptions::builder()
+            .expire_after(KEEP_ALERTS_FOR)
+            .build();
+        let expiring = index(doc! { "closed_at": 1 }, expiring);
+        self.alerts().create_index(expiring).await?;
+        Ok(())
+    }
+
+    fn alerts(&self) -> Collection<AlertRow> {
+        self.db.collection("alerts")
     }
 
     fn books(&self) -> Collection<BookRow> {

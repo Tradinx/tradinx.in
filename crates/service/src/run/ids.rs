@@ -37,6 +37,12 @@ pub fn entry_key(user: &str, fill_id: &str, attempt: u32) -> String {
     }
 }
 
+/// The key of an exit. `attempt` goes up only once it is clear what became of
+/// the try before.
+pub fn exit_key(user: &str, copy_id: &str, attempt: u32) -> String {
+    format!("{PREFIX}{}-x{attempt}", hash([user, copy_id]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,5 +64,9 @@ mod tests {
         assert_eq!(entry_key("U1", "F1", 2), format!("{first}2"));
         assert_ne!(entry_key("U2", "F1", 0), first);
         assert_ne!(entry_key("U1", "F2", 0), first);
+        let exit = exit_key("U1", "C1", 5);
+        assert_eq!(exit, format!("{}-x5", client_tag("U1", "C1")));
+        assert_ne!(exit_key("U1", "C1", 4), exit);
+        assert_ne!(exit_key("U2", "C1", 5), exit);
     }
 }

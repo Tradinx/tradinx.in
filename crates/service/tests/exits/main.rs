@@ -1,0 +1,34 @@
+//! Exits against the fake Cirrus and a real MongoDB. They need Docker.
+//!
+//! The time stands still until the code waits. Each wait also brings the feed.
+
+#[allow(dead_code)]
+#[path = "../login/browser.rs"]
+mod browser;
+#[allow(dead_code)]
+#[path = "../entries/desk.rs"]
+mod desk;
+mod endings;
+mod late;
+#[allow(dead_code)]
+#[path = "../store/mongo.rs"]
+mod mongo;
+mod order;
+mod positions;
+mod refusals;
+mod restart;
+mod room;
+mod unclear;
+#[allow(dead_code)]
+#[path = "../login/world.rs"]
+mod world;
+
+/// What the shared `mongo` needs from the test program.
+mod samples {
+    use chrono::{DateTime, Utc};
+
+    /// A Friday, 10:30 in India.
+    pub fn now() -> DateTime<Utc> {
+        "2027-01-15T05:00:00.123456789Z".parse().unwrap()
+    }
+}

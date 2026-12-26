@@ -34,6 +34,7 @@ PATHS = {
     "/v1/orders": ["post"],
     "/v1/orders/{order_id}": ["get", "delete"],
     "/v1/positions/exit": ["post"],
+    "/v1/portfolio/refresh": ["post"],
     "/v1/portfolio/{kind}": ["get"],
     "/v1/stream": ["get"],
 }
@@ -49,7 +50,7 @@ StreamErrorCode StreamHello StreamMissing StreamOrderUpdate StreamPortfolio
 StreamResync StreamSnapshot StreamSnapshotDone StreamSubscribe SuccessStatus
 Success_AccountList Success_AmendResult Success_ExitResult
 Success_InstrumentRow Success_OrderData Success_PlaceOrdersResponse
-Success_PortfolioResponse Success_UserProfile
+Success_PortfolioRefresh Success_PortfolioResponse Success_UserProfile
 """.split()
 DROPPED = ("description", "example", "examples", "title", "summary")
 
@@ -73,7 +74,7 @@ def operation(path, method):
     kept["responses"] = {
         code: answer
         for code, answer in found["responses"].items()
-        if code == "200"
+        if code in ("200", "202")
     }
     return clean(kept)
 

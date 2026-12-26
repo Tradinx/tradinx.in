@@ -9,6 +9,7 @@ use crate::book::{with_entry, Book, Held, Planned, Waiting};
 use crate::copy::{Copy, CopyKind};
 use crate::exit::{exit_units, share_left, Share};
 use crate::fills::{split, Fill};
+use crate::gone::{holds_less, HoldsLess};
 use crate::pnl::start_day;
 use crate::types::{AccountId, PositionKey, Side};
 
@@ -67,6 +68,14 @@ pub fn on_copy_filled(
     })
 }
 
+/// What an entry that filled after it had ended changes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LateFill {
+    pub book: Book,
+    /// Some when it closed units that the follower rightly held.
+    pub holds_less: Option<HoldsLess>,
+}
+
 /// The same for an entry that has ended in the book, for example because it did
 /// not show up. No exit waited for it, so units that the lead has closed since
 /// are not part of its share. They are owed at once: `catch_up` gives the exit.
@@ -79,11 +88,16 @@ pub fn on_late_fill(
     average_price: Decimal,
     multiplier: Decimal,
     day: NaiveDate,
-) -> Book {
+) -> LateFill {
     let total = (filled_units, average_price);
-    count_filled(book, copy, total, multiplier, day, |book, opens| {
-        book.still_held_of(&copy.id, opens)
-    })
+    let units = (filled_units - copy.filled_units).max(0);
+    let row = book.held_by(&copy.follower, &copy.key);
+    LateFill {
+        holds_less: row.and_then(|row| holds_less(row, copy.side, units)),
+        book: count_filled(book, copy, total, multiplier, day, |book, opens| {
+            book.still_held_of(&copy.id, opens)
+        }),
+    }
 }
 
 /// `total` is all that filled of the copy, and its average. `share` says how

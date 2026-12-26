@@ -26,6 +26,9 @@ pub struct Key {
     pub used_at: Duration,
 }
 
+/// By account, instrument and product.
+pub type Positions = BTreeMap<(String, String, Product), Position>;
+
 #[derive(Default)]
 pub struct World {
     tokens: Tokens,
@@ -34,7 +37,10 @@ pub struct World {
     pub accounts: BTreeMap<String, (String, FakeAccount)>,
     pub instruments: BTreeMap<String, FakeInstrument>,
     pub orders: Vec<FakeOrder>,
-    pub positions: BTreeMap<(String, String, Product), Position>,
+    pub positions: Positions,
+    /// The positions of accounts that Cirrus only reads when it is asked to, as
+    /// it has read them.
+    pub read_positions: BTreeMap<String, Positions>,
     pub keys: HashMap<(String, String), Key>,
     pub script: VecDeque<Behaviour>,
     pub requests: Vec<Recorded>,

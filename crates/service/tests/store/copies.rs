@@ -1,7 +1,7 @@
 use chrono::TimeDelta;
 use mongodb::bson::{doc, Document};
 use rust_decimal_macros::dec;
-use tradinx::store::{Lease, StoreError};
+use tradinx::store::{CopyChange, Lease, StoreError};
 use tradinx_core::{on_copy_filled, Book, Copy, CopyState, Setup, SetupState, Step};
 
 use crate::mongo::TestDb;
@@ -10,7 +10,7 @@ use crate::samples::{
 };
 
 /// A step with two copies is saved. Gives the book after it and one copy.
-async fn with_copies(name: &str) -> (TestDb, Lease, Book, Vec<Copy>) {
+pub async fn with_copies(name: &str) -> (TestDb, Lease, Book, Vec<Copy>) {
     let (db, lease, book) = turned_on(name).await;
     let first = step(&book, "f1", 15);
     save(&db, &lease, &first).await;
@@ -313,9 +313,13 @@ async fn a_late_fill_is_saved_with_its_exit_or_not_at_all() {
     let save_it = |setup: Setup| {
         let (changed, exit, after, lease) = (&changed, &exit, &after, &lease);
         async move {
-            let late =
-                store.save_late_fill(lease, USER, &setup, (entry, after), changed, Some(exit));
-            late.await
+            let change = CopyChange {
+                book: Some(changed),
+                setup: Some(&setup),
+                exit: Some(exit),
+                ..CopyChange::new(entry, after)
+            };
+            store.save_change(lease, USER, &change).await
         }
     };
 

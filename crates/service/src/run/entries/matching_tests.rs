@@ -34,6 +34,7 @@ fn entry(units: i64) -> Copy {
         client_tag: Some(TAG.into()),
         order_ids: vec![],
         refused: vec![],
+        tries: vec![],
         filled_units: 0,
         average_price: None,
         attempt: 0,

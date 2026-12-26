@@ -180,6 +180,14 @@ impl World {
         }
     }
 
+    /// Tells the positions of an account again, also when they are the same.
+    pub fn tell_positions(&mut self, account: &str) {
+        for name in ["units", "positions"] {
+            self.streams.told.remove(&format!("{name} of {account}"));
+        }
+        self.publish();
+    }
+
     fn is_news(&mut self, name: &str, now: &str) -> bool {
         self.streams.told.insert(name.into(), now.into()).as_deref() != Some(now)
     }

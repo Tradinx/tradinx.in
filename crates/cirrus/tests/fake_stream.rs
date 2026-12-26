@@ -13,7 +13,7 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
-use tradinx_cirrus::OrderData;
+use tradinx_cirrus::{CirrusError, OrderData};
 use tradinx_core::{AccountId, InstrumentId, OrderState, Product, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeAccount, FakeCirrus};
 
@@ -256,4 +256,63 @@ async fn a_stream_without_a_login_is_closed_after_5_seconds() {
     let start = tokio::time::Instant::now();
     assert_eq!(line.next().await, Err(4002));
     assert!(start.elapsed() > Duration::from_millis(4_900));
+}
+
+/// Cirrus can tell an old position after a fill. It reads the broker again when
+/// it is asked to, and tells the result even when nothing is new.
+#[tokio::test]
+async fn a_refresh_reads_the_positions_again() {
+    let fake = fake().await;
+    let mut line = Line::logged_in(&fake, TOKEN).await;
+    line.snapshots().await;
+    fake.lag_positions("L1");
+    lead_trades(&fake, Side::Buy, 75, dec!(100));
+    assert_eq!(line.message().await["type"], "order_update");
+    assert_eq!(fake.position_rows("L1"), "[]");
+
+    let cirrus = client(fake.url());
+    for _ in 0..2 {
+        let asked = cirrus.refresh(&token(), &AccountId("L1".into())).await;
+        asked.unwrap();
+        let told = line.message().await;
+        assert_eq!(
+            (&told["type"], &told["account"]),
+            (&"portfolio".into(), &"L1".into())
+        );
+        assert_eq!(told["data"][0]["net_qty"], 75);
+    }
+
+    fake.script(Behaviour::LoseRefresh { times: 1 });
+    lead_trades(&fake, Side::Sell, 75, dec!(100));
+    let asked = cirrus.refresh(&token(), &AccountId("L1".into())).await;
+    asked.unwrap();
+    assert!(fake.position_rows("L1").contains("\"net_qty\":75"));
+}
+
+#[tokio::test]
+async fn a_refresh_is_only_for_own_accounts_that_can_trade() {
+    let fake = fake().await;
+    let cirrus = client(fake.url());
+    let refresh = |name: &str| {
+        let account = AccountId(name.into());
+        let cirrus = cirrus.clone();
+        async move { cirrus.refresh(&token(), &account).await }
+    };
+    let unknown = refused(refresh("NOBODY").await.unwrap_err());
+    assert_eq!(unknown, (404, "account_not_found".into()));
+    fake.add_account(
+        USER,
+        FakeAccount {
+            status: "login_required",
+            ..FakeAccount::ready("L1")
+        },
+    );
+    let nothing = refresh("L1").await;
+    assert!(matches!(nothing, Err(CirrusError::NoAnswer(_))));
+    let sent = fake.requests().pop().unwrap();
+    assert_eq!(
+        (sent.path.as_str(), sent.idempotency_key),
+        ("/v1/portfolio/refresh", None)
+    );
+    assert_eq!(sent.query.as_deref(), Some("account=L1"));
 }

@@ -8,7 +8,7 @@ use tradinx_core::{Copy, CopyKind, CopyState, Refused, Secret, SkipReason};
 
 use super::super::ids::entry_key;
 use super::super::login::Login;
-use super::super::NoticeKind;
+use super::super::texts;
 use super::answer::{may_have_placed, text_of, Answer};
 use super::check::Checked;
 use super::count::count;
@@ -159,7 +159,7 @@ impl Sending<'_> {
     pub(super) async fn without_login(&self, copies: &[Copy]) -> Vec<Copy> {
         let ended = copies.iter().map(|copy| async move {
             let ended = skip(self.ctx, copy, SkipReason::LoginNeeded).await;
-            self.ctx.tell(&ended, NoticeKind::AccessRemoved);
+            self.ctx.raise(texts::access_removed(&ended)).await;
             ended
         });
         join_all(ended).await

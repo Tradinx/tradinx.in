@@ -9,7 +9,7 @@ use crate::results::{cancel_outcome, check_exit, complete};
 use crate::transport::{send, Call};
 use crate::wire::{
     exit_body, place_body, AccountList, AccountView, EntryOrder, ExitOrder, ExitResult,
-    InstrumentRow, OrderBooks, OrderData, Placed, Profile, SliceResult,
+    InstrumentRow, OrderBooks, OrderData, Placed, Profile, Refreshing, SliceResult,
 };
 
 /// The API of one Cirrus address. It holds no token: each call gets one.
@@ -173,6 +173,25 @@ impl Cirrus {
         let mut known = books.accounts.into_iter();
         let own = known.find(|book| book.account == *account);
         Ok(own.map(|book| book.data))
+    }
+
+    /// Asks Cirrus to read the positions of an account from the broker again.
+    /// The new ones come on the feed a few seconds later.
+    pub async fn refresh(&self, token: &Secret, account: &AccountId) -> Result<(), CirrusError> {
+        let mut url = self.url(&["v1", "portfolio", "refresh"])?;
+        url.query_pairs_mut().append_pair("account", &account.0);
+        let call = Call {
+            method: Method::POST,
+            url,
+            token,
+            key: None,
+            body: None,
+        };
+        let Refreshing { requested } = send(&self.http, call).await?;
+        match requested {
+            0 => Err(CirrusError::NoAnswer("no account is read again".into())),
+            _ => Ok(()),
+        }
     }
 
     /// `units` are those still open, which some brokers need. `Ok` means the

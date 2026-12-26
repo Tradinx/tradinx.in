@@ -7,9 +7,11 @@ use tradinx_core::{
     AccountId, Book, CatchUp, Copy, CopyState, FollowerState, Setup, SetupState, SkipReason,
 };
 
+use super::super::texts;
 use super::answer::merged;
 use super::matching::EntryProgress;
 use super::save::is_waiting;
+use crate::alerts::{AlertChanges, AlertKind, Solved};
 use crate::india;
 
 const PRICE_MOVED: &str = "Price moved";
@@ -34,9 +36,7 @@ pub struct Change {
     pub exit: Option<Copy>,
     /// True when more of it filled after it had ended.
     pub is_late: bool,
-    /// True when it filled after it had ended, for a follower that does not
-    /// copy any more, so no exit follows.
-    pub is_left_open: bool,
+    pub alerts: AlertChanges,
 }
 
 /// True when the entry is over. `Unknown` is not: its orders can still show up.
@@ -131,12 +131,28 @@ impl Situation<'_> {
             false => counted,
         };
         Change {
+            alerts: AlertChanges {
+                solved: self.solved(&after),
+                raised: Vec::new(),
+            },
             copy: after,
             book,
             exit: None,
             is_late: false,
-            is_left_open: false,
         }
+    }
+
+    /// Once its orders are known and over, nothing about them is open.
+    fn solved(&self, after: &Copy) -> Vec<Solved> {
+        if is_over(self.copy.state) || !is_over(after.state) {
+            return Vec::new();
+        }
+        vec![Solved {
+            kinds: vec![AlertKind::UnknownResult, AlertKind::StillOpen],
+            account: after.follower.clone(),
+            key: Some(after.key.clone()),
+            copy_id: Some(after.id.clone()),
+        }]
     }
 
     fn filled(&self, after: &Copy, average: Decimal) -> Book {
@@ -159,15 +175,28 @@ impl Situation<'_> {
     /// knew of these units. The exit for them is given here.
     fn late(&self, after: Copy, average: Decimal) -> Change {
         let (units, day) = (after.filled_units, india::day(self.now));
-        let book = on_late_fill(self.book, self.copy, units, average, self.multiplier, day);
+        let late = on_late_fill(self.book, self.copy, units, average, self.multiplier, day);
         // A second late fill can follow, so the units are in the ID.
         let id = format!("{}:late:{units}", after.id);
         let due = self.setup.map_or(CatchUp::Nothing, |setup| {
-            catch_up(&book, setup, &after.follower, &after.key, &id, self.now)
+            catch_up(
+                &late.book,
+                setup,
+                &after.follower,
+                &after.key,
+                &id,
+                self.now,
+            )
         });
-        let is_left_open = !self
-            .setup
-            .is_some_and(|setup| is_copying(setup, &after.follower));
+        let setup = self.setup;
+        let is_copying = setup.is_some_and(|setup| is_copying(setup, &after.follower));
+        let new_units = after.filled_units - self.copy.filled_units;
+        let less = late.holds_less.iter();
+        let raised = match is_copying {
+            true => less.map(|less| texts::holds_less(&after, less)).collect(),
+            false => vec![texts::left_open(&after, new_units)],
+        };
+        let book = late.book;
         let (book, exit) = match due {
             CatchUp::Exit(due) => (due.0, Some(due.1)),
             CatchUp::Nothing => (book, None),
@@ -176,11 +205,14 @@ impl Situation<'_> {
             CatchUp::Later => (book, None),
         };
         Change {
+            alerts: AlertChanges {
+                solved: self.solved(&after),
+                raised,
+            },
             copy: after,
             book: Some(book),
             exit,
             is_late: true,
-            is_left_open,
         }
     }
 }

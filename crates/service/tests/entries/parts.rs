@@ -1,8 +1,8 @@
 //! Entries that are more than one order.
 
 use rust_decimal_macros::dec;
+use tradinx::alerts::AlertKind;
 use tradinx::run::entries::take_orders;
-use tradinx::run::NoticeKind;
 use tradinx_core::CopyState;
 use tradinx_fake_cirrus::{Behaviour, FakeInstrument};
 
@@ -113,7 +113,7 @@ async fn units_that_never_add_up_are_given_up_after_60_seconds() {
     let copy = desk.copy(&sent[0].id).await;
     assert_eq!((copy.state, copy.filled_units), (CopyState::Unknown, 75));
     assert_eq!((desk.held("F1").await, desk.waiting().await), (75, 0));
-    let told = [(copy.id, NoticeKind::UnknownResult)];
+    let told = [(copy.id, AlertKind::UnknownResult)];
     assert_eq!(desk.told(), told);
 }
 

@@ -7,7 +7,9 @@ use rust_decimal_macros::dec;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tradinx_cirrus::wire::*;
-use tradinx_cirrus::{NOTHING_DONE, OUR_FAULT, RETRYABLE};
+use tradinx_cirrus::{
+    LOGIN_NEEDED, NOTHING_DONE, NO_SESSION, OUR_FAULT, RETRYABLE, RETRYABLE_SLICES,
+};
 use tradinx_core::{AccountId, InstrumentId, OrderState, Secret};
 
 use crate::check::Mode;
@@ -172,6 +174,7 @@ pub fn answers() -> Vec<Sample> {
         success("Success_OrderData", order),
         success("Success_PortfolioResponse", stream_samples::books),
         success("Success_AmendResult", amend),
+        success("Success_PortfolioRefresh", |_| Refreshing { requested: 1 }),
         success("Success_UserProfile", |_| Profile {
             username: "x".into(),
         }),
@@ -259,8 +262,16 @@ fn order_states() -> Vec<Value> {
 
 /// The codes the client decides by, from its own lists.
 fn codes() -> Vec<Value> {
-    let decided = ["order_not_found"];
-    values([&RETRYABLE[..], &NOTHING_DONE[..], &decided[..]].concat())
+    let decided = ["order_not_found", "already_flat", "idempotency_key_reused"];
+    values(
+        [
+            &RETRYABLE[..],
+            &NOTHING_DONE[..],
+            &LOGIN_NEEDED[..],
+            &decided[..],
+        ]
+        .concat(),
+    )
 }
 
 /// Every value of each enum we read or send.
@@ -296,7 +307,8 @@ pub fn enum_values() -> Vec<(&'static str, Vec<Value>)> {
         ("OrderType", values(["LIMIT"])),
         ("SnapshotKind", values([ORDERS, POSITIONS])),
         ("PortfolioKind", values([POSITIONS])),
-        ("SliceReason", values(["rate_limited", "stale_quote"])),
+        ("SliceReason", values(RETRYABLE_SLICES)),
+        ("SliceReason", values([NO_SESSION])),
         ("ErrorCode", codes()),
         ("OAuthErrorCode", values(OUR_FAULT)),
         (

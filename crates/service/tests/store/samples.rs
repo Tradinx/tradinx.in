@@ -4,8 +4,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 use rust_decimal_macros::dec;
 use tradinx::store::{Lease, Saved, StoreError};
 use tradinx_core::{
-    AccountId, Book, Copy, CopyKind, CopyState, Exiting, Fill, Follower, FollowerState, Held,
-    InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey, Product, Refused, Setup,
+    AccountId, Book, Copy, CopyKind, CopyState, ExitTry, Exiting, Fill, Follower, FollowerState,
+    Held, InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey, Product, Refused, Setup,
     SetupState, Share, Side, Size, SkipReason, Step, StillHeld, Waiting,
 };
 
@@ -167,6 +167,7 @@ pub fn copy(id: &str) -> Copy {
         client_tag: None,
         order_ids: Vec::new(),
         refused: Vec::new(),
+        tries: Vec::new(),
         filled_units: 0,
         average_price: None,
         attempt: 0,
@@ -195,6 +196,15 @@ pub fn full_copy(id: &str) -> Copy {
         message: Some("refused: $5 \u{20b9} \"margin\"".to_string()),
         client_tag: Some("tag-1".to_string()),
         order_ids: vec!["O1".to_string(), "O2".to_string()],
+        tries: vec![ExitTry {
+            units: 7,
+            placed_units: 7,
+            sent_at: now(),
+            is_answered: true,
+            order_tags: vec!["T2".to_string()],
+            order_ids: vec!["O3".to_string()],
+            refusal: Some("rate_limited".to_string()),
+        }],
         refused: vec![Refused {
             order_tag: Some("T1".to_string()),
             units: 7,

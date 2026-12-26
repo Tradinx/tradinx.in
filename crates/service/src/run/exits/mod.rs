@@ -1,0 +1,34 @@
+//! Exits: closing in each follower's account what its lead has closed.
+//!
+//! 1. `run_copies` takes the copies of a step. Per follower and position an
+//!    exit waits for the exits before it, and an entry waits for them too.
+//! 2. An exit first ends the entries before it, so that it is clear what is
+//!    held. Then its units are worked out, once.
+//! 3. It is sent, and sent again after a clear refusal, up to a limit. While it
+//!    is not clear what became of a request, only the same request is repeated.
+//! 4. When it ends, whatever is owed by then becomes the next exit.
+//! 5. `follow_exits` picks up exits that nobody runs, and looks for the orders
+//!    of those that nobody knows the end of. Call it every second, for each
+//!    account on its own.
+
+mod answer;
+mod ask;
+mod count;
+mod finish;
+mod follow;
+mod lanes;
+mod position;
+mod prepare;
+mod run;
+#[cfg(test)]
+mod samples;
+mod save;
+mod search;
+mod send;
+mod texts;
+mod watch;
+
+pub(super) use count::count_order;
+pub use follow::follow_exits;
+pub(super) use lanes::Lanes;
+pub use run::{run_copies, run_exit};

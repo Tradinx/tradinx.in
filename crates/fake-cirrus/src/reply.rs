@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -15,6 +16,8 @@ const RETRY_AFTER_MS: u64 = 1000;
 pub struct Reply {
     pub status: u16,
     pub body: String,
+    /// The wait that a refusal names.
+    retry_after_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -41,12 +44,22 @@ struct ErrorBody<'a> {
 }
 
 fn to_reply(status: u16, body: &impl Serialize) -> Reply {
-    match serde_json::to_string(body) {
-        Ok(body) => Reply { status, body },
-        Err(error) => Reply {
-            status: 500,
-            body: error.to_string(),
-        },
+    let (status, body) = match serde_json::to_string(body) {
+        Ok(body) => (status, body),
+        Err(error) => (500, error.to_string()),
+    };
+    Reply {
+        status,
+        body,
+        retry_after_ms: None,
+    }
+}
+
+/// Taken note of, and done later.
+pub fn accepted(data: impl Serialize) -> Reply {
+    Reply {
+        status: 202,
+        ..success(data)
     }
 }
 
@@ -88,6 +101,17 @@ pub fn check_slice_reason(reason: &str) {
 }
 
 pub fn failure(code: &str, message: &str, field: Option<&str>) -> Reply {
+    let wait = (code == "rate_limited").then_some(RETRY_AFTER_MS);
+    refusal(code, message, field, wait)
+}
+
+/// Asks the caller to come back after this long.
+pub fn limited(wait: Duration) -> Reply {
+    let wait = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+    refusal("rate_limited", "too many requests", None, Some(wait))
+}
+
+fn refusal(code: &str, message: &str, field: Option<&str>, wait: Option<u64>) -> Reply {
     let envelope = Failure {
         status: "error",
         data: (),
@@ -95,10 +119,13 @@ pub fn failure(code: &str, message: &str, field: Option<&str>) -> Reply {
             code,
             message,
             field,
-            retry_after_ms: (code == "rate_limited").then_some(RETRY_AFTER_MS),
+            retry_after_ms: wait,
         },
     };
-    to_reply(status_of(code), &envelope)
+    Reply {
+        retry_after_ms: wait,
+        ..to_reply(status_of(code), &envelope)
+    }
 }
 
 /// An answer of the login part, which has no envelope.
@@ -140,7 +167,8 @@ impl IntoResponse for Reply {
         );
         let mut response = (status, [json], self.body).into_response();
         if status == StatusCode::TOO_MANY_REQUESTS {
-            let seconds = HeaderValue::from(RETRY_AFTER_MS / 1000);
+            let wait = self.retry_after_ms.unwrap_or(RETRY_AFTER_MS);
+            let seconds = HeaderValue::from(wait.div_ceil(1000));
             response.headers_mut().insert(header::RETRY_AFTER, seconds);
         }
         response

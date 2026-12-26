@@ -60,7 +60,7 @@ impl Checked {
     }
 
     /// Whether the entry may be sent `wait` after `now`. `filled_at` is the time
-    /// of the lead's fill.
+    /// of the lead's fill. Without a wait this is the last look.
     pub fn allows(
         &self,
         filled_at: Option<DateTime<Utc>>,
@@ -71,7 +71,14 @@ impl Checked {
         // A time that does not exist is too late.
         let at = wait.and_then(|wait| now.checked_add_signed(wait));
         let at = at.ok_or(SkipReason::TooLate)?;
-        self.allows_at(filled_at, at)
+        self.allows_at(filled_at, at)?;
+        // It can become known during the wait.
+        let is_told_later = self.market.is_none() && at > now;
+        match is_told_later || is_open(self.market.as_ref(), Purpose::Entry, at) {
+            true => Ok(()),
+            // Cirrus could keep the order for the next day.
+            false => Err(SkipReason::TooLate),
+        }
     }
 
     fn allows_at(
@@ -95,11 +102,6 @@ impl Checked {
         if !is_within_maximum(book, copy, follower.max_lots) {
             return Err(SkipReason::MaxLots);
         }
-        check_delay(follower, filled_at, at)?;
-        match is_open(self.market.as_ref(), Purpose::Entry, at) {
-            true => Ok(()),
-            // Cirrus could keep the order for the next day.
-            false => Err(SkipReason::TooLate),
-        }
+        check_delay(follower, filled_at, at)
     }
 }
