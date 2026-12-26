@@ -5,57 +5,52 @@ use std::collections::{BTreeMap, BTreeSet};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
 use tradinx_core::{
-    AccountId, Book, Copy, CopyKind, CopyState, Follower, FollowerState, Held, LeadOrder,
-    PositionKey, Setup, SetupState, Size, Step,
+    AccountId, Book, Copy, CopyKind, CopyState, Follower, FollowerState, LeadOrder, PositionKey,
+    Setup, SetupState, Size, Step,
 };
 
 use crate::common::*;
 use crate::events::{Event, Tenths, FULL, INSTRUMENTS};
-
-/// Held units minus the shares: below 0 when the follower is ahead.
-pub fn owed(row: &Held) -> Decimal {
-    let shares: Decimal = row.shares.iter().map(|(_, units)| *units).sum();
-    Decimal::from(row.units.abs()) - shares
-}
+use crate::model::Model;
 
 /// The book and the copies that are not finished, like in the service.
 pub struct World {
     pub setup: Setup,
     pub book: Book,
+    model: Model,
     pub queue: Vec<Copy>,
     ids: BTreeSet<String>,
     /// Units of all entries, sent or skipped, per follower and lead order.
     entered: BTreeMap<(AccountId, String), i64>,
-    /// Units of the entries that filled, per follower and lead order.
-    pub filled: Vec<(AccountId, String, i64)>,
-    /// Followers and keys whose last exit did not fill completely.
-    pub unfilled: BTreeSet<(AccountId, PositionKey)>,
-    /// Followers that were stopped, or their setup off, at some time.
-    stopped: BTreeSet<AccountId>,
+    /// Followers and keys that may hold units after the lead went flat, until
+    /// the next lead fill of the key: the last exit did not fill completely, or
+    /// copying was off during the last fill.
+    excused: BTreeSet<(AccountId, PositionKey)>,
 }
 
 pub type Checked = Result<(), TestCaseError>;
 
 impl World {
-    pub fn new(setup: Setup, nets: &[i64]) -> World {
-        let positions: Vec<_> = INSTRUMENTS
-            .map(key)
-            .into_iter()
-            .zip(nets.to_vec())
-            .collect();
+    /// `nets` is what the lead held before the start, in lots of `lot` units.
+    pub fn new(setup: Setup, nets: [i64; 2], lot: i64) -> World {
+        let lots: Vec<_> = INSTRUMENTS.map(key).into_iter().zip(nets).collect();
+        let units = lots.iter().map(|(key, net)| (key.clone(), net * lot));
+        let positions: Vec<_> = units.collect();
         World {
             setup,
             book: Book::begin("S1", &[], &positions),
+            model: Model::new(&lots, lot),
             queue: Vec::new(),
             ids: BTreeSet::new(),
             entered: BTreeMap::new(),
-            filled: Vec::new(),
-            unfilled: BTreeSet::new(),
-            stopped: BTreeSet::new(),
+            excused: BTreeSet::new(),
         }
     }
 
-    pub fn turn(&mut self, event: &Event) {
+    /// Changes the states. A follower that copies no more loses its waiting
+    /// entries: the one that was sent keeps what filled, the ones behind an exit
+    /// were not sent yet.
+    pub fn turn(&mut self, event: &Event) -> Checked {
         if let Some(state) = &event.setup_turn {
             self.setup.state = state.clone();
         }
@@ -64,19 +59,30 @@ impl World {
                 follower.state = state.clone();
             }
         }
-        let followers = self.setup.followers.iter();
-        let idle = followers.filter(|follower| self.is_idle(&follower.account));
-        let idle: Vec<_> = idle.map(|follower| follower.account.clone()).collect();
-        self.stopped.extend(idle);
+        let idle = self.followers().into_iter().filter(|(_, is_idle)| *is_idle);
+        for (account, _) in idle {
+            let is_entry = |copy: &Copy| {
+                copy.follower == account && matches!(copy.kind, CopyKind::Entry { .. })
+            };
+            while let Some(place) = self.queue.iter().position(is_entry) {
+                let key = &self.queue[place].key;
+                let mut earlier = self.queue[..place].iter();
+                let is_behind = earlier.any(|copy| copy.follower == account && copy.key == *key);
+                let entry = if is_behind { 0 } else { event.filled.entry };
+                self.finish(place, Tenths { entry, exit: 0 })?;
+            }
+        }
+        Ok(())
     }
 
-    /// True while the follower is stopped or the setup is off.
-    pub fn is_idle(&self, account: &AccountId) -> bool {
-        let mut followers = self.setup.followers.iter();
-        let is_stopped = followers.any(|follower| {
-            follower.account == *account && follower.state == FollowerState::Stopped
+    /// Each follower, and if it is stopped or the setup is off.
+    fn followers(&self) -> Vec<(AccountId, bool)> {
+        let is_off = self.setup.state == SetupState::Off;
+        let followers = self.setup.followers.iter().map(|follower| {
+            let is_stopped = follower.state == FollowerState::Stopped;
+            (follower.account.clone(), is_stopped || is_off)
         });
-        is_stopped || self.setup.state == SetupState::Off
+        followers.collect()
     }
 
     /// An entry never passes the follower's size, over the whole order and for
@@ -109,10 +115,22 @@ impl World {
                 self.check_entry(&step, copy)?;
             }
         }
+        let followers = self.followers();
+        self.model.take(update, &followers, &step.copies)?;
+        if step.fill.is_some() {
+            for (account, is_idle) in followers {
+                let id = (account, update.key.clone());
+                if is_idle {
+                    self.excused.insert(id);
+                } else {
+                    self.excused.remove(&id);
+                }
+            }
+        }
         self.book = step.book;
         let pending = |copy: &Copy| copy.state == CopyState::Pending;
         self.queue.extend(step.copies.into_iter().filter(pending));
-        self.check_layers()
+        self.model.compare(&self.book)
     }
 
     /// Settles the oldest copy of the same follower and key as copy `pick`.
@@ -123,7 +141,12 @@ impl World {
         let picked = &self.queue[pick % self.queue.len()];
         let is_same = |copy: &Copy| copy.follower == picked.follower && copy.key == picked.key;
         let first = self.queue.iter().position(is_same).unwrap();
-        let copy = self.queue.remove(first);
+        self.finish(first, tenths)
+    }
+
+    /// Ends the copy at this place in the queue.
+    fn finish(&mut self, place: usize, tenths: Tenths) -> Checked {
+        let copy = self.queue.remove(place);
         let before = held(&self.book, &copy.follower.0, &copy.key);
         let is_exit = matches!(copy.kind, CopyKind::Exit { .. });
         let tenths = if is_exit { tenths.exit } else { tenths.entry };
@@ -133,16 +156,14 @@ impl World {
             let after = held(&self.book, &copy.follower.0, &copy.key);
             prop_assert!(units >= 0 && units <= before.abs());
             prop_assert_eq!(after, before - before.signum() * units);
-            let id = (copy.follower, copy.key);
+            self.model.settle_exit(&copy, sent, units)?;
             if units < sent {
-                self.unfilled.insert(id);
-            } else if sent > 0 {
-                self.unfilled.remove(&id);
+                self.excused.insert((copy.follower, copy.key));
             }
         } else {
-            self.filled.push((copy.follower, copy.lead_order_id, units));
+            self.model.settle_entry(&copy, units);
         }
-        self.check_owed()
+        self.model.compare(&self.book)
     }
 
     pub fn settle_after(&mut self, event: &Event) -> Checked {
@@ -173,38 +194,15 @@ impl World {
         rows
     }
 
+    /// A follower holds nothing on a side where the lead holds nothing.
     pub fn check_flat(&self) -> Checked {
+        let followers = self.followers();
         for id in self.settled() {
+            let is_idle = followers.contains(&(id.0.clone(), true));
             let units = held(&self.book, &id.0 .0, &id.1);
-            // A stopped follower, or one whose exit was refused, keeps units.
-            let is_kept = self.stopped.contains(&id.0) || self.unfilled.contains(&id);
-            let is_flat = net(&self.book, &id.1) == 0;
-            prop_assert!(!is_flat || units == 0 || is_kept, "holds {units}");
-        }
-        Ok(())
-    }
-
-    /// The layers of a key always add up to the lead's net.
-    fn check_layers(&self) -> Checked {
-        for key in INSTRUMENTS.map(key) {
-            let layers = self.book.lead_layers.iter();
-            let layers: Vec<_> = layers.filter(|layer| layer.key == key).collect();
-            prop_assert!(layers.iter().all(|layer| layer.units > 0));
-            let units: i64 = layers.iter().map(|layer| layer.units).sum();
-            prop_assert_eq!(units, net(&self.book, &key).abs());
-            let ids: BTreeSet<_> = layers.iter().map(|layer| &layer.order_id).collect();
-            prop_assert_eq!(ids.len(), layers.len());
-        }
-        Ok(())
-    }
-
-    /// Less than one lot is owed, unless an exit was refused or filled in part.
-    fn check_owed(&self) -> Checked {
-        for row in &self.book.held {
-            let id = (row.account.clone(), row.key.clone());
-            let owed = owed(row).round_dp(9);
-            let is_close = owed < Decimal::from(row.lot_size);
-            prop_assert!(is_close || self.unfilled.contains(&id), "owes {owed}");
+            let is_left = units.signum() != net(&self.book, &id.1).signum();
+            let is_kept = is_idle || self.excused.contains(&id);
+            prop_assert!(!is_left || units == 0 || is_kept, "holds {units}");
         }
         Ok(())
     }
@@ -229,7 +227,7 @@ pub fn play(
     check: fn(&World) -> Checked,
 ) -> Checked {
     for (update, event) in updates {
-        world.turn(event);
+        world.turn(event)?;
         world.take(update)?;
         if event.is_repeated {
             world.take(update)?;

@@ -5,8 +5,8 @@ mod common;
 use common::*;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    on_copy_ended, plan_exit, Book, FollowerState, LeadOrder, Setup, SetupState, Side, Size,
-    SkipReason,
+    on_copy_ended, plan_exit, Book, Copy, CopyKind, FollowerState, LeadOrder, Setup, SetupState,
+    Side, Size, SkipReason, Step,
 };
 use Side::{Buy, Sell};
 
@@ -39,6 +39,26 @@ fn after_each(book: &Book, setup: &Setup, orders: &[LeadOrder]) -> Vec<i64> {
         Some(held_by_f(book))
     });
     steps.collect()
+}
+
+/// The book after one lead order whose exit is refused.
+fn refused(book: &Book, setup: &Setup, order: &LeadOrder) -> Book {
+    let step = step(book, setup, order);
+    let next = |book: Book, copy: &Copy| match copy.kind {
+        CopyKind::Exit { .. } => settle_part(&book, copy, 0).0,
+        CopyKind::Entry { .. } => settle(&book, copy),
+    };
+    step.copies.iter().fold(step.book.clone(), next)
+}
+
+/// Side and units of each copy, sent one after the other.
+fn sent(step: &Step) -> Vec<(Side, i64)> {
+    let copies = step.copies.iter().scan(step.book.clone(), |book, copy| {
+        let (next, units, _) = settle_part(book, copy, 10);
+        *book = next;
+        Some((copy.side, units))
+    });
+    copies.collect()
 }
 
 /// The lead bought 10 with A and 10 with B. `is_copied` is false for the ones
@@ -257,4 +277,102 @@ fn closing_orders_in_turns_undo_what_was_copied() {
     ];
     let units = after_each(&lead_holds(2), &one_to_one(), &updates);
     assert_eq!(units, [8, 7, 6, 1, 0]);
+}
+
+/// F bought 3 with A. B sold 5 and F's exit was refused, so F is still 3 long
+/// and the lead is 2 short.
+fn left_long() -> Book {
+    let book = run(&lead_holds(0), &one_to_one(), &[done("A", Buy, 3)]);
+    let left = refused(&book, &one_to_one(), &done("B", Sell, 5));
+    assert_eq!((held_by_f(&left), net(&left, &key("I1"))), (3, -2));
+    left
+}
+
+#[test]
+fn a_refused_full_exit_is_tried_again_when_the_lead_goes_flat() {
+    let step = step(&left_long(), &one_to_one(), &done("C", Buy, 2));
+    assert_eq!(sent(&step), [(Sell, 3)]);
+    assert_eq!(held_by_f(&settle_all(&step)), 0);
+}
+
+#[test]
+fn a_full_exit_missed_while_stopped_comes_with_the_next_lead_fill() {
+    let book = run(&lead_holds(0), &one_to_one(), &[done("A", Buy, 3)]);
+    for idle in idle(&one_to_one()) {
+        let missed = run(&book, &idle, &[done("B", Sell, 5)]);
+        assert_eq!(held_by_f(&missed), 3);
+        let step = step(&missed, &one_to_one(), &done("C", Buy, 2));
+        assert_eq!(sent(&step), [(Sell, 3)]);
+    }
+}
+
+#[test]
+fn a_refused_full_exit_comes_before_the_next_entry_on_the_other_side() {
+    let step = step(&left_long(), &one_to_one(), &done("C", Sell, 1));
+    assert_eq!(sent(&step), [(Sell, 3), (Sell, 1)]);
+    let ids: Vec<_> = step.copies.iter().map(|copy| copy.id.as_str()).collect();
+    assert_eq!(ids, ["L:C:1:F:exit", "L:C:1:F:entry"]);
+    assert_eq!(held_by_f(&settle_all(&step)), -1);
+}
+
+#[test]
+fn a_full_exit_on_its_way_is_not_given_twice() {
+    let book = run(&lead_holds(0), &one_to_one(), &[done("A", Buy, 3)]);
+    let closing = step(&book, &one_to_one(), &done("B", Sell, 5));
+    assert_eq!(closing.copies.len(), 2);
+    // A second full exit would cancel B's entry, which still waits.
+    let more = step(&closing.book, &one_to_one(), &done("C", Sell, 1));
+    let ids: Vec<_> = more.copies.iter().map(|copy| copy.id.as_str()).collect();
+    assert_eq!(ids, ["L:C:1:F:entry"]);
+    assert_eq!(more.copies[0].reason, None);
+}
+
+#[test]
+fn the_end_of_an_old_order_does_not_repeat_a_full_exit() {
+    let setup = only(times(dec!(0.2)));
+    let orders = [done("Z", Buy, 10), order("A", Sell, 1)];
+    let book = run(&lead_holds(0), &setup, &orders);
+    let closing = step(&book, &setup, &done("C", Sell, 14));
+    assert_eq!(closing.copies.len(), 2);
+    let end = step(&closing.book, &setup, &done("A", Sell, 1));
+    assert_eq!(end.copies, vec![]);
+}
+
+#[test]
+fn an_entry_that_waits_on_the_other_side_still_gets_its_exit() {
+    let book = run(&lead_holds(0), &one_to_one(), &[done("A", Buy, 3)]);
+    let closing = step(&book, &one_to_one(), &done("B", Sell, 5));
+    // The exit of 3 long is on its way, and B's entry of 2 short waits behind it.
+    let flat = step(&closing.book, &one_to_one(), &done("C", Buy, 2));
+    assert_eq!((flat.copies.len(), flat.copies[0].side), (1, Buy));
+    let copies = closing.copies.iter().chain(&flat.copies);
+    let book = copies.fold(flat.book.clone(), |book, copy| settle(&book, copy));
+    assert_eq!(held_by_f(&book), 0);
+}
+
+#[test]
+fn a_refused_exit_is_tried_again_while_the_lead_sells_older_units() {
+    let book = run(&lead_holds(100), &one_to_one(), &[done("A", Buy, 2)]);
+    let owing = refused(&book, &one_to_one(), &done("B", Sell, 2));
+    assert_eq!(held_by_f(&owing), 2);
+    let step = step(&owing, &one_to_one(), &done("C", Sell, 99));
+    assert_eq!(sent(&step), [(Sell, 2)]);
+}
+
+#[test]
+fn a_share_without_a_layer_ends_when_nothing_is_held() {
+    let tenth = only(times(dec!(0.1)));
+    let orders = [done("A", Buy, 10), order("B", Sell, 1)];
+    let book = run(&lead_holds(100), &tenth, &orders);
+    let [stopped, _] = idle(&tenth);
+    let missed = run(&book, &stopped, &[done("C", Sell, 9)]);
+    let orders = [
+        done("D", Buy, 2),
+        done("E", Sell, 1),
+        done("F", Sell, 1),
+        done("G", Buy, 4),
+        done("H", Sell, 4),
+    ];
+    let units = after_each(&missed, &only(times(dec!(0.5))), &orders);
+    assert_eq!(units, [2, 1, 0, 2, 0]);
 }

@@ -283,11 +283,21 @@ fn entries_add_to_the_share_of_their_lead_order() {
 }
 
 #[test]
-fn an_exit_fill_leaves_the_shares_alone() {
-    let book = holding(row(5, dec!(100)));
-    let sold = fill_at(&book, &exit(Sell, part(5, 5)), 5, dec!(100));
-    assert_eq!(sold.held[0].units, 0);
-    assert_eq!(sold.held[0].shares, shares(&[("Z", 5)]));
+fn an_exit_fill_drops_only_shares_without_a_layer_and_only_at_zero() {
+    let lead = run(&lead_holds(0), &setup(&[]), &[order("Z", Buy, 5)]);
+    let book = Book {
+        held: vec![Held {
+            shares: shares(&[("Y", 2), ("Z", 3)]),
+            ..row(5, dec!(100))
+        }],
+        ..lead
+    };
+    let copy = exit(Sell, part(5, 5));
+    let part = fill_at(&book, &copy, 4, dec!(100));
+    assert_eq!(part.held[0].shares, book.held[0].shares);
+    let all = fill_at(&book, &copy, 5, dec!(100));
+    assert_eq!(all.held[0].units, 0);
+    assert_eq!(all.held[0].shares, shares(&[("Z", 3)]));
 }
 
 #[test]

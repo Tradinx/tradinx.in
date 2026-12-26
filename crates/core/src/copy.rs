@@ -41,6 +41,8 @@ pub struct Copy {
     pub follower: AccountId,
     pub key: PositionKey,
     pub kind: CopyKind,
+    /// The side of the follower's order. An exit goes against what the follower
+    /// holds, which is not always the side of the lead order.
     pub side: Side,
     /// 0 for an exit until `plan_exit` has worked it out.
     pub units: i64,

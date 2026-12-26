@@ -10,6 +10,9 @@ use crate::types::{AccountId, OrderState, PositionKey, Segment, Side};
 /// An order of the lead as its broker reports it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LeadOrder {
+    /// Must be unique for all time, because layers and shares outlive the day.
+    /// Brokers use their numbers again, so the service puts the India day of the
+    /// order in front of the broker's number.
     pub order_id: Option<String>,
     pub key: PositionKey,
     pub side: Side,
@@ -157,6 +160,8 @@ pub struct Exiting {
     pub copy_id: String,
     pub account: AccountId,
     pub key: PositionKey,
+    /// Sell when it closes a long position, buy for a short one.
+    pub side: Side,
     /// True when it exits everything.
     pub is_flat: bool,
 }

@@ -155,6 +155,7 @@ fn crossing_zero_gives_exit_then_entry() {
         copy_id: "L:A:5:F:exit".to_string(),
         account: account("F"),
         key: key("I1"),
+        side: Sell,
         is_flat: true,
     };
     assert_eq!(step.book.exiting, vec![exiting]);
@@ -370,14 +371,15 @@ fn a_limit_of_zero_is_skipped_as_no_price() {
     assert_eq!(step.book.waiting, vec![]);
 }
 
-// An old holding on the other side.
 #[test]
-fn an_entry_against_an_old_holding_is_refused() {
+fn an_old_holding_on_the_other_side_is_exited_before_the_entry() {
     let off = setup(&[stopped(f(times(dec!(1))))]);
     let book = run(&long(3), &off, &[order("A", Sell, 3)]);
     assert_eq!((held_by_f(&book), net(&book, &key("I1"))), (3, 0));
     let step = step(&book, &one_to_one(), &order("B", Sell, 2));
-    assert_eq!(reasons(&step), [Some(SkipReason::HoldsOtherSide)]);
+    assert_eq!(ids(&step), ["L:B:2:F:exit", "L:B:2:F:entry"]);
+    assert_eq!(reasons(&step), [None, None]);
+    assert_eq!(held_by_f(&settle_all(&step)), -2);
 }
 
 #[test]
@@ -389,8 +391,9 @@ fn a_reversal_waits_for_a_full_exit_from_an_earlier_step() {
     // The exit ends without a fill: the check before sending stops the entry.
     let rejected = on_copy_ended(&reversal.book, &closing.copies[0].id);
     assert!(holds_other_side(&rejected, &account("F"), &key("I1"), Sell));
-    let refused = step(&rejected, &setup, &order("C", Sell, 2));
-    assert_eq!(reasons(&refused), [Some(SkipReason::HoldsOtherSide)]);
+    // The next lead fill gives the exit again, before its own entry.
+    let again = step(&rejected, &setup, &order("C", Sell, 2));
+    assert_eq!(ids(&again), ["L:C:2:F:exit", "L:C:2:F:entry"]);
 }
 
 fn at_most(max_lots: u32) -> tradinx_core::Setup {
@@ -611,12 +614,11 @@ fn a_waiting_entry_gets_an_exit_only_for_its_own_order() {
 
 #[test]
 fn a_close_from_before_the_start_makes_no_copy() {
-    let updates = [order("Z", Buy, 2), ended(order("A", Sell, 2))];
-    let first = step(&lead_holds(10), &one_to_one(), &updates[0]);
-    let closing = step(&settle_all(&first), &one_to_one(), &updates[1]);
-    // The exit is refused, so the follower still holds 2.
-    let refused = on_copy_ended(&closing.book, &closing.copies[0].id);
-    let step = step(&refused, &one_to_one(), &order("B", Sell, 5));
+    let bought = run(&lead_holds(10), &one_to_one(), &[order("Z", Buy, 2)]);
+    let off = setup(&[stopped(f(times(dec!(1))))]);
+    let missed = run(&bought, &off, &[order("A", Sell, 2)]);
+    // The follower owes nothing: it missed the close of Z.
+    let step = step(&missed, &one_to_one(), &order("B", Sell, 5));
     assert_eq!((held_by_f(&step.book), step.copies), (2, vec![]));
 }
 

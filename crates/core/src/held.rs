@@ -19,6 +19,27 @@ pub fn holds_other_side(book: &Book, account: &AccountId, key: &PositionKey, sid
     units_against(book, account, key, side) > 0
 }
 
+/// The side of an order that would close what the account holds. None when it
+/// holds nothing.
+pub(crate) fn closing_side(book: &Book, account: &AccountId, key: &PositionKey) -> Option<Side> {
+    let sides = [Side::Buy, Side::Sell];
+    let mut closing = sides.into_iter();
+    closing.find(|side| holds_other_side(book, account, key, *side))
+}
+
+/// True when earlier closes left enough owed for an exit of `side`.
+pub(crate) fn owes_an_exit(
+    book: &Book,
+    account: &AccountId,
+    key: &PositionKey,
+    side: Side,
+    lot_size: i64,
+) -> bool {
+    let held = units_against(book, account, key, side);
+    let kept = book.held_by(account, key).map_or(Decimal::ZERO, shares_sum);
+    exit_units(held, kept, lot_size, false) > 0
+}
+
 /// Held units that an order of `side` would close, without their sign.
 fn units_against(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> i64 {
     let units = book.held_by(account, key).map_or(0, |row| row.units);
@@ -52,6 +73,10 @@ pub fn on_copy_filled(
     let closed = closed(&row, copy.side, closes, price, multiplier);
     match copy.kind {
         CopyKind::Exit { .. } if closes == 0 => book,
+        CopyKind::Exit { .. } if closed.units == 0 => {
+            let shares = shares_with_layers(&book, &closed);
+            book.with_held(Held { shares, ..closed })
+        }
         CopyKind::Exit { .. } => book.with_held(closed),
         CopyKind::Entry { .. } => {
             // Shares of the old side end with it.
@@ -85,7 +110,12 @@ pub fn on_copy_ended(book: &Book, copy_id: &str) -> Book {
 /// - Copies are sent in the order they were given.
 /// - An exit is finished before the next exit is planned or a later entry is
 ///   sent. Otherwise the same units could be sold twice.
-/// - Entries from before the exit are settled first, later ones are not.
+/// - Before this is called, waiting entries that were given before this exit are
+///   settled: those of the lead orders in `share.parts`, or all of the key when
+///   the exit is `is_flat`. This does not depend on the units it then gives.
+///   Settled means filled, or cancelled with what filled counted.
+/// - Entries of other lead orders go on waiting, and so do entries that were
+///   given after this exit, also those of the same update.
 ///
 /// 0 units means nothing to send. Call `on_copy_ended` then too.
 pub fn plan_exit(book: &Book, copy: &Copy) -> (Book, i64) {
@@ -167,6 +197,17 @@ fn shares_left(shares: &[(String, Decimal)], share: &Share) -> Vec<(String, Deci
         Some((id.clone(), units))
     });
     left.collect()
+}
+
+/// The row's shares without those of orders that have no units in the lead's
+/// position any more. Closes missed while copying was off leave such shares.
+fn shares_with_layers(book: &Book, row: &Held) -> Vec<(String, Decimal)> {
+    let has_layer = |order_id: &str| {
+        let mut layers = book.lead_layers.iter();
+        layers.any(|layer| layer.key == row.key && layer.order_id == order_id)
+    };
+    let shares = row.shares.iter().filter(|(id, _)| has_layer(id));
+    shares.cloned().collect()
 }
 
 /// Units the row should still hold, over all lead orders.

@@ -9,7 +9,7 @@ use crate::copy::{Copy, CopyKind, CopyState};
 use crate::entry::{check_entry, entry_lots, limit_price, Conditions, Exposure, SkipReason};
 use crate::exit::Share;
 use crate::fills::{late_price, see, Fill, Seen};
-use crate::held::{close_unheld_shares, holds_other_side};
+use crate::held::{close_unheld_shares, closing_side, holds_other_side, owes_an_exit};
 use crate::setup::{Follower, FollowerState, Setup, SetupState};
 use crate::types::{AccountId, PositionKey, Side};
 
@@ -26,6 +26,11 @@ pub struct Step {
 
 /// Takes one update of a lead order. The same update again gives an equal book
 /// and no copies.
+///
+/// When a follower is stopped or the setup is turned off, its waiting entries
+/// are cancelled, what filled is counted and `on_copy_ended` is called, all
+/// before the next lead update. An entry that fills later could end up on a
+/// side the lead has left in the meantime.
 pub fn on_lead_order(
     book: &Book,
     setup: &Setup,
@@ -124,25 +129,27 @@ impl<'a> Update<'a> {
         self.setup.state != SetupState::Off && follower.state != FollowerState::Stopped
     }
 
-    /// Adds the follower's exit, when the lead closed something it may hold.
-    /// Without an exit, a follower that holds nothing still loses its share.
+    /// Adds the follower's exit, when there is one. Without an exit, a follower
+    /// that holds nothing still loses its share of what was closed.
     fn exit(&self, step: Step, follower: &Follower) -> Step {
-        let Some(share) = self.share() else {
-            return step;
-        };
-        if !self.is_copying(follower) || !self.is_exit_due(&step.book, follower, &share) {
-            let book = match self.fill {
-                Some(fill) => close_unheld_shares(&step.book, &follower.account, fill, &share),
-                None => step.book.clone(),
+        let account = &follower.account;
+        let Some((side, share)) = self.exit_due(&step.book, follower) else {
+            let book = match (self.fill, self.closed()) {
+                (Some(fill), Some(share)) => close_unheld_shares(&step.book, account, fill, &share),
+                _ => step.book.clone(),
             };
             return Step { book, ..step };
-        }
+        };
         let is_flat = share.is_flat;
-        let copy = self.copy(follower, "exit", CopyKind::Exit { share }, 0);
+        let copy = Copy {
+            side,
+            ..self.copy(follower, "exit", CopyKind::Exit { share }, 0)
+        };
         let row = Exiting {
             copy_id: copy.id.clone(),
-            account: follower.account.clone(),
+            account: account.clone(),
             key: self.order.key.clone(),
+            side,
             is_flat,
         };
         let book = Book {
@@ -152,9 +159,42 @@ impl<'a> Update<'a> {
         with_copy(step, book, copy)
     }
 
+    /// The side of the follower's exit and what it is for. At most one per
+    /// update.
+    fn exit_due(&self, book: &Book, follower: &Follower) -> Option<(Side, Share)> {
+        if !self.is_copying(follower) {
+            return None;
+        }
+        self.left_behind(book, follower).or_else(|| {
+            let closed = self.closed();
+            let share = closed.filter(|share| self.is_due_for(book, follower, share))?;
+            Some((self.order.side, share))
+        })
+    }
+
+    /// A full exit for a follower that holds units on a side where the lead
+    /// has nothing after this fill. There is none while one is on its way: a
+    /// second one would also end the entries that wait behind the first.
+    fn left_behind(&self, book: &Book, follower: &Follower) -> Option<(Side, Share)> {
+        let (account, key) = (&follower.account, &self.order.key);
+        let fill = self.fill?;
+        let side = closing_side(book, account, key)?;
+        let is_left = self.has_left(side) && !is_leaving(book, account, key, side);
+        let share = Share {
+            parts: fill.parts.clone(),
+            is_flat: true,
+        };
+        is_left.then_some((side, share))
+    }
+
+    /// True when the lead holds nothing that an order of `side` would close.
+    fn has_left(&self, side: Side) -> bool {
+        self.net * side.sign() >= 0
+    }
+
     /// What this update closed. An order that ends without a fill closes
     /// nothing more, but may still owe its one lot.
-    fn share(&self) -> Option<Share> {
+    fn closed(&self) -> Option<Share> {
         let parts = match self.fill {
             Some(fill) if fill.closes > 0 => fill.parts.clone(),
             None if self.progress.closed_units > 0 => Vec::new(),
@@ -162,18 +202,21 @@ impl<'a> Update<'a> {
         };
         Some(Share {
             parts,
-            is_flat: self.net * self.order.side.sign() >= 0,
+            is_flat: self.has_left(self.order.side),
         })
     }
 
     /// True when the follower may have to exit for what this update closed: it
-    /// holds units, or an entry that still waits was for the closed units.
-    fn is_exit_due(&self, book: &Book, follower: &Follower, share: &Share) -> bool {
-        let (account, key) = (&follower.account, &self.order.key);
-        let is_holding = holds_other_side(book, account, key, self.order.side);
+    /// has a part in it or still owes an exit, or an entry that waits was for
+    /// the closed units.
+    fn is_due_for(&self, book: &Book, follower: &Follower, share: &Share) -> bool {
+        let (account, key, side) = (&follower.account, &self.order.key, self.order.side);
+        let is_holding = holds_other_side(book, account, key, side);
         if self.fill.is_none() {
             let planned = book.planned_for(account, self.order_id);
-            return is_holding && planned.has_closed && planned.exit_units == 0;
+            let is_leaving = share.is_flat && is_leaving(book, account, key, side);
+            let has_closed = planned.has_closed && planned.exit_units == 0;
+            return is_holding && has_closed && !is_leaving;
         }
         let mut waiting = book.waiting.iter();
         let is_waiting = waiting.any(|row| {
@@ -181,7 +224,9 @@ impl<'a> Update<'a> {
             let is_for = share.is_flat || parts.any(|part| part.order_id == row.lead_order_id);
             row.account == *account && row.key == *key && is_for
         });
-        is_waiting || is_holding && (share.is_flat || !share.parts.is_empty())
+        let is_part = share.is_flat || !share.parts.is_empty();
+        let is_owing = || owes_an_exit(book, account, key, side, self.lot_size);
+        is_waiting || is_holding && (is_part || is_owing())
     }
 
     /// Adds the follower's entry, or the reason why there is none.
@@ -310,13 +355,16 @@ impl<'a> Update<'a> {
     }
 }
 
+/// True while a full exit of `side` is on its way.
+fn is_leaving(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> bool {
+    let mut exiting = book.exiting.iter();
+    exiting.any(|row| row.is_flat && row.side == side && row.account == *account && row.key == *key)
+}
+
 /// What counts against a new entry of `side`. While a full exit of the key is
 /// on its way, the units on the other side are as good as gone.
 fn exposure(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> Exposure {
-    let is_leaving = book
-        .exiting
-        .iter()
-        .any(|row| row.is_flat && row.account == *account && row.key == *key);
+    let is_leaving = is_leaving(book, account, key, side);
     let counts =
         |row_key: &PositionKey, sign: i64| !(is_leaving && row_key == key && sign == -side.sign());
     let held = book

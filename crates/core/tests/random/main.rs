@@ -4,6 +4,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 mod events;
+mod model;
 mod world;
 
 use std::collections::BTreeMap;
@@ -12,7 +13,7 @@ use common::*;
 use events::*;
 use proptest::prelude::*;
 use rust_decimal::Decimal;
-use tradinx_core::{AccountId, Book, LeadOrder, PositionKey, Side, Size};
+use tradinx_core::{AccountId, Book, Held, LeadOrder, Side, Size};
 use world::*;
 use Side::{Buy, Sell};
 
@@ -26,79 +27,6 @@ fn config() -> ProptestConfig {
         failure_persistence: None,
         ..default
     }
-}
-
-/// Units of one lead order in the lead's position.
-fn layer(book: &Book, order_id: &str) -> i64 {
-    let mut layers = book.lead_layers.iter();
-    let found = layers.find(|layer| layer.order_id == order_id);
-    found.map_or(0, |layer| layer.units)
-}
-
-/// Exact units per follower and lead order.
-type Shares = BTreeMap<(AccountId, String), Decimal>;
-
-/// The shares after the lead went from one book to the next: each one shrinks
-/// like the lead's layer of that order. A follower that is stopped, or whose
-/// setup is off, keeps its shares while it holds units.
-fn cut(shares: &Shares, world: &World, before: &Book, key: &PositionKey) -> Shares {
-    let lead = net(before, key).signum();
-    let is_flat = net(&world.book, key).signum() != lead;
-    let left = shares.iter().map(|((account, order_id), share)| {
-        let units = held(before, &account.0, key);
-        let is_kept = units != 0 && (world.is_idle(account) || units.signum() != lead);
-        let (now, then) = (layer(&world.book, order_id), layer(before, order_id));
-        let share = match () {
-            _ if is_kept => *share,
-            _ if is_flat => Decimal::ZERO,
-            _ if now < then => *share * Decimal::from(now) / Decimal::from(then),
-            _ => *share,
-        };
-        ((account.clone(), order_id.clone()), share)
-    });
-    left.collect()
-}
-
-/// True when the follower left the side it held, and the lead holds nothing on
-/// that side either. Its shares there are over. This happens late when the
-/// lead left while copying was off, and one of its orders ends after that.
-fn has_left_too(world: &World, before: &Book, account: &AccountId, key: &PositionKey) -> bool {
-    let side = held(before, &account.0, key).signum();
-    let now = held(&world.book, &account.0, key).signum();
-    side != 0 && now != side && net(&world.book, key).signum() != side
-}
-
-/// Settles all copies after each update and follows the exact shares apart
-/// from the book. What a follower holds is always less than one lot away from
-/// them. After a refused exit it may hold more, but never less.
-fn play_shares(world: &mut World, updates: &[(LeadOrder, Event)]) -> Checked {
-    let mut shares = [Shares::new(), Shares::new()];
-    for (update, event) in updates {
-        world.turn(event);
-        let before = world.book.clone();
-        world.take(update)?;
-        let place = INSTRUMENTS.iter().position(|name| key(name) == update.key);
-        let shares = &mut shares[place.unwrap()];
-        *shares = cut(shares, world, &before, &update.key);
-        while !world.queue.is_empty() {
-            world.settle(0, event.filled)?;
-        }
-        shares.retain(|(account, _), _| !has_left_too(world, &before, account, &update.key));
-        for (account, order_id, units) in std::mem::take(&mut world.filled) {
-            *shares.entry((account, order_id)).or_default() += Decimal::from(units);
-        }
-        for follower in &world.setup.followers {
-            let id = (follower.account.clone(), update.key.clone());
-            let own = shares.iter().filter(|((account, _), _)| *account == id.0);
-            let share: Decimal = own.map(|(_, share)| *share).sum();
-            let held = held(&world.book, &id.0 .0, &id.1).abs();
-            let gap = (Decimal::from(held) - share).round_dp(9);
-            let lot = Decimal::from(update.lot_size);
-            let is_close = gap > -lot && (gap < lot || world.unfilled.contains(&id));
-            prop_assert!(is_close, "holds {held}, share {share}");
-        }
-    }
-    Ok(())
 }
 
 /// The lead opens `lots` more with one finished order and closes them with the
@@ -119,6 +47,12 @@ fn round_trip(world: &mut World, trip: usize, lots: i64, lot: i64) -> Checked {
     Ok(())
 }
 
+/// Held units minus the shares: below 0 when the follower is ahead.
+fn owed(row: &Held) -> Decimal {
+    let shares: Decimal = row.shares.iter().map(|(_, units)| *units).sum();
+    Decimal::from(row.units.abs()) - shares
+}
+
 /// Each row's account, units without their sign, and whether it is ahead.
 fn sizes(book: &Book) -> Vec<(AccountId, i64, bool)> {
     let rows = book.held.iter().filter(|row| row.key == key("I1"));
@@ -136,7 +70,7 @@ proptest! {
     #[test]
     fn no_double_copy(events in rough_events(12), setup in any_setup(), nets in nets()) {
         let updates = updates(&events, 2, 1);
-        play(&mut World::new(setup, &nets), &updates, |_| Ok(()))?;
+        play(&mut World::new(setup, nets, 1), &updates, |_| Ok(()))?;
     }
 
     // `settle` checks every exit against what was held before it.
@@ -145,8 +79,7 @@ proptest! {
         events in rough_events(12), setup in any_setup(), nets in nets(), lot in lot_size(),
     ) {
         let updates = updates(&events, 2, lot);
-        let nets = nets.map(|net| net * lot);
-        play(&mut World::new(setup, &nets), &updates, |_| Ok(()))?;
+        play(&mut World::new(setup, nets, lot), &updates, |_| Ok(()))?;
     }
 
     #[test]
@@ -154,8 +87,7 @@ proptest! {
         events in rough_events(12), setup in any_setup(), nets in nets(), lot in lot_size(),
     ) {
         let updates = updates(&events, 2, lot);
-        let nets = nets.map(|net| net * lot);
-        play(&mut World::new(setup, &nets), &updates, World::check_flat)?;
+        play(&mut World::new(setup, nets, lot), &updates, World::check_flat)?;
     }
 
     #[test]
@@ -163,17 +95,17 @@ proptest! {
         events in rough_events(12), setup in any_setup(), nets in nets(), lot in lot_size(),
     ) {
         let updates = updates(&events, 2, lot);
-        let nets = nets.map(|net| net * lot);
-        play(&mut World::new(setup, &nets), &updates, World::check_maximum)?;
+        play(&mut World::new(setup, nets, lot), &updates, World::check_maximum)?;
     }
 
+    // `World` compares every update and every settled copy with a second model.
+    // All orders are on one instrument here, for deeper stacks.
     #[test]
-    fn a_follower_stays_within_one_lot_of_its_share(
+    fn stack_shares_and_exits_match_a_second_model(
         events in rough_events(12), setup in any_setup(), nets in nets(), lot in lot_size(),
     ) {
-        let updates = updates(&events, 2, lot);
-        let nets = nets.map(|net| net * lot);
-        play_shares(&mut World::new(setup, &nets), &updates)?;
+        let updates = updates(&events, 1, lot);
+        play(&mut World::new(setup, nets, lot), &updates, |_| Ok(()))?;
     }
 
     #[test]
@@ -181,8 +113,7 @@ proptest! {
         events in events(12), nets in nets(), lot in lot_size(),
     ) {
         let updates = updates(&events, 1, lot);
-        let nets = nets.map(|net| net * lot);
-        play(&mut World::new(copier(), &nets), &updates, |world| {
+        play(&mut World::new(copier(), nets, lot), &updates, |world| {
             for (account, key) in world.settled() {
                 let layers = world.book.lead_layers.iter();
                 let layers = layers.filter(|layer| layer.key == key && !layer.order_id.is_empty());
@@ -212,8 +143,7 @@ proptest! {
         trips in prop::collection::vec(1..6i64, 1..6),
     ) {
         let updates = updates(&events, 2, lot);
-        let nets = nets.map(|net| net * lot);
-        let mut world = World::new(setup, &nets);
+        let mut world = World::new(setup, nets, lot);
         play(&mut world, &updates, |_| Ok(()))?;
         let start = sizes(&world.book);
         for (i, lots) in trips.into_iter().enumerate() {
@@ -232,9 +162,9 @@ proptest! {
         events in rough_events(12), setup in any_setup(), nets in nets(),
     ) {
         let updates = updates(&events, 2, 1);
-        let mut world = World::new(setup, &nets);
+        let mut world = World::new(setup, nets, 1);
         for (update, event) in &updates {
-            world.turn(event);
+            world.turn(event)?;
             world.take(update)?;
             let again = step(&world.book, &world.setup, update);
             prop_assert_eq!(&again.book, &world.book);
