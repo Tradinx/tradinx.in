@@ -1,4 +1,10 @@
+use std::time::Duration;
+
 use tokio::sync::watch;
+use tokio::time::timeout;
+
+/// Far longer than any request takes.
+const LONGEST_WAIT: Duration = Duration::from_secs(20);
 
 /// Holds an answer until the test opens it, so no test depends on timing.
 #[derive(Clone, Debug, Default)]
@@ -17,9 +23,12 @@ impl Gate {
         Gate::default()
     }
 
-    /// Waits until the request is done and its answer is being held.
+    /// Waits until the request is done and its answer is being held. Panics
+    /// when that takes too long, so that a broken guard fails its test instead
+    /// of stopping all of them.
     pub async fn reached(&self) {
-        until_set(&self.reached).await;
+        let reached = timeout(LONGEST_WAIT, until_set(&self.reached)).await;
+        reached.expect("no request came to this gate, so nothing asked Cirrus");
     }
 
     /// Lets the held answer go.

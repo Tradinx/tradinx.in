@@ -7,6 +7,9 @@ use tradinx_fake_cirrus::{Behaviour, Gate};
 use crate::process::Process;
 use crate::world::{World, DAY, HOUR, MINUTE, USER};
 
+/// Far longer than it takes to save something.
+const LONGEST_WAIT: Duration = Duration::from_secs(20);
+
 fn get_later(world: &World) -> tokio::task::JoinHandle<Result<String, TokenError>> {
     let tokens: Tokens = world.tokens.clone();
     tokio::spawn(async move { tokens.get(USER).await.map(|t| t.expose().to_string()) })
@@ -162,9 +165,13 @@ async fn unsaved_tokens_are_not_used_even_when_the_old_ones_are_over() {
     assert_eq!(world.tokens.get(USER).await, Err(TokenError::Unavailable));
 
     world.db.stop_failing(turn).await;
-    while world.tokens.get(USER).await.is_err() {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    let saved = async {
+        while world.tokens.get(USER).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let saved = tokio::time::timeout(LONGEST_WAIT, saved).await;
+    saved.expect("the new tokens were never saved");
     assert_ne!(world.get(USER).await, old);
     assert_eq!(world.refreshes().len(), 1);
 }

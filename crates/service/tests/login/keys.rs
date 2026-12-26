@@ -72,3 +72,21 @@ async fn a_good_token_is_given_out_while_the_keys_are_wrong() {
 
     assert_eq!(world.refreshes().len(), 1);
 }
+
+/// It has only seconds to do that, so the pause for the others is not for it.
+#[tokio::test]
+async fn a_lost_answer_is_asked_for_again_while_the_keys_are_in_doubt() {
+    let world = World::new("keys_in_doubt").await;
+    world.logged_in(USER).await;
+    world.time.pass(DAY);
+    wrong_keys(&world, 1);
+    let token = world.tokens.get(USER).await;
+    assert_eq!(token, Err(TokenError::Unavailable));
+    world.time.pass(MINUTE);
+    world.fake.script(Behaviour::LoseTokens);
+
+    let token = world.get(USER).await;
+
+    assert!(world.works(&token).await);
+    assert_eq!(world.refreshes().len(), 3);
+}

@@ -8,6 +8,7 @@ use tokio::sync::watch;
 use tradinx_cirrus::{OAuthError, TokenPair};
 use tradinx_core::Secret;
 
+use super::memory::{Claim, Verdict};
 use super::plan::{age, is_good, may_repeat, next_step, Seen, Step, Try};
 use super::turns::Turn;
 use super::{Outcome, Shared, TokenError};
@@ -20,7 +21,7 @@ const SAVE_AGAIN_AFTER: Duration = Duration::from_secs(1);
 /// gives them only once, so losing them would end the connection.
 const SAVE_FOR: Duration = Duration::from_secs(60 * 60);
 /// The refusal that is about the keys of this app.
-const WRONG_KEYS: OAuthError = OAuthError::OurFault("invalid_client");
+const WRONG_KEYS: &str = "invalid_client";
 
 type Tell = watch::Sender<Option<Outcome>>;
 
@@ -51,6 +52,8 @@ struct Progress {
     series: Option<DateTime<Utc>>,
     /// While it is held, no login can get new tokens.
     turn: Option<Turn>,
+    /// The right to try while the keys of this app may be wrong.
+    claim: Option<Claim>,
 }
 
 /// An answer, and what was saved when it was asked for.
@@ -58,6 +61,15 @@ struct Answer {
     result: Result<TokenPair, OAuthError>,
     marked: Connection,
     asked_at: DateTime<Utc>,
+}
+
+/// An answer about the refresh token itself means that the keys were taken.
+fn verdict(result: &Result<TokenPair, OAuthError>) -> Verdict {
+    match result {
+        Ok(_) | Err(OAuthError::Ended) => Verdict::Right,
+        Err(OAuthError::OurFault(WRONG_KEYS)) => Verdict::Wrong,
+        Err(_) => Verdict::Unclear,
+    }
 }
 
 impl Refresh<'_> {
@@ -149,11 +161,18 @@ impl Refresh<'_> {
                 progress.turn = Some(self.shared.turns.late_try().await);
                 Ok(None)
             }
-            Step::Try(this) if !self.shared.keys.may_try(self.shared.clock.steady()) => {
-                let access = (!this.is_urgent).then_some(access);
-                Ok(Some(access.ok_or(TokenError::Unavailable)))
+            Step::Try(this) => {
+                let steady = self.shared.clock.steady();
+                progress.claim = self.shared.keys.may_try(steady, progress.claim);
+                match progress.claim {
+                    Some(claim) => {
+                        self.try_once(progress, connection, &refresh, &this, claim)
+                            .await
+                    }
+                    None if this.is_urgent => Ok(Some(Err(TokenError::Unavailable))),
+                    None => Ok(Some(Ok(access))),
+                }
             }
-            Step::Try(this) => self.try_once(progress, connection, &refresh, &this).await,
         }
     }
 
@@ -163,14 +182,15 @@ impl Refresh<'_> {
         connection: &Connection,
         refresh: &Secret,
         this: &Try,
+        claim: Claim,
     ) -> Result<Option<Outcome>, StoreError> {
         let before = progress.series.replace(this.first_try_at);
         let answer = self.ask(connection, refresh, this).await;
         progress.turn = None;
         let (keys, steady) = (&self.shared.keys, self.shared.clock.steady());
         match &answer {
-            Ok(Some(answer)) => keys.tried(steady, answer.result.as_ref() == Err(&WRONG_KEYS)),
-            Ok(None) | Err(_) => keys.not_tried(steady),
+            Ok(Some(answer)) => keys.tried(steady, verdict(&answer.result)),
+            Ok(None) | Err(_) => keys.not_tried(steady, claim),
         }
         match answer? {
             Some(answer) => self.settle(answer, this).await,
