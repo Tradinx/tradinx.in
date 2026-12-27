@@ -115,16 +115,18 @@ async fn an_order_that_was_seen_open_is_remembered_after_a_restart() {
     the_units_of_the_user_stay(&room).await;
 }
 
-/// The feed is down, so only the order book tells that it has filled.
+/// After the restart only the saved exit tells that there is an open order, and
+/// with the feed down only the order book tells that it has filled.
 #[tokio::test]
 async fn an_open_order_is_looked_at_while_the_feed_is_down() {
-    let (room, lost) = resting_unseen("rests_no_feed").await;
+    let (mut room, lost) = resting_unseen("rests_no_feed").await;
     room.fake().show_orders();
     heard(&room).await;
     assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
     room.lose_feed();
     room.fake().fill(&old_order(&room).order_tag, 75);
 
+    room.restart();
     room.desk.pass(60).await;
     room.desk.renew_lease().await;
     for _ in 0..3 {
