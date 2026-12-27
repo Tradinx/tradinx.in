@@ -1,6 +1,7 @@
 //! Orders that can still fill after the account was seen empty. They are not
 //! why it was empty, and what they fill then closes units that came later.
 
+use chrono::TimeDelta;
 use tradinx::alerts::AlertKind;
 use tradinx::run::exits::{follow_exits, run_copies};
 use tradinx_cirrus::OrderData;
@@ -298,34 +299,46 @@ async fn an_order_that_is_known_is_still_known_without_its_app() {
     assert_eq!(room.position("F1"), 75);
 }
 
-/// Nothing is written off while nobody can say which orders are open.
+/// Until then nobody can say which orders are open. After five minutes of trying,
+/// what Cirrus has said about the position counts.
 #[tokio::test]
-async fn units_are_written_off_only_after_the_orders_were_read() {
-    for (name, times, reason) in [
-        ("few", 3, Some(SkipReason::AlreadyFlat)),
-        ("many", 9999, None),
-    ] {
+async fn units_are_written_off_after_the_orders_were_read_or_five_minutes() {
+    for (name, times, is_long) in [("few", 3, false), ("many", 9999, true)] {
         let room = Room::holding(&format!("rests_unread_{name}"), &["F1"], 75).await;
         sold_by_hand(&room, 75).await;
         let code = "service_unavailable";
         room.fake().script(Behaviour::RefuseReads { code, times });
+        let began = room.desk.ctx.clock.now();
 
         let exit = room.sell("2", 75).await.remove(0);
 
-        assert_eq!(exit.reason, reason, "{name}");
-        let (held, alerts) = match reason {
-            Some(_) => (0, vec![]),
-            None => (75, vec![AlertKind::UnknownResult]),
-        };
-        assert_eq!(room.desk.held("F1").await, held, "{name}");
-        assert_eq!(room.alert_kinds().await, alerts, "{name}");
-        room.fake().clear_script();
-        room.desk.pass(FORGOTTEN).await;
-        room.follow_until_known(&exit.id).await;
-        room.follow_to_the_end().await;
+        assert_eq!(exit.reason, Some(SkipReason::AlreadyFlat), "{name}");
+        let took = room.desk.ctx.clock.now() - began;
+        assert_eq!(took >= TimeDelta::minutes(5), is_long, "{name}: {took}");
         assert_eq!(room.desk.held("F1").await, 0, "{name}");
         assert!(room.alerts().await.is_empty(), "{name}");
     }
+}
+
+/// It is not taken for one that was never placed later on.
+#[tokio::test]
+async fn an_exit_that_found_nothing_sells_nothing_later() {
+    let room = Room::holding("rests_flat_unread", &["F1"], 75).await;
+    sold_by_hand(&room, 75).await;
+    let (code, times) = ("service_unavailable", 9999);
+    room.fake().script(Behaviour::RefuseReads { code, times });
+    let exit = room.sell("2", 75).await.remove(0);
+    room.fake().clear_script();
+    room.by_hand("F1", Side::Buy, 75);
+    room.tell().await;
+
+    room.desk.pass(FORGOTTEN).await;
+    room.follow_until_known(&exit.id).await;
+    room.follow_to_the_end().await;
+    room.follow_for(3).await;
+
+    assert_eq!((room.sold("F1"), room.position("F1")), (0, 75));
+    assert!(room.alerts().await.is_empty());
 }
 
 /// The setup was turned on again in between, so the exit with the open order is

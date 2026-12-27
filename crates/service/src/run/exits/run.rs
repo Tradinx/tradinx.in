@@ -147,10 +147,11 @@ async fn work(ctx: &Ctx, id: &str) -> Result<Finished, StoreError> {
         return finish(ctx, id, ending).await;
     }
     // An order that can still fill may be open, and then it is not why the
-    // units are gone.
+    // units are gone. That they are gone is known all the same, and such an order
+    // is told as soon as it is seen.
     let exit = find(ctx, id).await?;
     if exit.tries.last().is_none_or(|last| is_too_late(ctx, last)) {
-        return finish(ctx, id, Ending::Unknown).await;
+        return finish(ctx, id, ending).await;
     }
     ctx.clock.pause(ctx.timings.read_every).await;
     Ok(Finished::LookAgain)
