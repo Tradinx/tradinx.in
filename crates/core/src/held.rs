@@ -46,12 +46,7 @@ pub(crate) fn owes_an_exit(
 }
 
 /// Held units that an order of `side` would close, without their sign.
-pub(crate) fn units_against(
-    book: &Book,
-    account: &AccountId,
-    key: &PositionKey,
-    side: Side,
-) -> i64 {
+pub fn units_against(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> i64 {
     let units = book.held_by(account, key).map_or(0, |row| row.units);
     split(units, side, units.abs()).0
 }

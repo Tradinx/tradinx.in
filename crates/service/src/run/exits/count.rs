@@ -3,11 +3,11 @@
 use rust_decimal::Decimal;
 use tradinx_cirrus::OrderData;
 use tradinx_core::{
-    on_average_changed, on_copy_filled, units_too_many, AccountId, Book, Copy, CopyKind, CopyState,
-    Setup,
+    on_average_changed, on_copy_filled, units_against, units_too_many, AccountId, Book, Copy,
+    CopyKind, CopyState, Setup,
 };
 
-use super::super::entries::count::book_of;
+use super::super::entries::count::{book_of, count as count_entry};
 use super::super::entries::save::{find, Tries};
 use super::super::Ctx;
 use super::finish::with_next;
@@ -87,6 +87,7 @@ struct News {
     /// See `CopyChange`.
     others: Vec<(Copy, Copy)>,
     beyond: i64,
+    unclear: i64,
 }
 
 /// Saves what has become known of an exit in one step with the book and the
@@ -94,15 +95,18 @@ struct News {
 /// then is saved with it and started.
 pub async fn save_known(ctx: &Ctx, before: &Copy, after: Copy) -> Result<Copy, StoreError> {
     let setup = ctx.store.setup(&ctx.user, &before.setup_id).await?;
-    let book = book_of(ctx, before).await?;
     let is_of_this_book = ctx.store.is_of_current_book(&ctx.user, before).await?;
+    if before.is_written_off || !is_of_this_book {
+        count_entries(ctx, before).await?;
+    }
+    let book = book_of(ctx, before).await?;
     // Only a price that is corrected changes the book after that.
     let is_new = after.filled_units > before.filled_units || is_settled(before, &after);
     let is_explained = before.is_written_off && is_new && filled_since(before, &after) == 0;
     let open = told(before, &after);
     let news = match is_of_this_book && !is_explained {
         true => news(ctx, before, after, &book, setup.as_ref()),
-        false => without_book(ctx, before, after, is_of_this_book).await?,
+        false => without_book(ctx, before, after, (&book, is_of_this_book)).await?,
     };
     let alerts = AlertChanges {
         solved: open.solved.into_iter().chain(news.alerts.solved).collect(),
@@ -116,6 +120,7 @@ pub async fn save_known(ctx: &Ctx, before: &Copy, after: Copy) -> Result<Copy, S
         cause: Some(&Cause::Late(0)),
         others: &news.others,
         beyond: news.beyond,
+        unclear: news.unclear,
         ..CopyChange::new(before, &news.copy)
     };
     ctx.save(&change).await?;
@@ -126,17 +131,30 @@ pub async fn save_known(ctx: &Ctx, before: &Copy, after: Copy) -> Result<Copy, S
     Ok(news.copy)
 }
 
+/// Counts what is known of the entries for the position of this exit. One look
+/// at the order book can show their fills and that of an old order, and what the
+/// old one may have closed must be in the book by then.
+async fn count_entries(ctx: &Ctx, exit: &Copy) -> Result<(), StoreError> {
+    let book = book_of(ctx, exit).await?;
+    let waiting = book.waiting.iter();
+    let own = waiting.filter(|row| row.account == exit.follower && row.key == exit.key);
+    for entry in own {
+        count_entry(ctx, &entry.copy_id, None).await?;
+    }
+    Ok(())
+}
+
 fn is_settled(before: &Copy, after: &Copy) -> bool {
     before.state == CopyState::Unknown && after.state != CopyState::Unknown
 }
 
 /// Of an exit whose units no book has. What it has filled is taken from the
-/// exits that had those units since.
+/// exits that had those units since. `book` is the one of now.
 async fn without_book(
     ctx: &Ctx,
     before: &Copy,
     after: Copy,
-    is_of_this_book: bool,
+    (book, is_of_this_book): (&Book, bool),
 ) -> Result<News, StoreError> {
     let now = ctx.clock.now();
     let others = ctx.store.exits_without_book(&ctx.user, before, now).await?;
@@ -151,17 +169,25 @@ async fn without_book(
         true => Late {
             copy: after,
             others: Vec::new(),
+            explained: 0,
             beyond: new,
         },
         false => late(before, after, &others),
     };
+    // It may have filled only now, and then it has closed what is held by now.
+    let held = units_against(book, &before.follower, &before.key, before.side);
+    let unclear = late.explained.min(held);
     Ok(News {
-        copy: late.copy,
+        copy: Copy {
+            closed_too_many: before.closed_too_many + late.beyond + unclear,
+            ..late.copy
+        },
         book: None,
         next: None,
         alerts: AlertChanges::default(),
         others: late.others,
         beyond: late.beyond,
+        unclear,
     })
 }
 
@@ -198,6 +224,7 @@ fn news(ctx: &Ctx, before: &Copy, copy: Copy, book: &Book, setup: Option<&Setup>
         next,
         others: Vec::new(),
         beyond: 0,
+        unclear: 0,
     }
 }
 

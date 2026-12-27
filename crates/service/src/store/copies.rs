@@ -236,6 +236,8 @@ pub struct CopyChange<'a> {
     pub others: &'a [(Copy, Copy)],
     /// Units that `after` has closed and that no exit had.
     pub beyond: i64,
+    /// Units that `after` has closed before they were found gone, or only now.
+    pub unclear: i64,
 }
 
 impl<'a> CopyChange<'a> {
@@ -252,6 +254,7 @@ impl<'a> CopyChange<'a> {
             is_write_off: false,
             others: &[],
             beyond: 0,
+            unclear: 0,
         }
     }
 }
@@ -435,7 +438,8 @@ impl SaveCopy<'_> {
             let others: Vec<Bookless<'_>> = pairs
                 .map(|((before, after), version)| bookless((before, after), *version))
                 .collect();
-            let (exit, rest) = (bookless((before, copy), version), self.change.beyond);
+            let rest = (self.change.beyond, self.change.unclear);
+            let exit = bookless((before, copy), version);
             let tell = store.tell_without_book(by, exit, (&others, rest), session);
             return tell.await;
         };

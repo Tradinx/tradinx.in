@@ -8,6 +8,7 @@ use tradinx_core::{Copy, CopyState, Side, SkipReason};
 use tradinx_fake_cirrus::{Behaviour, FakeOrder, Gate};
 
 use crate::endings::begun_again;
+use crate::found_gone::told_as_unclear;
 use crate::lost::FORGOTTEN;
 use crate::room::*;
 
@@ -157,6 +158,8 @@ async fn only_what_an_open_order_fills_later_is_new() {
     let seen = room.desk.copy(&lost.id).await;
     assert_eq!(seen.filled_units, 75);
     assert_eq!(room.desk.held("F1").await, 75);
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    assert!(text.contains("75 units of I1 in account F1 may"), "{text}");
     let text = room.text_of(AlertKind::UnknownResult).await;
     assert!(text.contains("75 units of I1 in account F1"), "{text}");
 
@@ -164,7 +167,8 @@ async fn only_what_an_open_order_fills_later_is_new() {
     heard(&room).await;
 
     assert_eq!(room.desk.held("F1").await, 0);
-    room.text_of(AlertKind::ExitedTooMuch).await;
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    assert!(!text.contains("may have been"), "{text}");
     room.desk.pass(10).await;
     room.sell("6", 75).await;
     assert_eq!((room.sold("F1"), room.position("F1")), (150, 75));
@@ -337,4 +341,18 @@ async fn open_orders_that_fit_several_lost_exits_are_told_too() {
 
     room.text_of(AlertKind::ExitedTooMuch).await;
     assert_eq!(room.desk.held("F1").await, 0);
+}
+
+/// Nobody has seen the order while it was open. The rest of it fills after the
+/// lead and the user have bought again.
+#[tokio::test]
+async fn an_order_that_filled_unseen_is_told_for_no_more_than_is_held() {
+    let (room, lost) = partly_filled_unseen("rests_unseen_filled", 75).await;
+    room.fake().fill(&old_order(&room).order_tag, 75);
+    room.fake().show_orders();
+    heard(&room).await;
+
+    assert_eq!(room.desk.copy(&lost.id).await.filled_units, 150);
+    assert_eq!(room.desk.held("F1").await, 75);
+    told_as_unclear(&room, 75).await;
 }

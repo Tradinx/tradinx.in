@@ -12,6 +12,8 @@ pub struct Late {
     pub copy: Copy,
     /// Each as it was and as it is now.
     pub others: Vec<(Copy, Copy)>,
+    /// Units that were found gone. The order is why, or it has filled only since.
+    pub explained: i64,
     /// Units that none of them had.
     pub beyond: i64,
 }
@@ -30,12 +32,16 @@ pub fn late(before: &Copy, after: Copy, others: &[Copy]) -> Late {
     let mut in_order: Vec<&Copy> = others.iter().collect();
     in_order.sort_by_key(|exit| place_in_line(exit));
     let start = (new - own, Vec::new());
-    let (beyond, others) = in_order.into_iter().fold(start, |(left, others), exit| {
-        let units = left.min(open_units_of(exit));
-        let taken = (units > 0).then(|| (exit.clone(), with_closed(exit, units)));
-        (left - units, others.into_iter().chain(taken).collect())
-    });
+    let (beyond, others): (i64, Vec<(Copy, Copy)>) =
+        in_order.into_iter().fold(start, |(left, others), exit| {
+            let units = left.min(open_units_of(exit));
+            let taken = (units > 0).then(|| (exit.clone(), with_closed(exit, units)));
+            (left - units, others.into_iter().chain(taken).collect())
+        });
+    let found_gone = others.iter().filter(|(exit, _)| exit.found_gone > 0);
+    let found_gone = found_gone.map(|(exit, after)| after.closed_late - exit.closed_late);
     Late {
+        explained: found_gone.sum::<i64>() + copy.closed_late - before.closed_late,
         copy,
         others,
         beyond,

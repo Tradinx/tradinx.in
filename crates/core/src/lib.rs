@@ -37,7 +37,8 @@ pub use exposure::is_within_maximum;
 pub use fills::{late_price, see, Fill, Seen};
 pub use gone::{on_units_gone, HoldsLess};
 pub use held::{
-    holds_other_side, on_copy_ended, on_copy_filled, on_late_fill, plan_exit, LateFill,
+    holds_other_side, on_copy_ended, on_copy_filled, on_late_fill, plan_exit, units_against,
+    LateFill,
 };
 pub use layers::{Layer, Part};
 pub use open::{open_units, units_due, units_too_many, OpenUnits};

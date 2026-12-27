@@ -267,7 +267,14 @@ fn a_late_order_takes_what_the_earlier_book_had_left() {
         ..exit()
     };
     let open = of_the_book_before(&owes(75), &[]);
-    let changed = |units| of_units_beyond(&settled, units, &open);
+    let of = |units, unclear| {
+        let settled = Copy {
+            closed_too_many: units + unclear,
+            ..settled.clone()
+        };
+        of_units_beyond(&settled, (units, unclear), &open)
+    };
+    let changed = |units| of(units, 0);
     assert_eq!(summary(&changed(50)), [(LeftBehind, None, Some(25))]);
     assert_eq!(summary(&changed(75)), [(LeftBehind, None, Some(0))]);
     let wanted = [
@@ -275,6 +282,8 @@ fn a_late_order_takes_what_the_earlier_book_had_left() {
         (ExitedTooMuch, Some("C1"), None),
     ];
     assert_eq!(summary(&changed(150)), wanted);
+    // Of 25 more nobody knows whether they were gone before.
+    assert!(of(150, 25)[1].text.contains(" 100 units of I1"));
 }
 
 /// The alert of an exit that left 150 units goes down when an order of another

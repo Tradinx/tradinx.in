@@ -62,6 +62,15 @@ async fn an_order_that_explains_an_empty_account_was_not_too_much() {
     assert_eq!(room.desk.held("F1").await, 0);
 }
 
+/// The user is told of units that the order may have closed only now.
+pub async fn told_as_unclear(room: &Room, units: i64) {
+    assert_eq!(room.alert_kinds().await, [AlertKind::ExitedTooMuch]);
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    let units = format!(" {units} units of I1 in account F1 may have been sold by it");
+    assert!(text.contains(&units), "{text}");
+}
+
+/// It has filled before or after the units were bought, and nothing says which.
 #[tokio::test]
 async fn an_order_from_before_the_account_was_empty_takes_no_new_units() {
     let (room, lost) = filled_unseen("gone_bought", 0).await;
@@ -75,12 +84,12 @@ async fn an_order_from_before_the_account_was_empty_takes_no_new_units() {
     shows_up(&room, &lost).await;
 
     assert_eq!(room.desk.held("F1").await, 75);
-    assert!(room.alerts().await.is_empty());
+    told_as_unclear(&room, 75).await;
     room.desk.pass(10).await;
     room.sell("4", 75).await;
     assert_eq!((room.sold("F1"), room.position("F1")), (150, 0));
     assert_eq!(room.desk.held("F1").await, 0);
-    assert!(room.alerts().await.is_empty());
+    told_as_unclear(&room, 75).await;
 }
 
 /// Two exits of the same 75 units have filled, and the account is empty. Only 75
@@ -132,7 +141,7 @@ async fn an_exit_that_found_nothing_takes_no_new_units_itself() {
     let exit = room.desk.copy(&exit.id).await;
     assert_eq!(end(&exit), (CopyState::Copied, 75, 75));
     assert_eq!(room.desk.held("F1").await, 75);
-    assert!(room.alerts().await.is_empty());
+    told_as_unclear(&room, 75).await;
 }
 
 /// Its units were counted before the account was seen empty.

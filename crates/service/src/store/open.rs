@@ -24,8 +24,13 @@ pub(super) enum Units<'a> {
     Before(&'a Book),
     /// An exit that this book does not know.
     Exit { before: &'a Copy, after: &'a Copy },
-    /// So many that an exit has closed, and that no exit had.
-    Beyond { exit: &'a Copy, units: i64 },
+    /// So many that an exit has closed and that no exit had, and those of which
+    /// that is not clear.
+    Beyond {
+        exit: &'a Copy,
+        units: i64,
+        unclear: i64,
+    },
 }
 
 /// An exit that is saved without a book, with the version it was given at.
@@ -67,7 +72,11 @@ impl Store {
             }
             Units::Before(book) => of_the_book_before(book, &open),
             Units::Exit { before, after } => of_an_earlier_exit(before, after, &open),
-            Units::Beyond { exit, units } => of_units_beyond(exit, units, &open),
+            Units::Beyond {
+                exit,
+                units,
+                unclear,
+            } => of_units_beyond(exit, (units, unclear), &open),
         };
         self.change_each(by.user, &changed, by.write, by.now, session)
             .await?;
@@ -75,21 +84,26 @@ impl Store {
     }
 
     /// The same for an exit that was saved without a book, and for the `others`
-    /// that its units were taken from. `beyond` are those that none of them had.
+    /// that its units were taken from. `beyond` are those that none of them had,
+    /// and those of which that is not clear.
     pub(super) async fn tell_without_book(
         &self,
         by: Writer<'_>,
         exit: Bookless<'_>,
-        (others, beyond): (&[Bookless<'_>], i64),
+        (others, beyond): (&[Bookless<'_>], (i64, i64)),
         session: &mut ClientSession,
     ) -> Result<Vec<Alert>, Failure> {
         let mut told = Vec::new();
         for one in [exit].iter().chain(others) {
             told.extend(self.tell_earlier_exit(by, *one, session).await?);
         }
-        if beyond > 0 {
-            let (exit, units) = (exit.after, beyond);
-            let units = Units::Beyond { exit, units };
+        if beyond != (0, 0) {
+            let (exit, (units, unclear)) = (exit.after, beyond);
+            let units = Units::Beyond {
+                exit,
+                units,
+                unclear,
+            };
             told.extend(self.tell_open_units(by, units, session).await?);
         }
         Ok(told)

@@ -4,6 +4,7 @@
 use tradinx_core::{Book, Copy, CopyState};
 
 use super::late::units_left;
+use super::texts::maybe_too_much;
 use super::{is_about_the_same, is_change, of_the_book, place, too_much};
 use crate::alerts::{Alert, AlertKind};
 
@@ -48,12 +49,18 @@ fn earlier(same: &Alert, open: &[Alert]) -> i64 {
 
 /// An exit that no book has has filled `units` that no exit had, see
 /// `super::late`. What was open without an exit when the setup was turned on
-/// again has one alert for all. Beyond that it was too much.
-pub fn of_units_beyond(exit: &Copy, units: i64, open: &[Alert]) -> Vec<Alert> {
+/// again has one alert for all. Beyond that it was too much. `unclear` are units
+/// that it may have closed before the others were bought.
+pub fn of_units_beyond(exit: &Copy, (units, unclear): (i64, i64), open: &[Alert]) -> Vec<Alert> {
     let place = place(&exit.setup_id, &exit.follower, &exit.key);
     let told = earlier(&place.behind(None, None), open);
     let left = (told > 0 && units > 0).then(|| place.behind(None, Some((told - units).max(0))));
-    let over = (units > told).then(|| too_much(exit, units - told));
+    // One alert for all of them, also when they fill one after the other.
+    let all = exit.closed_too_many - units.min(told);
+    let over = match unclear > 0 {
+        true => Some(maybe_too_much(exit, all)),
+        false => (units > told).then(|| too_much(exit, all)),
+    };
     left.into_iter().chain(over).collect()
 }
 

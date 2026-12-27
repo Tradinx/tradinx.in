@@ -139,13 +139,32 @@ pub fn too_much(exit: &Copy, units: i64) -> Alert {
             of(after_all)
         ),
     };
+    exited_too_much(
+        exit,
+        format!("{what} Check the position in your broker's app."),
+    )
+}
+
+/// The account was seen empty, so its order may have filled before that. When it
+/// has filled only now, it closed `units` that are held by now.
+pub(super) fn maybe_too_much(exit: &Copy, units: i64) -> Alert {
+    let what = format!(
+        "An old order of an exit has filled, and nobody can say when. {} may have been sold by it \
+         that were bought later. They still count as held, so the next exit would sell as many \
+         again. Compare that with the position in your broker's app.",
+        units_at(&exit.follower, &exit.key, units)
+    );
+    exited_too_much(exit, what)
+}
+
+fn exited_too_much(exit: &Copy, text: String) -> Alert {
     Alert {
         kind: AlertKind::ExitedTooMuch,
         setup_id: Some(exit.setup_id.clone()),
         account: Some(exit.follower.clone()),
         key: Some(exit.key.clone()),
         copy_id: Some(exit.id.clone()),
-        text: format!("{what} Check the position in your broker's app."),
+        text,
         units: None,
         cause: None,
     }
