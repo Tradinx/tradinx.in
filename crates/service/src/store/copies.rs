@@ -138,7 +138,8 @@ impl Store {
         self.sorted_copies(filter).await
     }
 
-    /// The exits of one follower of today whose units left the book without them.
+    /// The exits of one follower whose units left the book without them: those of
+    /// today, and those with an order that counts as open.
     pub async fn exits_written_off(
         &self,
         user: &str,
@@ -149,7 +150,10 @@ impl Store {
             "user": user,
             "copy.follower": &follower.0,
             "copy.is_written_off": true,
-            "created_at": { "$gte": bson_date(india::midnight(now)) },
+            "$or": [
+                { "created_at": { "$gte": bson_date(india::midnight(now)) } },
+                { "copy.still_open.open_units": { "$gt": 0 } },
+            ],
         };
         self.sorted_copies(filter).await
     }

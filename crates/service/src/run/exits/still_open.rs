@@ -7,10 +7,11 @@
 
 use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use tradinx_cirrus::OrderData;
 use tradinx_core::{AccountId, Copy, CopyKind, CopyState, StillOpen};
 
-use super::super::entries::follow::read_when_due;
+use super::super::entries::follow::{cancel_wait, read_when_due};
 use super::super::entries::matching::{filled_of, is_over, newest_rows};
 use super::super::Ctx;
 use super::count::count_exit;
@@ -18,12 +19,13 @@ use super::progress::{is_of, is_same_order, names_of};
 use super::texts;
 use super::watch::cancel_all;
 use crate::alerts::{AlertChanges, AlertKind, Solved};
+use crate::india;
 use crate::store::StoreError;
 
 /// The orders that can still fill or could when they were seen first, as they
 /// are now. One that has no ID yet can fill as well. One of which nothing is
-/// heard stays as it was.
-pub fn still_open(copy: &Copy, orders: &[OrderData]) -> Vec<StillOpen> {
+/// heard stays as it was, until its day is over in India.
+pub fn still_open(copy: &Copy, orders: &[OrderData], now: DateTime<Utc>) -> Vec<StillOpen> {
     let own = orders.iter().filter(|row| is_of(copy, row));
     let rows = newest_rows(own);
     let wholes = rows.iter().fold(BTreeMap::new(), |mut wholes, row| {
@@ -44,7 +46,19 @@ pub fn still_open(copy: &Copy, orders: &[OrderData]) -> Vec<StillOpen> {
             |parts| as_now(&saved.order_tag, saved.filled_units, parts),
         )
     });
-    saved.chain(new).collect()
+    let is_over = is_of_an_earlier_day(copy, now);
+    let as_of_now = |order: StillOpen| StillOpen {
+        open_units: if is_over { 0 } else { order.open_units },
+        ..order
+    };
+    saved.chain(new).map(as_of_now).collect()
+}
+
+/// No order lives longer than its day. An exit can be sent on a later day than
+/// it was given.
+fn is_of_an_earlier_day(copy: &Copy, now: DateTime<Utc>) -> bool {
+    let last = copy.tries.last();
+    last.map_or(copy.created_at, |last| last.sent_at) < india::midnight(now)
 }
 
 /// The parts of a split order arrive one by one, so those that are missing count
@@ -101,7 +115,7 @@ pub fn units_open(copy: &Copy) -> i64 {
 /// and as one that is written off. Read the order book before. Those that are
 /// written off already know their orders.
 pub async fn others_open(ctx: &Ctx, exit: &Copy) -> Others {
-    let orders = ctx.known.orders(&exit.follower);
+    let (orders, now) = (ctx.known.orders(&exit.follower), ctx.clock.now());
     let like = orders.iter().filter(|row| is_same_order(exit, row));
     let names: Vec<&str> = like.flat_map(names_of).collect();
     let store = &ctx.store;
@@ -116,7 +130,7 @@ pub async fn others_open(ctx: &Ctx, exit: &Copy) -> Others {
     };
     let others = found.await?.into_iter().filter(is_other);
     let marked = others.map(|copy| {
-        let after = written_off(&copy, still_open(&copy, &orders));
+        let after = written_off(&copy, still_open(&copy, &orders, now));
         (copy, after)
     });
     Ok(marked.filter(|(_, after)| units_open(after) > 0).collect())
@@ -153,8 +167,9 @@ pub fn told(before: &Copy, after: &Copy) -> AlertChanges {
 }
 
 /// Counts the orders of the exits of one account that are written off, and
-/// cancels those that can still fill. While the feed is not ready the order book
-/// is read for them.
+/// cancels those that can still fill, as often as those of an entry. While the
+/// feed is not ready the order book is read for them. Those of an earlier day are
+/// over, and so is what the user was told of them.
 pub async fn follow_still_open(
     ctx: &Ctx,
     account: &AccountId,
@@ -167,11 +182,11 @@ pub async fn follow_still_open(
     }
     let orders = ctx.known.orders(account);
     let is_quiet =
-        |exit: &&Copy| units_open(exit) == 0 && still_open(exit, &orders) == exit.still_open;
+        |exit: &&Copy| units_open(exit) == 0 && still_open(exit, &orders, now) == exit.still_open;
     for exit in exits.iter().filter(|exit| !is_quiet(exit)) {
         let counted = count_exit(ctx, &exit.id).await?;
-        if !counted.progress.open.is_empty() {
-            cancel_all(ctx, &counted.copy, &counted.progress).await;
+        if units_open(&counted.copy) > 0 && !counted.progress.open.is_empty() {
+            cancel_all(ctx, &counted.copy, &counted.progress, cancel_wait(ctx)).await;
         }
     }
     Ok(())
@@ -179,6 +194,9 @@ pub async fn follow_still_open(
 
 #[cfg(test)]
 mod tests {
+    use chrono::TimeDelta;
+    use tradinx_core::ExitTry;
+
     use super::super::samples::exit;
     use super::*;
 
@@ -216,5 +234,31 @@ mod tests {
             assert_eq!(in_steps(&before, after.clone()), [after]);
         }
         assert!(in_steps(&before, before.clone()).is_empty());
+    }
+
+    /// It was sent at 23:59:59 in India.
+    #[test]
+    fn an_open_order_is_over_at_midnight_in_india() {
+        let last: DateTime<Utc> = "2027-01-15T18:29:59Z".parse().unwrap();
+        let open = |copy: &Copy, now| still_open(copy, &[], now)[0].open_units;
+        let given = with(10, (10, 65));
+        let sent = Copy {
+            tries: vec![ExitTry {
+                sent_at: last,
+                ..ExitTry::default()
+            }],
+            // It was given the day before.
+            created_at: last - TimeDelta::days(1),
+            ..given.clone()
+        };
+        let midnight = last + TimeDelta::seconds(1);
+        assert_eq!((open(&sent, last), open(&sent, midnight)), (65, 0));
+        let never_sent = Copy {
+            tries: Vec::new(),
+            created_at: last,
+            ..given
+        };
+        let open = [last, midnight].map(|now| open(&never_sent, now));
+        assert_eq!(open, [65, 0]);
     }
 }

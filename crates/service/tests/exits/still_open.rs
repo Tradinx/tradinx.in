@@ -198,6 +198,48 @@ async fn an_order_without_an_id_can_still_fill() {
     they_stay_once_it_has_filled(&room).await;
 }
 
+/// As with an entry, 30 seconds are between two cancels after the first few.
+#[tokio::test]
+async fn an_order_that_is_not_cancelled_is_asked_for_less_often_later() {
+    let (room, _) = resting("rests_slower").await;
+    sold_by_hand(&room, 150).await;
+    found_empty(&room).await;
+    let cancels = room.desk.cancels();
+
+    for _ in 0..200 {
+        room.desk.pass(3).await;
+        room.follow().await;
+    }
+
+    let cancels = room.desk.cancels() - cancels;
+    assert!((15..=21).contains(&cancels), "{cancels} in ten minutes");
+    assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
+}
+
+/// The end of the order is never heard. After midnight in India it can't fill
+/// any more, so nobody looks after it from the first follow of the new day on.
+#[tokio::test]
+async fn an_open_order_is_over_when_its_day_is() {
+    let (room, lost) = resting("rests_until_midnight").await;
+    sold_by_hand(&room, 150).await;
+    found_empty(&room).await;
+    // It is 10:30 in India.
+    room.desk.pass(13 * 3600).await;
+    room.follow().await;
+    assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
+    let cancels = room.desk.cancels();
+
+    room.desk.pass(3600).await;
+    room.follow().await;
+
+    assert!(room.alerts().await.is_empty());
+    room.desk.pass(60).await;
+    room.follow_for(3).await;
+    assert_eq!(room.desk.cancels(), cancels);
+    let open = room.desk.copy(&lost.id).await.still_open;
+    assert_eq!(open.iter().map(|order| order.open_units).sum::<i64>(), 0);
+}
+
 /// What it had filled when it was seen first is why the account was empty.
 #[tokio::test]
 async fn only_what_an_open_order_fills_later_is_new() {

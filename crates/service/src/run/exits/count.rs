@@ -66,7 +66,7 @@ async fn count_once(
     let after = updated(&changed, &progress, progress.average_price(stand_in));
     let after = match before.is_written_off {
         true => Copy {
-            still_open: still_open(&after, &orders),
+            still_open: still_open(&after, &orders, ctx.clock.now()),
             ..after
         },
         false => after,

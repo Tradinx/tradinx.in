@@ -27,7 +27,8 @@ pub async fn watch(ctx: &Ctx, copy_id: &str) -> Result<Counted, StoreError> {
             return Ok(counted);
         }
         if passed >= LONGEST_REST && !progress.open.is_empty() {
-            cancel_all(ctx, &counted.copy, progress).await;
+            let every = |_| ctx.timings.cancel_every;
+            cancel_all(ctx, &counted.copy, progress, every).await;
         } else if passed >= ctx.timings.read_every {
             // The feed is faster, but it can be lost.
             read_when_due(ctx, &counted.copy.follower).await;
@@ -36,11 +37,15 @@ pub async fn watch(ctx: &Ctx, copy_id: &str) -> Result<Counted, StoreError> {
     }
 }
 
-/// Not more often than a cancel needs.
-pub async fn cancel_all(ctx: &Ctx, copy: &Copy, progress: &Progress) {
-    let every = |_| ctx.timings.cancel_every;
+/// Not more often than `wait` says for so many cancels.
+pub async fn cancel_all(
+    ctx: &Ctx,
+    copy: &Copy,
+    progress: &Progress,
+    wait: impl Fn(u32) -> Duration,
+) {
     let now = ctx.clock.now();
-    if ctx.known.cancel_now(&copy.id, now, every).is_none() {
+    if ctx.known.cancel_now(&copy.id, now, wait).is_none() {
         return;
     }
     cancel(ctx, copy, &progress.open).await;

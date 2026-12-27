@@ -109,12 +109,7 @@ async fn cancel_when_due(ctx: &Ctx, copy: &Copy, open: &[OpenOrder]) -> Result<(
     if is_wanted {
         return Ok(());
     }
-    let timings = &ctx.timings;
-    let wait = |count| match count {
-        0..=CANCELS_BEFORE_NOTICE => timings.cancel_every,
-        _ => timings.cancel_later,
-    };
-    let Some(earlier) = ctx.known.cancel_now(&copy.id, now, wait) else {
+    let Some(earlier) = ctx.known.cancel_now(&copy.id, now, cancel_wait(ctx)) else {
         return Ok(());
     };
     if earlier == CANCELS_BEFORE_NOTICE {
@@ -128,6 +123,14 @@ async fn cancel_when_due(ctx: &Ctx, copy: &Copy, open: &[OpenOrder]) -> Result<(
         }
     }
     Ok(())
+}
+
+/// How long the next cancel waits after so many of them.
+pub fn cancel_wait(ctx: &Ctx) -> impl Fn(u32) -> Duration + '_ {
+    |count| match count {
+        0..=CANCELS_BEFORE_NOTICE => ctx.timings.cancel_every,
+        _ => ctx.timings.cancel_later,
+    }
 }
 
 /// True when every cancel was taken. Otherwise the orders must be read again:
