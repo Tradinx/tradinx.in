@@ -81,6 +81,7 @@ fn full_held() -> Held {
             ("20270115-2".to_string(), dec!(12.50)),
         ],
         missed: vec![("20270115-3".to_string(), dec!(12.50))],
+        lot_due: 25,
         fills: 7,
     }
 }
@@ -97,7 +98,7 @@ fn full_exiting() -> Exiting {
             is_flat: true,
         }),
         units: 25,
-        is_one_lot: true,
+        lot: 25,
     }
 }
 
@@ -165,6 +166,7 @@ pub fn full_book(setup_id: &str) -> Book {
             key: key("I1"),
             side: Side::Buy,
             units: 25,
+            lot: 25,
         }],
         still_held: vec![full_still_held()],
     }

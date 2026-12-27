@@ -135,6 +135,12 @@ pub struct Held {
     /// must know of it.
     #[serde(default)]
     pub missed: Vec<(String, Decimal)>,
+    /// Units that go in any case and are not sold, without a sign: the one lots
+    /// that were due at the end of a lead order, and what was in doubt then.
+    /// Also when an exit on its way sells them. The shares are for the units
+    /// without them.
+    #[serde(default)]
+    pub lot_due: i64,
     /// How often a fill was counted. What was seen in the account says nothing
     /// about a fill that was counted after it.
     #[serde(default)]
@@ -182,10 +188,9 @@ pub struct Exiting {
     /// Units that have not filled. 0 until it is worked out.
     #[serde(default)]
     pub units: i64,
-    /// True when it was sent only because one lot was due at the end of the lead
-    /// order. The shares alone do not show that such a lot is owed.
+    /// Those of `units` that are of `Held::lot_due`.
     #[serde(default)]
-    pub is_one_lot: bool,
+    pub lot: i64,
 }
 
 /// The saved state of one setup. Lists, not maps, so any database can store it.

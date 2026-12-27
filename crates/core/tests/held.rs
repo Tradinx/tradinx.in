@@ -53,6 +53,7 @@ fn row(units: i64, average: Decimal) -> Held {
         day: today(),
         shares: shares(&[("Z", units.abs())]),
         missed: vec![],
+        lot_due: 0,
         fills: 0,
     }
 }

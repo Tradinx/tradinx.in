@@ -28,7 +28,7 @@ pub struct HoldsLess {
 /// what price the others went, so no profit or loss is booked.
 ///
 /// What should be held is never more than what is left. Otherwise a later exit
-/// would be too small.
+/// would be too small. A lot that was due goes first.
 ///
 /// With nothing left, nothing is in doubt either. When one of those exits is
 /// found later, it changes nothing here.
@@ -41,10 +41,11 @@ pub fn on_units_gone(book: &Book, account: &AccountId, key: &PositionKey, left: 
     let row = book.held_by(account, key);
     match row.filter(|row| row.units.abs() > left) {
         Some(row) => {
-            let row = with_shares_within(row, Decimal::from(left));
+            let others = row.units.abs() - row.lot_due;
             book.with_held(Held {
                 units: row.units.signum() * left,
-                ..row
+                lot_due: (left - others).max(0),
+                ..with_shares_within(row, Decimal::from(left))
             })
         }
         None => book,
@@ -53,7 +54,7 @@ pub fn on_units_gone(book: &Book, account: &AccountId, key: &PositionKey, left: 
 
 /// The row with its shares, each made smaller by the same part when they are
 /// more than `most` together.
-pub(crate) fn with_shares_within(row: &Held, most: Decimal) -> Held {
+fn with_shares_within(row: &Held, most: Decimal) -> Held {
     let sum = shares_sum(row);
     if sum <= most && !most.is_zero() {
         return row.clone();

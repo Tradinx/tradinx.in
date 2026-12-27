@@ -17,6 +17,7 @@ mod meanwhile;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;
+mod one_lot;
 mod open;
 mod order;
 mod owed;

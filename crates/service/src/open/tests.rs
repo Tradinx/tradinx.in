@@ -32,6 +32,7 @@ fn owes(units: i64) -> Book {
         day: Default::default(),
         shares: vec![],
         missed: vec![],
+        lot_due: 0,
         fills: 1,
     };
     Book {
@@ -143,6 +144,7 @@ fn a_new_book_leaves_one_alert_for_each_unit_that_was_open() {
         key: key(),
         side: Side::Sell,
         units: 75,
+        lot: 0,
     };
     let running = Exiting {
         copy_id: "C2".into(),
@@ -152,7 +154,7 @@ fn a_new_book_leaves_one_alert_for_each_unit_that_was_open() {
         is_flat: true,
         to_take: None,
         units: 75,
-        is_one_lot: false,
+        lot: 0,
     };
     let before = Book {
         in_doubt: vec![lost],

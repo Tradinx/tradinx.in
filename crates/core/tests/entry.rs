@@ -382,6 +382,7 @@ fn held(instrument_id: &str, units: i64, average: Decimal, booked: Decimal) -> H
         day: date(1, 15),
         shares: vec![],
         missed: vec![],
+        lot_due: 0,
         fills: 0,
     }
 }

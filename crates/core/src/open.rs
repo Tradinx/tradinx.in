@@ -6,8 +6,9 @@ use rust_decimal::Decimal;
 use crate::book::{Book, Exiting, Held};
 use crate::copy::Copy;
 use crate::doubt::closable;
-use crate::exit::{exit_units, OWED_DECIMALS};
+use crate::exit::OWED_DECIMALS;
 use crate::held::{closing_side, shares_of_the_lead, shares_sum, units_against};
+use crate::lot_due::units_with_lot;
 use crate::setup::Setup;
 use crate::step::has_left;
 use crate::types::{AccountId, PositionKey, Side};
@@ -87,22 +88,24 @@ pub fn units_due(book: &Book, exit: &Copy) -> i64 {
 }
 
 /// Those of `units`, which are held against this exit, that the lead does not
-/// hold. The one lot that an exit is for goes even when the lead holds a part of
-/// it.
+/// hold.
 fn not_of_the_lead(book: &Book, exit: &Copy, units: i64) -> i64 {
     let Some(row) = book.held_by(&exit.follower, &exit.key) else {
         return 0;
     };
-    let mut exits = book.exiting.iter();
-    let lot = exits.find(|row| row.copy_id == exit.id && row.is_one_lot);
     let kept = shares_of_the_lead(row);
-    let open = beyond(book, row, exit.side, kept) - (row.units.abs() - units);
-    let open = open.max(exit_units(units, kept, row.lot_size, false));
-    open.max(lot.map_or(0, |lot| lot.units)).clamp(0, units)
+    let others = row.units.abs() - units;
+    let open = beyond(book, row, exit.side, kept) - others;
+    let lot = match others {
+        0 => row.lot_due,
+        _ => book.free_lot(row),
+    };
+    let whole = units_with_lot(units, lot, kept, row.lot_size);
+    open.max(whole).clamp(0, units)
 }
 
-/// The units of the row without the whole lots that `kept` needs. All of them
-/// once the lead has left the side.
+/// The units of the row without the whole lots that `kept` needs, and the lot
+/// that is due in any case. All of them once the lead has left the side.
 fn beyond(book: &Book, row: &Held, side: Side, kept: Decimal) -> i64 {
     let held = row.units.abs();
     if has_left(book.net(&row.key), side) {
@@ -112,7 +115,8 @@ fn beyond(book: &Book, row: &Held, side: Side, kept: Decimal) -> i64 {
     let kept = kept.round_dp(OWED_DECIMALS);
     let lots = (kept / Decimal::from(lot)).ceil().to_i64();
     let kept = lots.and_then(|lots| lots.checked_mul(lot));
-    (held - kept.unwrap_or(held)).max(0)
+    let others = held - row.lot_due;
+    row.lot_due + (others - kept.unwrap_or(others)).max(0)
 }
 
 /// Never more than `most` together: what is not held any more is not open.

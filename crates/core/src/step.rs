@@ -399,7 +399,7 @@ pub(crate) fn with_exit(book: &Book, copy: &Copy) -> Book {
         is_flat: to_take.as_ref().is_some_and(|share| share.is_flat),
         to_take,
         units: 0,
-        is_one_lot: false,
+        lot: 0,
     };
     Book {
         exiting: with_last(&book.exiting, row),

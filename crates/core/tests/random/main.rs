@@ -1,6 +1,7 @@
 //! Random lead orders, with updates that repeat or come out of order.
 //! PROPTEST_CASES changes the number of cases.
 
+mod answered;
 #[path = "../common/mod.rs"]
 mod common;
 mod doubt;
@@ -8,6 +9,7 @@ mod events;
 mod late;
 mod model;
 mod open;
+mod position;
 mod world;
 
 use std::collections::BTreeMap;

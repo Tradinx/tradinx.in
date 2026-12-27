@@ -5,14 +5,12 @@
 //! open just as well, but no other exit may include them: it could sell units
 //! that the follower holds from somewhere else.
 
-use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::book::{Book, Exiting, Held};
 use crate::copy::{Copy, CopyKind};
-use crate::exit::exit_units;
-use crate::gone::with_shares_within;
 use crate::held::{closing_side, on_copy_ended, plan_exit, shares_left, shares_sum, units_against};
+use crate::lot_due::units_with_lot;
 use crate::step::{has_left, with_last};
 use crate::types::{AccountId, PositionKey, Side};
 
@@ -26,12 +24,18 @@ pub struct InDoubt {
     pub side: Side,
     /// Without a sign.
     pub units: i64,
+    /// Those of `units` that are of `Held::lot_due`.
+    #[serde(default)]
+    pub lot: i64,
 }
 
 /// The exit has ended, and nobody knows whether the rest of it fills. When that
 /// is known, count what filled and call `on_copy_ended`.
 pub fn on_exit_unknown(book: &Book, exit: &Copy) -> Book {
-    let book = on_copy_ended(&book.with_lot_owed(exit), &exit.id);
+    let mut exits = book.exiting.iter();
+    let lot = exits.find(|row| row.copy_id == exit.id);
+    let lot = lot.map_or(0, |row| row.lot);
+    let book = on_copy_ended(book, &exit.id);
     let units = exit.units - exit.filled_units;
     if units <= 0 {
         return book;
@@ -42,6 +46,7 @@ pub fn on_exit_unknown(book: &Book, exit: &Copy) -> Book {
         key: exit.key.clone(),
         side: exit.side,
         units,
+        lot: lot.min(units),
     };
     Book {
         in_doubt: with_last(&book.in_doubt, row),
@@ -64,7 +69,7 @@ pub fn on_exit_dropped(book: &Book, exit: &Copy) -> Book {
 
 /// The exit has ended, and what is left of it is not sent again. It is owed.
 pub fn on_exit_failed(book: &Book, exit: &Copy) -> Book {
-    on_copy_ended(&book.with_lot_owed(exit), &exit.id)
+    on_copy_ended(book, &exit.id)
 }
 
 /// Copied units that an order of `side` may close now: those that are held and
@@ -91,7 +96,7 @@ pub fn owed_units(book: &Book, account: &AccountId, key: &PositionKey) -> i64 {
     let held = row.units.abs();
     match has_left(book.net(key), side) {
         true => held,
-        false => exit_units(held, shares_sum(row), row.lot_size, false),
+        false => units_with_lot(held, row.lot_due, shares_sum(row), row.lot_size),
     }
 }
 
@@ -108,6 +113,7 @@ impl Book {
             .map(|row| match row.copy_id == copy.id {
                 true => InDoubt {
                     units: (row.units - units).max(0),
+                    lot: (row.lot - units).max(0),
                     ..row.clone()
                 },
                 false => row.clone(),
@@ -115,6 +121,7 @@ impl Book {
         let exiting = self.exiting.iter().map(|row| match row.copy_id == copy.id {
             true => Exiting {
                 units: (row.units - units).max(0),
+                lot: (row.lot - units).max(0),
                 ..row.clone()
             },
             false => row.clone(),
@@ -124,20 +131,6 @@ impl Book {
             exiting: exiting.collect(),
             ..self.clone()
         }
-    }
-
-    /// The one lot that this exit was for has not been sold. The shares do not
-    /// show that, so they are made smaller by it.
-    fn with_lot_owed(&self, exit: &Copy) -> Book {
-        let (account, key) = (&exit.follower, &exit.key);
-        let mut exits = self.exiting.iter();
-        let lot = exits.find(|row| row.copy_id == exit.id && row.is_one_lot && row.units > 0);
-        let held = self.held_by(account, key);
-        let (Some(lot), Some(held)) = (lot, held) else {
-            return self.clone();
-        };
-        let most = closable(self, account, key, exit.side) - lot.units;
-        self.with_held(with_shares_within(held, Decimal::from(most.max(0))))
     }
 
     /// The account holds nothing of the key any more, so nothing is in doubt.

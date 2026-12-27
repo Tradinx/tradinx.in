@@ -165,7 +165,7 @@ fn crossing_zero_gives_exit_then_entry() {
         is_flat: true,
         to_take: Some(share(&step.copies[0])),
         units: 0,
-        is_one_lot: false,
+        lot: 0,
     };
     assert_eq!(step.book.exiting, vec![exiting]);
     assert_eq!(held_by_f(&settle_all(&step)), -2);

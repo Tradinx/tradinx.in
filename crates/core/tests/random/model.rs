@@ -65,6 +65,9 @@ struct Close {
 struct Row {
     /// Below 0 for short.
     lots: i64,
+    /// Those of them that were due at the end of a lead order and are not sold.
+    /// They count as gone for everything else.
+    due: i64,
     shares: BTreeMap<String, Decimal>,
     /// Lead orders that took from a share.
     took: BTreeSet<String>,
@@ -96,20 +99,26 @@ impl Row {
 
     fn owed(&self) -> Decimal {
         let shares: Decimal = self.shares.values().sum();
-        (Decimal::from(self.lots.abs()) - shares).round_dp(DECIMALS)
+        (Decimal::from(self.lots.abs() - self.due) - shares).round_dp(DECIMALS)
     }
 
-    /// Lots to exit, after the close was taken from the shares.
-    fn exit(&self, close: &Close, is_done: bool) -> i64 {
-        if self.lots.signum() != close.side {
-            return 0;
-        }
+    /// So many lots go, first those that are due.
+    fn close(&mut self, lots: i64) {
+        self.lots -= self.lots.signum() * lots;
+        self.due = (self.due - lots).max(0);
+    }
+
+    /// Lots to exit, after the close was taken from the shares. Without those
+    /// that were due before.
+    fn exit(&mut self, close: &Close, is_done: bool) -> i64 {
         let owed = self.owed();
         let is_first = self.took.contains(&close.order) && !self.exited.contains(&close.order);
         if is_done && is_first && owed > Decimal::ZERO && owed < Decimal::ONE {
+            self.due += 1;
             return 1;
         }
-        owed.floor().to_i64().unwrap().clamp(0, self.lots.abs())
+        let most = self.lots.abs() - self.due;
+        owed.floor().to_i64().unwrap().clamp(0, most)
     }
 }
 
@@ -227,7 +236,8 @@ impl Model {
         if against > 0 && against == row.lots.abs() {
             row.shares.clear();
         }
-        row.lots += side * lots;
+        row.close(against);
+        row.lots += side * (lots - against);
         let share = entry.of_one_lot * Decimal::from(lots - against);
         if share > Decimal::ZERO {
             *row.shares.entry(entry.order.clone()).or_default() += share;
@@ -237,13 +247,14 @@ impl Model {
     /// Checks what is owed after a late fill, or after the exit that it waited
     /// for.
     pub fn check_catch_up(&mut self, id: &Id, is_idle: bool, answer: &CatchUp) -> Checked {
-        let (side, owed) = self
-            .rows
-            .get(id)
-            .map_or((0, Decimal::ZERO), |row| (row.lots.signum(), row.owed()));
+        let row = self.rows.get(id);
+        let (side, owed) = row.map_or((0, Decimal::ZERO), |row| {
+            (row.lots.signum(), row.owed() + Decimal::from(row.due))
+        });
         let is_later = self.is_leaving(id, side);
         let is_full = self.leads[&id.1].held_side() != side;
-        let is_due = is_full || owed >= Decimal::ONE;
+        let has_lot = row.is_some_and(|row| row.due > 0);
+        let is_due = is_full || has_lot || owed >= Decimal::ONE;
         match answer {
             CatchUp::Later => prop_assert!(side != 0 && !is_idle && is_later),
             CatchUp::Nothing => {
@@ -376,12 +387,16 @@ impl Model {
         let lead = &self.leads[&id.1];
         let row = self.rows.entry(id).or_default();
         row.take(&close);
-        let expected = row.exit(&close, is_done);
+        let (earlier, own) = match row.lots.signum() == close.side {
+            true => (row.due, row.exit(&close, is_done)),
+            false => (0, 0),
+        };
+        let expected = earlier + own;
         prop_assert_eq!(sent, expected * self.lot, "owes {}", row.owed());
-        if expected > 0 {
+        if own > 0 {
             row.exited.insert(close.order);
         }
-        row.lots -= close.side * filled / self.lot;
+        row.close(filled / self.lot);
         if filled > 0 && row.lots == 0 {
             row.shares.retain(|order, _| lead.count(order) > 0);
         }
@@ -423,6 +438,7 @@ impl Model {
             let empty = Row::default();
             let row = self.rows.get(&id).unwrap_or(&empty);
             prop_assert_eq!(held.units, row.lots * self.lot);
+            prop_assert_eq!(held.lot_due, row.due * self.lot);
             prop_assert_eq!(held.shares.len(), row.shares.len());
             for (order, units) in &held.shares {
                 let share = row.shares.get(order).copied().unwrap_or_default();

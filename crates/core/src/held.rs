@@ -11,6 +11,7 @@ use crate::doubt::closable;
 use crate::exit::{exit_units, share_left, Share};
 use crate::fills::{split, Fill};
 use crate::gone::{holds_less, HoldsLess};
+use crate::lot_due::units_with_lot;
 use crate::pnl::start_day;
 use crate::types::{AccountId, PositionKey, Side};
 
@@ -40,8 +41,8 @@ pub(crate) fn owes_an_exit(
     lot_size: i64,
 ) -> bool {
     let free = closable(book, account, key, side);
-    let kept = book.held_by(account, key).map_or(Decimal::ZERO, shares_sum);
-    exit_units(free, kept, lot_size, false) > 0
+    book.held_by(account, key)
+        .is_some_and(|row| units_with_lot(free, book.free_lot(row), shares_sum(row), lot_size) > 0)
 }
 
 /// Held units that an order of `side` would close, without their sign.
@@ -128,6 +129,7 @@ fn count_filled(
         return book.clone();
     }
     let price = price_of_new_part(copy, filled_units, average_price);
+    let before = book;
     let book = Book {
         held: start_day(&book.held, &BTreeMap::new(), day),
         ..book.with_less_open(copy, units)
@@ -139,7 +141,12 @@ fn count_filled(
         ..row
     };
     let (closes, opens) = split(row.units, copy.side, units);
+    let lot_closed = before.lot_closed(&row, copy, closes);
     let closed = closed(&row, copy.side, closes, price, multiplier);
+    let closed = Held {
+        lot_due: row.lot_due - lot_closed,
+        ..closed
+    };
     match copy.kind {
         CopyKind::Exit { .. } if closes == 0 => book,
         CopyKind::Exit { .. } if closed.units == 0 => book.with_held(Held {
@@ -207,7 +214,8 @@ pub fn on_copy_ended(book: &Book, copy_id: &str) -> Book {
 /// - Entries of other lead orders go on waiting, and so do entries that were
 ///   given after this exit, also those of the same update.
 ///
-/// Units in doubt are never in it.
+/// Units in doubt are never in it. A lot that was due before and is not sold goes
+/// with it.
 ///
 /// 0 units means nothing to send. Call `on_copy_ended` then too.
 pub fn plan_exit(book: &Book, copy: &Copy) -> (Book, i64) {
@@ -218,19 +226,29 @@ pub fn plan_exit(book: &Book, copy: &Copy) -> (Book, i64) {
     let book = close_shares(book, account, key, copy.side, order_id, share);
     let book = book.with_exit_taken(&copy.id);
     let free = closable(&book, account, key, copy.side);
-    let kept = book.held_by(account, key).map_or(Decimal::ZERO, shares_sum);
+    let row = book.held_by(account, key).cloned();
+    let row = row.as_ref();
+    let kept = row.map_or(Decimal::ZERO, shares_sum);
+    let earlier_lot = row.map_or(0, |row| book.free_lot(row)).min(free);
+    let others = free - earlier_lot;
     let planned = book.planned_for(account, order_id);
     // Looked up now, because the order may have ended after this copy was made.
     let is_order_done = book.progress(order_id).is_some_and(|saved| saved.is_done);
     let is_one_lot_due = is_order_done && planned.has_closed && planned.exit_units == 0;
-    let units = exit_units(free, kept, copy.lot_size, is_one_lot_due);
-    let is_one_lot = units > exit_units(free, kept, copy.lot_size, false);
-    let book = book.with_exit_planned(&copy.id, units, is_one_lot);
+    let own = exit_units(others, kept, copy.lot_size, is_one_lot_due);
+    let is_one_lot = own > exit_units(others, kept, copy.lot_size, false);
+    let lot = if is_one_lot { own } else { 0 };
+    let units = earlier_lot + own;
+    let book = book.with_exit_planned(&copy.id, units, earlier_lot + lot);
+    let book = match row {
+        Some(row) if is_one_lot => book.with_lot_due(row, lot),
+        _ => book,
+    };
     if units == 0 {
         return (book, 0);
     }
     let book = book.with_planned(Planned {
-        exit_units: planned.exit_units + units,
+        exit_units: planned.exit_units + own,
         ..planned
     });
     (book, units)
@@ -385,6 +403,7 @@ fn nothing_held(copy: &Copy, multiplier: Decimal, day: NaiveDate) -> Held {
         day,
         shares: Vec::new(),
         missed: Vec::new(),
+        lot_due: 0,
         fills: 0,
     }
 }
@@ -433,12 +452,12 @@ fn with_share(
 }
 
 impl Book {
-    fn with_exit_planned(&self, copy_id: &str, units: i64, is_one_lot: bool) -> Book {
+    fn with_exit_planned(&self, copy_id: &str, units: i64, lot: i64) -> Book {
         let exiting = self.exiting.iter().map(|row| match row {
             row if row.copy_id == copy_id => Exiting {
                 to_take: None,
                 units,
-                is_one_lot,
+                lot,
                 ..row.clone()
             },
             row => row.clone(),
