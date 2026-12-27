@@ -79,7 +79,10 @@ async fn a_crash_before_the_save_is_made_good() {
 
     assert_eq!(token, lost);
     assert!(world.works(&token).await);
-    assert_eq!(world.refreshes().len(), 2);
+    // A save that was on its way to MongoDB when the copy was killed can still
+    // arrive. Then the new tokens are there, and nobody has to ask again.
+    let sent = world.refreshes().len();
+    assert!((1..=2).contains(&sent), "{sent} refreshes");
 }
 
 /// This copy wanted to refresh too, but the other one was faster and then died.
