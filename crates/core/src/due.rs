@@ -51,7 +51,7 @@ impl Book {
                     side: exit.side,
                     units: exit.units,
                     not_due: exit.units - due,
-                    lot: exit.lot.min(due),
+                    lot: exit.lot,
                 }
             })
         })
@@ -95,8 +95,7 @@ impl Book {
 
     /// An order of `side` has closed units, `unplanned` of them not planned for
     /// it, and `row` is what is left. Units that are owed and in no exit go first,
-    /// and then those of the exit that was lost last. Never more is due than is
-    /// held.
+    /// and then those of the exit that was lost last.
     pub(crate) fn with_less_due(&self, row: &Held, side: Side, unplanned: i64) -> Book {
         let is_own = |lost: &InDoubt| {
             lost.side == side && lost.account == row.account && lost.key == row.key
@@ -109,8 +108,7 @@ impl Book {
             .filter(|exit| exit.side == side && exit.account == row.account && exit.key == row.key);
         let planned = due + on_way.map(|exit| exit.units).sum::<i64>();
         let owed = owed_units(&self.with_held(row.clone()), &row.account, &row.key);
-        let less = planned - owed.max(planned - unplanned);
-        let less = less.max(due - row.units.abs()).clamp(0, due);
+        let less = (planned - owed.max(planned - unplanned)).clamp(0, due);
         let newest_first = self.in_doubt.iter().rev();
         let start = (less, Vec::new());
         let (_, rows) = newest_first.fold(start, |(less, rows), lost| {

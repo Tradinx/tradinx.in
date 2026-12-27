@@ -122,6 +122,18 @@ fn units_of_an_exit_that_cannot_be_sent_are_due_for_those_in_doubt() {
     }
 }
 
+/// The lead still holds the lot that is left.
+#[test]
+fn nothing_is_due_of_an_exit_whose_units_another_order_has_closed() {
+    let (book, _) = lost(&holding(3), "B");
+    let (book, second) = sold(&book, "C");
+    let book = closed_by_another(&closed_by_another(&book));
+
+    let book = on_exit_failed(&book, &second);
+
+    assert_eq!((held_by_f(&book), due(&book)), (LOT, vec![(0, 0)]));
+}
+
 /// The lead is flat and then goes short, so F gets one more exit.
 #[test]
 fn no_more_is_due_than_is_held() {
@@ -234,4 +246,11 @@ fn a_lot_of_an_exit_that_was_never_placed_is_due_with_the_one_in_doubt() {
     let book = with_a_lot_due(LOT, &[("first", LOT, 0, LOT), ("second", LOT, LOT, 0)]);
 
     assert_eq!(due(&on_copy_ended(&book, "first")), [(LOT, LOT)]);
+}
+
+#[test]
+fn a_lot_that_another_order_has_closed_is_not_due_for_the_one_in_doubt() {
+    let book = with_a_lot_due(150, &[("old", LOT, 0, LOT)]);
+
+    assert_eq!(due(&closed_by_another(&book)), [(0, 0)]);
 }
