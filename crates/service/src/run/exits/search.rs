@@ -11,9 +11,8 @@ use tradinx_core::{Copy, CopyKind, CopyState, ExitTry};
 use super::super::entries::feed::read_orders;
 use super::super::Ctx;
 use super::answer::Answer;
-use super::count::count_exit;
+use super::count::count_with;
 use super::progress::{is_of, is_same_order};
-use super::save::change_copy;
 use crate::store::StoreError;
 
 /// The clocks of two computers are never quite the same.
@@ -160,8 +159,7 @@ pub async fn search_given_up(ctx: &Ctx, copy: &Copy) -> Result<(), StoreError> {
         return Ok(());
     }
     if let Found::One(answer) = search(ctx, copy).await? {
-        change_copy(ctx, &copy.id, |copy| answer.on(copy)).await?;
-        count_exit(ctx, &copy.id).await?;
+        count_with(ctx, &copy.id, |copy| answer.on(copy)).await?;
     }
     Ok(())
 }

@@ -22,20 +22,36 @@ use crate::store::{CopyChange, StoreError};
 /// Counts what is known of the orders of an exit. The same again changes
 /// nothing. Gives the copy as it is saved then.
 pub async fn count_exit(ctx: &Ctx, copy_id: &str) -> Result<Copy, StoreError> {
+    count_with(ctx, copy_id, Copy::clone).await
+}
+
+/// The same with a change of the copy, for example orders that were found. What
+/// they have filled is saved in the same step: when only the orders were saved,
+/// they would look like some that are counted.
+pub async fn count_with(
+    ctx: &Ctx,
+    copy_id: &str,
+    change: impl Fn(&Copy) -> Copy,
+) -> Result<Copy, StoreError> {
     let mut tries = Tries::default();
     loop {
-        match count_once(ctx, copy_id).await {
+        match count_once(ctx, copy_id, &change).await {
             Err(error) if tries.go_on(ctx, &error).await => {}
             result => return result,
         }
     }
 }
 
-async fn count_once(ctx: &Ctx, copy_id: &str) -> Result<Copy, StoreError> {
+async fn count_once(
+    ctx: &Ctx,
+    copy_id: &str,
+    change: impl Fn(&Copy) -> Copy,
+) -> Result<Copy, StoreError> {
     let before = find(ctx, copy_id).await?;
-    let progress = progress(&before, &ctx.known.orders(&before.follower));
+    let changed = change(&before);
+    let progress = progress(&changed, &ctx.known.orders(&before.follower));
     let stand_in = stand_in(ctx, &before, &progress).await?;
-    let after = updated(&before, &progress, progress.average_price(stand_in));
+    let after = updated(&changed, &progress, progress.average_price(stand_in));
     match after == before {
         true => Ok(before),
         false => save_known(ctx, &before, after).await,
@@ -93,7 +109,7 @@ fn left_behind(before: &Copy, after: &Copy, is_of_this_book: bool) -> Option<Ale
 /// What the user is told when units were closed that should not have been.
 fn too_much(ctx: &Ctx, before: &Copy, news: &News) -> Option<Alert> {
     let is_more = news.copy.filled_units > before.filled_units;
-    let after_all = is_more.then(|| filled_after_all(ctx, before));
+    let after_all = is_more.then(|| filled_after_all(ctx, before, &news.copy));
     match (after_all.unwrap_or(0), news.over) {
         (0, 0) => None,
         (0, over) => Some(texts::exited_too_much(&news.copy, over)),

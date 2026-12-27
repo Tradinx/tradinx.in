@@ -18,9 +18,9 @@ use super::super::entries::save::{find, Tries};
 use super::super::login::with_login;
 use super::super::orders::product;
 use super::super::Ctx;
-use super::count::save_known;
+use super::count::{count_exit, save_known};
 use super::position::ask_to_refresh;
-use super::progress::{is_of, is_side};
+use super::progress::{is_counted, is_of, is_side};
 use super::search::{is_known, search_given_up, CLOCKS_DIFFER_BY};
 use crate::store::StoreError;
 
@@ -74,6 +74,9 @@ async fn settle(ctx: &Ctx, copy_id: &str) -> Result<(), StoreError> {
         return Ok(());
     };
     search_given_up(ctx, &exit).await?;
+    // Orders that are known already can have filled without being counted, for
+    // example while the database was away.
+    count_exit(ctx, copy_id).await?;
     let mut tries = Tries::default();
     loop {
         match end_never_placed(ctx, copy_id, &rows).await {
@@ -104,7 +107,7 @@ async fn is_read_since(ctx: &Ctx, exit: &Copy) -> bool {
 
 async fn end_never_placed(ctx: &Ctx, id: &str, rows: &[OrderData]) -> Result<(), StoreError> {
     let exit = find(ctx, id).await?;
-    if exit.state != CopyState::Unknown {
+    if exit.state != CopyState::Unknown || !is_counted(&exit, rows) {
         return Ok(());
     }
     for row in rows {
@@ -127,7 +130,7 @@ async fn end_never_placed(ctx: &Ctx, id: &str, rows: &[OrderData]) -> Result<(),
 /// still be. When in doubt it is true: the units would be sold twice.
 async fn could_be(ctx: &Ctx, exit: &Copy, row: &OrderData) -> Result<bool, StoreError> {
     if is_of(exit, row) {
-        // What it has filled is counted.
+        // What it has filled is counted, see `is_counted`.
         return Ok(!is_over(row));
     }
     let Some(last) = exit.tries.last() else {

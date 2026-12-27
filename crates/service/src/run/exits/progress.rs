@@ -69,6 +69,11 @@ pub fn progress(copy: &Copy, orders: &[OrderData]) -> Progress {
     }
 }
 
+/// True when the copy has all that its orders have filled.
+pub fn is_counted(copy: &Copy, rows: &[OrderData]) -> bool {
+    progress(copy, rows).filled_units <= copy.filled_units
+}
+
 /// True for an order that came out of one of its tries, and for a part of one.
 /// The tags of Cirrus are never used twice, but a broker uses its IDs again on
 /// another day, and another order can have the same one.

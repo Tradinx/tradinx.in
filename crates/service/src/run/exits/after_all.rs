@@ -4,23 +4,20 @@
 use tradinx_core::{AccountId, Copy, CopyState, ExitTry};
 
 use super::super::Ctx;
-use super::count::count_exit;
+use super::count::count_with;
 use super::progress::progress;
-use super::save::change_copy;
 use super::search::{candidates, is_wanted_by_others, CLOCKS_DIFFER_BY};
 use super::settle::forgotten_at;
 use crate::store::StoreError;
 
-/// Looks for such orders in one account, and counts them.
+/// Looks for such orders in one account, and counts them together with those
+/// that were found before: what they fill can have been missed.
 pub async fn search_settled(ctx: &Ctx, account: &AccountId) -> Result<(), StoreError> {
     let now = ctx.clock.now();
     let exits = ctx.store.unanswered_exits(&ctx.user, account, now).await?;
     for exit in &exits {
         let orders = late_orders(ctx, exit).await?;
-        if !orders.is_empty() {
-            change_copy(ctx, &exit.id, |copy| with_orders(copy, &orders)).await?;
-            count_exit(ctx, &exit.id).await?;
-        }
+        count_with(ctx, &exit.id, |copy| with_orders(copy, &orders)).await?;
     }
     Ok(())
 }
@@ -74,9 +71,10 @@ fn with_order(one: ExitTry, (tag, units): &(String, i64)) -> ExitTry {
 }
 
 /// Units that the last try has filled, when it had been taken for never placed.
-pub fn filled_after_all(ctx: &Ctx, before: &Copy) -> i64 {
+/// `after` knows all its orders.
+pub fn filled_after_all(ctx: &Ctx, before: &Copy, after: &Copy) -> i64 {
     let is_settled = matches!(before.state, CopyState::Rejected | CopyState::PartlyCopied);
-    let last = before.tries.last().filter(|last| !last.is_answered);
+    let last = after.tries.last().filter(|last| !last.is_answered);
     let Some(last) = last.filter(|_| is_settled && !before.is_written_off) else {
         return 0;
     };

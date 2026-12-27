@@ -9,6 +9,7 @@ mod browser;
 #[path = "../entries/desk.rs"]
 mod desk;
 mod endings;
+mod found;
 mod late;
 mod lost;
 #[allow(dead_code)]

@@ -48,6 +48,19 @@ fn sent(tags: &[&str], ids: &[&str], placed_units: i64) -> Copy {
     }
 }
 
+/// Its tag can be saved before what it has filled.
+#[test]
+fn a_known_order_is_only_counted_when_its_units_are_in_the_copy() {
+    let copy = sent(&["T1"], &[], 150);
+    let rows = [order("T1", 150, 75), order("T2", 150, 150)];
+    let filled = |filled_units| Copy {
+        filled_units,
+        ..copy.clone()
+    };
+    assert!(!is_counted(&filled(0), &rows));
+    assert!(is_counted(&filled(75), &rows));
+}
+
 #[test]
 fn only_orders_of_its_own_tries_count() {
     let copy = sent(&["T1"], &["B-T2"], 150);
