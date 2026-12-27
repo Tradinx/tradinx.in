@@ -7,6 +7,7 @@ mod book;
 mod catch_up;
 mod copy;
 mod doubt;
+mod due;
 mod entry;
 mod exit;
 mod exposure;

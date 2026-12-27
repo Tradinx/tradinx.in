@@ -76,32 +76,32 @@ fn is_of(row: &Held, account: &AccountId, key: &PositionKey) -> bool {
 pub fn units_too_many(book: &Book, exit: &Copy, filled_units: i64) -> i64 {
     let held = units_against(book, &exit.follower, &exit.key, exit.side);
     let new = filled_units - exit.filled_units;
-    (new - not_of_the_lead(book, exit, held)).max(0)
+    let due = |row: &Held| not_of_the_lead(book, row, exit.side, (held, row.lot_due));
+    let due = book.held_by(&exit.follower, &exit.key).map_or(0, due);
+    (new - due.clamp(0, held)).max(0)
 }
 
 /// Units that this exit may still sell: held from copying, not in doubt, and
-/// not held by the lead. A late order of an exit before it can have closed what
-/// it was planned for.
+/// not held by the lead. What is in doubt and due counts as sold. A late order of
+/// an exit before it can have closed what it was planned for.
 pub fn units_due(book: &Book, exit: &Copy) -> i64 {
+    let held = units_against(book, &exit.follower, &exit.key, exit.side);
     let free = closable(book, &exit.follower, &exit.key, exit.side);
-    not_of_the_lead(book, exit, free)
+    let due = |row: &Held| {
+        let rest = held - book.due_in_doubt(row);
+        not_of_the_lead(book, row, exit.side, (rest, book.free_lot(row)))
+    };
+    let due = book.held_by(&exit.follower, &exit.key).map_or(0, due);
+    due.clamp(0, free)
 }
 
-/// Those of `units`, which are held against this exit, that the lead does not
-/// hold.
-fn not_of_the_lead(book: &Book, exit: &Copy, units: i64) -> i64 {
-    let Some(row) = book.held_by(&exit.follower, &exit.key) else {
-        return 0;
-    };
+/// Those of the last `units` of the row that the lead does not hold, when `lot`
+/// of them go in any case.
+fn not_of_the_lead(book: &Book, row: &Held, side: Side, (units, lot): (i64, i64)) -> i64 {
     let kept = shares_of_the_lead(row);
     let others = row.units.abs() - units;
-    let open = beyond(book, row, exit.side, kept) - others;
-    let lot = match others {
-        0 => row.lot_due,
-        _ => book.free_lot(row),
-    };
-    let whole = units_with_lot(units, lot, kept, row.lot_size);
-    open.max(whole).clamp(0, units)
+    let open = beyond(book, row, side, kept) - others;
+    open.max(units_with_lot(units, lot, kept, row.lot_size))
 }
 
 /// The units of the row without the whole lots that `kept` needs, and the lot
@@ -124,7 +124,7 @@ fn in_doubt(book: &Book, row: &Held, side: Side, most: i64) -> Vec<(String, i64)
     let rows = book.in_doubt.iter();
     let own = rows.filter(|lost| lost.side == side && is_of(row, &lost.account, &lost.key));
     let (_, units) = own.fold((most, Vec::new()), |(most, mut units), lost| {
-        let open = lost.units.min(most);
+        let open = lost.due().min(most);
         units.extend((open > 0).then(|| (lost.copy_id.clone(), open)));
         (most - open, units)
     });

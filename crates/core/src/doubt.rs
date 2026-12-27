@@ -11,6 +11,7 @@ use crate::book::{Book, Exiting, Held};
 use crate::copy::{Copy, CopyKind};
 use crate::held::{closing_side, on_copy_ended, plan_exit, shares_left, shares_sum, units_against};
 use crate::lot_due::units_with_lot;
+use crate::open::units_due;
 use crate::step::{has_left, with_last};
 use crate::types::{AccountId, PositionKey, Side};
 
@@ -24,7 +25,11 @@ pub struct InDoubt {
     pub side: Side,
     /// Without a sign.
     pub units: i64,
-    /// Those of `units` that are of `Held::lot_due`.
+    /// Those of `units` that are not due any more, because another order has
+    /// closed as many. They may be sold all the same.
+    #[serde(default)]
+    pub not_due: i64,
+    /// Those of `units` that are of `Held::lot_due`. They are due.
     #[serde(default)]
     pub lot: i64,
 }
@@ -35,8 +40,10 @@ pub fn on_exit_unknown(book: &Book, exit: &Copy) -> Book {
     let mut exits = book.exiting.iter();
     let lot = exits.find(|row| row.copy_id == exit.id);
     let lot = lot.map_or(0, |row| row.lot);
-    let book = on_copy_ended(book, &exit.id);
     let units = exit.units - exit.filled_units;
+    // An order of an earlier exit can have closed them meanwhile.
+    let due = units_due(book, exit).min(units);
+    let book = on_copy_ended(book, &exit.id);
     if units <= 0 {
         return book;
     }
@@ -46,7 +53,8 @@ pub fn on_exit_unknown(book: &Book, exit: &Copy) -> Book {
         key: exit.key.clone(),
         side: exit.side,
         units,
-        lot: lot.min(units),
+        not_due: units - due,
+        lot: lot.min(due),
     };
     Book {
         in_doubt: with_last(&book.in_doubt, row),
@@ -113,6 +121,7 @@ impl Book {
             .map(|row| match row.copy_id == copy.id {
                 true => InDoubt {
                     units: (row.units - units).max(0),
+                    not_due: row.not_due.min(row.units - units).max(0),
                     lot: (row.lot - units).max(0),
                     ..row.clone()
                 },

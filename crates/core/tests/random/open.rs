@@ -256,7 +256,9 @@ impl World {
             }
             Fate::Lost(tenths) => {
                 self.book = on_exit_unknown(&self.book, &exit);
-                self.position(&exit).lose(&exit);
+                let id = place(&exit);
+                let position = self.positions.get_mut(&id).unwrap();
+                position.lose(&exit, &self.leads[id.1]);
                 let filled = exit.units / LOT * tenths / 10 * LOT;
                 self.lost.push((exit, filled));
             }
@@ -381,7 +383,7 @@ fn in_doubt(position: &Position, all: i64) -> Vec<(String, i64)> {
     let mut doubt = Vec::new();
     let closing = position.lost.iter();
     for exit in closing.filter(|exit| exit.side.sign() * position.net < 0) {
-        let open = left.min(exit.units);
+        let open = left.min(exit.due);
         left -= open;
         if open > 0 {
             doubt.push((exit.id.clone(), open));

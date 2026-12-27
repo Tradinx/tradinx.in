@@ -7,7 +7,7 @@ use rust_decimal::Decimal;
 
 use crate::book::{with_entry, Book, Exiting, Held, Planned, Waiting};
 use crate::copy::{Copy, CopyKind};
-use crate::doubt::closable;
+use crate::doubt::{closable, InDoubt};
 use crate::exit::{exit_units, share_left, Share};
 use crate::fills::{split, Fill};
 use crate::gone::{holds_less, HoldsLess};
@@ -40,9 +40,13 @@ pub(crate) fn owes_an_exit(
     side: Side,
     lot_size: i64,
 ) -> bool {
-    let free = closable(book, account, key, side);
-    book.held_by(account, key)
-        .is_some_and(|row| units_with_lot(free, book.free_lot(row), shares_sum(row), lot_size) > 0)
+    let held = units_against(book, account, key, side);
+    let Some(row) = book.held_by(account, key).filter(|_| held > 0) else {
+        return false;
+    };
+    let (rest, lot) = (held - book.due_in_doubt(row), book.free_lot(row));
+    units_with_lot(rest, lot, shares_sum(row), lot_size) > 0
+        && closable(book, account, key, side) > 0
 }
 
 /// Held units that an order of `side` would close, without their sign.
@@ -136,12 +140,13 @@ fn count_filled(
         ..row
     };
     let (closes, opens) = split(row.units, copy.side, units);
-    let lot_closed = before.lot_closed(&row, copy, closes);
+    let (lot_closed, unplanned) = before.lot_closed(&row, copy, closes);
     let closed = closed(&row, copy.side, closes, price, multiplier);
     let closed = Held {
         lot_due: row.lot_due - lot_closed,
         ..closed
     };
+    let book = book.with_less_due(&closed, copy.side, unplanned);
     match copy.kind {
         CopyKind::Exit { .. } if closes == 0 => book,
         CopyKind::Exit { .. } if closed.units == 0 => book.with_held(Held {
@@ -184,12 +189,17 @@ fn with_opened_share(
 pub fn on_copy_ended(book: &Book, copy_id: &str) -> Book {
     let waiting = book.waiting.iter().filter(|row| row.copy_id != copy_id);
     let exiting = book.exiting.iter().filter(|row| row.copy_id != copy_id);
-    let in_doubt = book.in_doubt.iter().filter(|row| row.copy_id != copy_id);
-    Book {
+    let ended = |row: &&InDoubt| row.copy_id == copy_id;
+    let in_doubt = book.in_doubt.iter().filter(|row| !ended(row));
+    let after = Book {
         waiting: waiting.cloned().collect(),
         exiting: exiting.cloned().collect(),
         in_doubt: in_doubt.cloned().collect(),
         ..book.with_exit_taken(copy_id)
+    };
+    match book.in_doubt.iter().find(ended) {
+        Some(lost) => after.with_due_of(lost),
+        None => after,
     }
 }
 
@@ -221,27 +231,35 @@ pub fn plan_exit(book: &Book, copy: &Copy) -> (Book, i64) {
     let book = close_shares(book, account, key, copy.side, order_id, share);
     let book = book.with_exit_taken(&copy.id);
     let free = closable(&book, account, key, copy.side);
-    let row = book.held_by(account, key).cloned();
+    let held = units_against(&book, account, key, copy.side);
+    let row = book.held_by(account, key).filter(|_| held > 0).cloned();
     let row = row.as_ref();
     let kept = row.map_or(Decimal::ZERO, shares_sum);
-    let earlier_lot = row.map_or(0, |row| book.free_lot(row)).min(free);
-    let others = free - earlier_lot;
+    // Worked out as if all that is due already were sold.
+    let rest = held - row.map_or(0, |row| book.due_in_doubt(row));
+    let earlier_lot = row.map_or(0, |row| book.free_lot(row)).min(rest);
+    let others = rest - earlier_lot;
     let planned = book.planned_for(account, order_id);
     // Looked up now, because the order may have ended after this copy was made.
     let is_order_done = book.progress(order_id).is_some_and(|saved| saved.is_done);
     let is_one_lot_due = is_order_done && planned.has_closed && planned.exit_units == 0;
     let own = exit_units(others, kept, copy.lot_size, is_one_lot_due);
     let is_one_lot = own > exit_units(others, kept, copy.lot_size, false);
-    let lot = if is_one_lot { own } else { 0 };
-    let units = earlier_lot + own;
-    let book = book.with_exit_planned(&copy.id, units, earlier_lot + lot);
-    let book = match row {
-        Some(row) if is_one_lot => book.with_lot_due(row, lot),
-        _ => book,
-    };
-    if units == 0 {
+    let lot = earlier_lot + if is_one_lot { own } else { 0 };
+    let due = earlier_lot + own;
+    // The others are in doubt, so they wait until it is known whether they are
+    // sold.
+    let units = due.min(free);
+    let later = (due - units, (lot - units).max(0));
+    let book = book.with_exit_planned(&copy.id, units, lot.min(units));
+    if due == 0 {
         return (book, 0);
     }
+    let book = match row {
+        Some(row) if is_one_lot => book.with_lot_due(row, own).with_more_due(row, later, true),
+        Some(row) => book.with_more_due(row, later, false),
+        None => book,
+    };
     let book = book.with_planned(Planned {
         exit_units: planned.exit_units + own,
         ..planned

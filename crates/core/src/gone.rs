@@ -42,11 +42,17 @@ pub fn on_units_gone(book: &Book, account: &AccountId, key: &PositionKey, left: 
     match row.filter(|row| row.units.abs() > left) {
         Some(row) => {
             let others = row.units.abs() - row.lot_due;
-            book.with_held(Held {
+            let after = Held {
                 units: row.units.signum() * left,
                 lot_due: (left - others).max(0),
                 ..with_shares_within(row, Decimal::from(left))
-            })
+            };
+            let side = match row.units {
+                units if units > 0 => Side::Sell,
+                _ => Side::Buy,
+            };
+            book.with_less_due(&after, side, row.units.abs() - left)
+                .with_held(after)
         }
         None => book,
     }

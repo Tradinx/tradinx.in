@@ -147,6 +147,7 @@ fn a_new_book_leaves_one_alert_for_each_unit_that_was_open() {
         key: key(),
         side: Side::Sell,
         units: 75,
+        not_due: 0,
         lot: 0,
     };
     let running = Exiting {

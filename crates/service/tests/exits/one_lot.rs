@@ -4,10 +4,12 @@
 //!
 //! F1 copies a third and holds two lots, and the lead six.
 
+use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
-use tradinx_core::{Copy, CopyState, SkipReason};
+use tradinx_core::{Copy, CopyState, Follower, Setup, Side, Size, SkipReason};
 use tradinx_fake_cirrus::Behaviour;
 
+use crate::desk::*;
 use crate::endings::a_third;
 use crate::lost::{never_placed, FORGOTTEN};
 use crate::room::*;
@@ -121,4 +123,59 @@ async fn a_lot_that_failed_goes_with_the_next_sell_and_no_other_lot() {
     let third = sell_one(&room, "4").await;
     assert_eq!(end(&third), (CopyState::Skipped, 0, 0));
     assert_eq!(room.sold("F1"), 75);
+}
+
+fn half() -> Setup {
+    let size = Size::Multiplier(dec!(0.5));
+    Setup {
+        followers: vec![Follower::with_starting_limits(account("F1"), size)],
+        ..setup(&[])
+    }
+}
+
+async fn buy(room: &Room, number: &str, units: i64) {
+    let bought = room.desk.lead(number, Side::Buy, units).await;
+    room.run(&bought).await;
+    room.tell().await;
+    room.desk.pass(10).await;
+}
+
+/// F1 copies half. The first exit was settled as never placed, and the next one
+/// has no answer either. Then the order of the first shows up filled, and the
+/// lead trades on before the second is settled too.
+#[tokio::test]
+async fn a_lot_is_not_sold_for_units_that_an_old_order_has_closed() {
+    for (name, bought, sold, left) in [("four", 300, 225, 75), ("two", 150, 75, 0)] {
+        let room = Room::with(&format!("lot_after_all_{name}"), half()).await;
+        room.open(bought).await;
+        // Of the user, so that the account is never empty.
+        room.by_hand("F1", Side::Buy, 300);
+        room.tell().await;
+        room.desk.pass(10).await;
+        room.fake().script(Behaviour::PlaceUnseen);
+        let first = room.sell("2", sold).await.remove(0);
+        room.fake().leave_out_orders();
+        assert_eq!(end(&first), (CopyState::Unknown, 75, 0));
+        room.fake().script(never_placed());
+        room.desk.pass(FORGOTTEN).await;
+        room.follow_until_known(&first.id).await;
+        room.follow_to_the_end().await;
+        room.fake().clear_script();
+        let second = room.desk.copy(&format!("{}:next", first.id)).await;
+        assert_eq!(end(&second), (CopyState::Unknown, 75, 0));
+        room.fake().show_orders();
+        room.tell().await;
+        room.follow_for(3).await;
+        assert_eq!(room.desk.held("F1").await, bought / 2 - 75, "{name}");
+
+        buy(&room, "3", 150).await;
+        room.sell("4", 150).await;
+        room.desk.pass(FORGOTTEN).await;
+        room.follow_until_known(&second.id).await;
+        room.follow_to_the_end().await;
+
+        assert_eq!(room.desk.held("F1").await, left, "{name}");
+        assert_eq!(room.position("F1"), left + 300, "{name}");
+        assert!(room.alerts().await.is_empty(), "{name}");
+    }
 }

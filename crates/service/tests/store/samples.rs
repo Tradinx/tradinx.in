@@ -166,6 +166,7 @@ pub fn full_book(setup_id: &str) -> Book {
             key: key("I1"),
             side: Side::Buy,
             units: 25,
+            not_due: 0,
             lot: 25,
         }],
         still_held: vec![full_still_held()],
