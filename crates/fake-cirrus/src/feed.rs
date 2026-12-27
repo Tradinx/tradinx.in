@@ -93,6 +93,14 @@ impl FakeCirrus {
         });
     }
 
+    /// From now on Cirrus lists this order without the app that placed it.
+    pub fn forget_app(&self, order_tag: &str) {
+        self.change(|world| {
+            let index = world.tagged(order_tag);
+            world.orders[index].app = None;
+        });
+    }
+
     /// Cirrus lists the orders that were left out.
     pub fn show_orders(&self) {
         self.show_some(usize::MAX);

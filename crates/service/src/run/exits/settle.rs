@@ -105,12 +105,17 @@ async fn is_read_since(ctx: &Ctx, exit: &Copy) -> bool {
     times.is_some_and(|(read_at, forgotten_at)| read_at - forgotten_at >= LONGEST_READ)
 }
 
-async fn end_never_placed(ctx: &Ctx, id: &str, rows: &[OrderData]) -> Result<(), StoreError> {
+/// `read` is the whole order book as it was just read. An order that the broker
+/// has confirmed can be missing in it all the same, so what is known besides
+/// counts as well.
+async fn end_never_placed(ctx: &Ctx, id: &str, read: &[OrderData]) -> Result<(), StoreError> {
     let exit = find(ctx, id).await?;
-    if exit.state != CopyState::Unknown || !is_counted(&exit, rows) {
+    let known = ctx.known.orders(&exit.follower);
+    let rows: Vec<OrderData> = read.iter().cloned().chain(known).collect();
+    if exit.state != CopyState::Unknown || !is_counted(&exit, &rows) {
         return Ok(());
     }
-    for row in rows {
+    for row in &rows {
         if could_be(ctx, &exit, row).await? {
             return Ok(());
         }
@@ -121,7 +126,7 @@ async fn end_never_placed(ctx: &Ctx, id: &str, rows: &[OrderData]) -> Result<(),
             _ => CopyState::PartlyCopied,
         },
         message: Some(NEVER_PLACED.to_string()),
-        never_placed: exit.units - exit.filled_units,
+        never_placed: (exit.units - exit.filled_units).max(0),
         ..exit.clone()
     };
     save_known(ctx, &exit, ended).await.map(|_| ())

@@ -2,8 +2,8 @@
 //! wrong.
 
 use tradinx::alerts::AlertKind;
-use tradinx_core::{CopyState, Side};
-use tradinx_fake_cirrus::{Behaviour, FakeInstrument, Gate};
+use tradinx_core::{Copy, CopyState, OrderState, Side};
+use tradinx_fake_cirrus::{Behaviour, FakeInstrument, Gate, Settlement};
 
 use crate::desk::*;
 use crate::endings::turned_on_again;
@@ -194,4 +194,63 @@ async fn units_of_an_earlier_book_that_were_never_exited_are_told() {
     assert_eq!(room.alert_kinds().await, [AlertKind::LeftBehind]);
     let text = room.text_of(AlertKind::LeftBehind).await;
     assert!(text.contains(" 75 units of I1 in account F1"), "{text}");
+}
+
+/// Cirrus answered the exit with the tag of its order, and nobody knows what the
+/// broker did with it. Gives the tag.
+async fn answered_with_a_tag(name: &str) -> (Room, Copy, String) {
+    let state = OrderState::Submitted;
+    let (room, lost) = with_own_units(name, Behaviour::UnknownSlice { state }).await;
+    let tag = room.sells("F1").pop().unwrap().order_tag;
+    (room, lost, tag)
+}
+
+/// The feed has said that the order waits at the broker. The order book that is
+/// read later does not have it.
+#[tokio::test]
+async fn an_order_that_is_known_to_be_open_is_not_taken_for_never_placed() {
+    let (room, lost, tag) = answered_with_a_tag("known_open").await;
+    room.fake().settle(&tag, Settlement::Resting);
+    room.tell().await;
+    room.fake().leave_out_order(&tag);
+
+    room.desk.pass(FORGOTTEN).await;
+    for _ in 0..3 {
+        room.follow_for(10).await;
+        room.desk.pass(20).await;
+    }
+
+    assert_eq!(room.exits().len(), 1, "its units are not sold again");
+    let known = room.desk.copy(&lost.id).await;
+    assert_eq!(end(&known), (CopyState::Unknown, 75, 0));
+    room.fake().fill(&tag, 75);
+    room.fake().show_orders();
+    room.tell().await;
+    let found = room.follow_until_known(&lost.id).await;
+    assert_eq!(end(&found), (CopyState::Copied, 75, 75));
+    assert_eq!((room.sold("F1"), room.desk.held("F1").await), (75, 75));
+    assert!(room.alerts().await.is_empty());
+}
+
+/// Cirrus lists the order later without the name of the app. The feed does not
+/// take it for one of ours then, but the exit knows its tag.
+#[tokio::test]
+async fn an_order_that_has_lost_its_app_is_not_taken_for_never_placed() {
+    let (room, lost, tag) = answered_with_a_tag("no_app").await;
+    room.fake().leave_out_order(&tag);
+    room.tell().await;
+    room.fake().settle(&tag, Settlement::Filled);
+    room.fake().forget_app(&tag);
+    room.fake().show_orders();
+
+    room.desk.pass(FORGOTTEN).await;
+    for _ in 0..3 {
+        room.follow_for(10).await;
+        room.desk.pass(20).await;
+    }
+
+    assert_eq!(room.exits().len(), 1, "its units are not sold again");
+    assert_eq!(room.position("F1"), 225);
+    let known = room.desk.copy(&lost.id).await;
+    assert_eq!(known.state, CopyState::Unknown);
 }
