@@ -54,19 +54,13 @@ impl Book {
     }
 
     /// How much of the lot that is due goes when `copy` closes so many units of
-    /// the row, and how many of the units were not planned for it. An exit sells
-    /// its part of the lot first and then its other units. All that is beyond
-    /// those of the exit was not planned, and neither is anything that an entry
-    /// closes: then the lot goes first too.
-    pub(crate) fn lot_closed(&self, row: &Held, copy: &Copy, closes: i64) -> (i64, i64) {
-        let exiting = self.exiting.iter();
-        let exiting = exiting.map(|exit| (&exit.copy_id, exit.units, exit.lot));
-        let in_doubt = self.in_doubt.iter();
-        let in_doubt = in_doubt.map(|lost| (&lost.copy_id, lost.due(), lost.lot));
-        let own = exiting.chain(in_doubt).find(|(id, ..)| **id == copy.id);
-        let (units, lot) = own.map_or((0, 0), |(_, units, lot)| (units, lot));
+    /// the row. An exit sells its part of the lot first and then its other units.
+    /// All that is beyond what is still due of the exit was not planned, and
+    /// neither is anything that an entry closes: then the lot goes first too.
+    pub(crate) fn lot_closed(&self, row: &Held, copy: &Copy, closes: i64) -> i64 {
+        let own = self.due_of(&copy.id);
+        let (units, lot) = own.map_or((0, 0), |own| (own.due(), own.lot));
         let unplanned = (closes - units).max(0);
-        let lot = (closes.min(lot) + unplanned).min(row.lot_due);
-        (lot, unplanned)
+        (closes.min(lot) + unplanned).min(row.lot_due)
     }
 }

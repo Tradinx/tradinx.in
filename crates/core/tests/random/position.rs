@@ -297,16 +297,14 @@ impl Position {
         due + (held - due - lots_up(self.asked.values().sum())).max(0)
     }
 
-    /// An order of `side` has closed units, and so many of them were not planned
-    /// for it. What is owed goes first as far as no exit has it, and then that of
-    /// the exit that was lost last.
+    /// An order of `side` has closed units, and so many of them were not due from
+    /// it. Of what is left to sell, the lost exits may have sold theirs, and
+    /// nothing else has. So they only lose what is more than all that is owed, and
+    /// first the one that was lost last.
     fn less_is_due(&mut self, unplanned: i64, side: Side, lead: &Lead) {
         let own = self.lost.iter().filter(|lost| lost.side == side);
         let due: i64 = own.map(|lost| lost.due).sum();
-        let on_way = self.exits.values().filter(|exit| exit.side == side);
-        let planned = due + on_way.filter_map(|exit| exit.units).sum::<i64>();
-        let less = planned - self.owed(lead).max(planned - unplanned);
-        let mut less = less.max(due - self.net.abs()).clamp(0, due);
+        let mut less = (due - self.owed(lead)).min(unplanned).max(0);
         let own = self.lost.iter_mut().rev();
         for lost in own.filter(|lost| lost.side == side) {
             let taken = less.min(lost.due);
@@ -344,7 +342,10 @@ impl Position {
     pub fn lose(&mut self, exit: &Copy, lead: &Lead) {
         let due = self.due_of(&exit.id, lead);
         self.exits.remove(&exit.id);
-        let free = self.pass_on(&exit.id, exit.side, due);
+        let doubted: i64 = self.lost_of(exit.side).map(|lost| lost.units).sum();
+        // It may have sold these. Only what is in doubt already is not from it.
+        let free = (self.against(exit.side) - doubted).max(0);
+        self.pass_on(&exit.id, exit.side, (due - free).max(0));
         let due = due.min(free);
         for own in self
             .due
@@ -376,33 +377,26 @@ impl Position {
         }
     }
 
-    /// The exit does not sell these units. Where all that is held is in doubt,
-    /// that of the lost exits is due instead. Gives how much is not in doubt.
-    fn pass_on(&mut self, id: &str, side: Side, units: i64) -> i64 {
-        if self.against(side) == 0 {
-            return 0;
-        }
-        let doubted: i64 = self.lost_of(side).map(|lost| lost.units).sum();
-        let free = (self.against(side) - doubted).max(0);
-        let is_own = |due: &Due| due.by.as_deref() == Some(id);
-        let own = self.due.iter().filter(|due| is_own(due));
-        let own: i64 = own.map(|due| due.units).sum();
-        let of_the_lot = (own.min(units) - free).max(0);
-        let mut left = of_the_lot;
-        for due in self.due.iter_mut().filter(|due| is_own(due)) {
-            left -= due.take(left);
-        }
-        self.is_due_later((units - free).max(0), of_the_lot);
+    /// The exit does not sell these units. The lost ones may have sold them, as
+    /// far as they were for more than is due from them.
+    fn pass_on(&mut self, id: &str, side: Side, units: i64) {
+        let room: i64 = self.lost_of(side).map(|lost| lost.units - lost.due).sum();
+        let units = units.min(room);
+        let mut own = self.due.iter_mut();
+        let own = own.find(|due| due.by.as_deref() == Some(id));
+        let of_the_lot = own.map_or(0, |own| own.take(units));
+        self.is_due_later(units, of_the_lot);
         self.due.retain(|due| due.units > 0);
-        free
     }
 
     /// So many units of an exit fill. Never more than there are.
     pub fn close(&mut self, exit: &Copy, units: i64, lead: &Lead) {
         let closes = units.min(self.against(exit.side));
+        // Another order can have closed its units meanwhile.
+        let still_due = self.due_of(&exit.id, lead);
         let mut lost = self.lost.iter_mut();
         let lost = lost.find(|lost| lost.id == exit.id);
-        let planned = lost.as_ref().map_or(exit.units, |lost| lost.due);
+        let planned = lost.as_ref().map_or(still_due, |lost| lost.due);
         if let Some(lost) = lost {
             lost.units -= closes;
             lost.due -= closes.min(planned);

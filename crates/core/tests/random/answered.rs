@@ -3,6 +3,9 @@
 //! Both must end with the same units, shares and units sold. That holds as well
 //! when an exit was settled as never placed and its order fills after all.
 //!
+//! What a lost exit has filled is decided when it gets lost. No order may turn
+//! out to have closed units that the lead still holds.
+//!
 //! `left_out.rs` has examples of what is left out here.
 
 use proptest::prelude::*;
@@ -33,8 +36,8 @@ enum Fate {
     Fails,
 }
 
-/// The others were settled as never placed, and their order fills after all, so
-/// many orders later. By then the next exit has not sold them.
+/// The others were settled as never placed, and it turns out so many orders later
+/// that they have filled after all. By then the next exit has not sold them.
 #[derive(Clone, Copy, Debug)]
 struct AfterAll {
     orders: usize,
@@ -44,7 +47,7 @@ struct AfterAll {
 /// What the next exit is doing when that order fills.
 #[derive(Clone, Copy, Debug)]
 enum Next {
-    /// It never reaches the broker, and that is known so many orders later.
+    /// It never reaches the broker, and that is known so many orders after that.
     Lost { orders: usize },
     /// The order fills right after it.
     Failed,
@@ -101,6 +104,9 @@ struct Run {
     lost: Vec<Lost>,
     /// Exits that were settled, and when their orders fill after all.
     settled: Vec<(usize, Copy)>,
+    /// True once an exit was lost whose order shows up after it was settled, and
+    /// until nothing is lost any more. See `without_a_second_late_order`.
+    has_late_order: bool,
     /// What all exits together have sold and bought.
     exited: i64,
     names: usize,
@@ -113,21 +119,22 @@ impl Run {
             book: lead_holds(0),
             lost: Vec::new(),
             settled: Vec::new(),
+            has_late_order: false,
             exited: 0,
             names: 0,
         }
     }
 
-    fn trade(&mut self, at: usize, trade: Trade) {
+    fn trade(&mut self, at: usize, trade: Trade) -> Checked {
         let side = if trade.is_buy { Side::Buy } else { Side::Sell };
         let units = side.sign() * trade.lots * LOT;
-        self.find(at);
+        self.find(at)?;
         // An entry is not sent while units of the other side are held, so an
         // exit that is lost would keep it from being copied.
         let after = net(&self.book, &key("I1")) + units;
         let is_turning = held_by_f(&self.book) * side.sign() < 0 && after * side.sign() > 0;
         let fate = if is_turning {
-            self.find(usize::MAX);
+            self.find(usize::MAX)?;
             Fate::Answered
         } else {
             trade.fate
@@ -142,9 +149,10 @@ impl Run {
             match copy.kind {
                 _ if copy.state != CopyState::Pending => {}
                 CopyKind::Entry { .. } => self.book = settle(&self.book, &copy),
-                CopyKind::Exit { .. } => self.exit(at, copy, fate),
+                CopyKind::Exit { .. } => self.exit(at, copy, fate)?,
             }
         }
+        Ok(())
     }
 
     /// It has its units from now on.
@@ -154,7 +162,7 @@ impl Run {
         Copy { units, ..exit }
     }
 
-    fn exit(&mut self, at: usize, exit: Copy, fate: Fate) {
+    fn exit(&mut self, at: usize, exit: Copy, fate: Fate) -> Checked {
         let exit = self.plan(exit);
         let units = exit.units;
         // What is lost counts as sold when a lot is due.
@@ -169,13 +177,26 @@ impl Run {
                 after_all,
             } if units > 0 => {
                 let filled = units / LOT * tenths / 10 * LOT;
+                let after_all = after_all.filter(|_| filled < units);
+                let after_all = self.without_a_second_late_order(after_all);
                 self.lose(at + orders, exit, filled, after_all);
             }
             Fate::Fails if units > 0 && is_lot => {
                 self.book = on_exit_failed(&self.book, &exit);
             }
-            _ => self.end(at, &exit, units),
+            _ => self.end(at, &exit, units)?,
         }
+        Ok(())
+    }
+
+    /// When two exits were settled as never placed and both orders show up filled,
+    /// too much can be sold: nothing says any more that the second one may have
+    /// filled. `left_out.rs` has an example.
+    fn without_a_second_late_order(&mut self, after_all: Option<AfterAll>) -> Option<AfterAll> {
+        let is_quiet = self.lost.is_empty() && self.settled.is_empty();
+        let has_late_order = self.has_late_order && !is_quiet;
+        self.has_late_order = has_late_order || after_all.is_some();
+        after_all.filter(|_| !has_late_order)
     }
 
     fn lose(&mut self, at: usize, exit: Copy, filled: i64, after_all: Option<AfterAll>) {
@@ -188,82 +209,80 @@ impl Run {
         });
     }
 
-    fn fill(&mut self, exit: &Copy, units: i64) {
+    fn fill(&mut self, exit: &Copy, units: i64) -> Checked {
+        let too_many = units_too_many(&self.book, exit, exit.filled_units + units);
+        prop_assert_eq!(too_many, 0, "too many of {} by {}", units, exit.id);
         self.exited += exit.side.sign() * units;
         self.book = fill(&self.book, exit, exit.filled_units + units);
+        Ok(())
     }
 
-    fn end(&mut self, at: usize, exit: &Copy, filled: i64) {
-        self.fill(exit, filled);
+    fn end(&mut self, at: usize, exit: &Copy, filled: i64) -> Checked {
+        self.fill(exit, filled)?;
         self.book = on_copy_ended(&self.book, &exit.id);
-        if let Some(next) = self.next() {
-            self.exit(at, next, Fate::Answered);
+        match self.next() {
+            Some(next) => self.exit(at, next, Fate::Answered),
+            None => Ok(()),
         }
     }
 
-    /// All that is lost until now is found, the oldest first, and then the
-    /// orders that show up after all.
-    fn find(&mut self, at: usize) {
+    /// The orders that show up after all come first, before the next exit of
+    /// theirs is found. Then all that is lost until now, the oldest first.
+    fn find(&mut self, at: usize) -> Checked {
+        self.show_up(at)?;
         while let Some(place) = self.lost.iter().position(|lost| lost.at <= at) {
             let lost = self.lost.remove(place);
-            // It has not sold again what an older order has closed.
-            let too_many = units_too_many(&self.book, &lost.exit, lost.filled);
-            let filled = lost.filled - too_many;
+            let found_at = at.min(lost.at);
             match lost.after_all {
-                Some(after_all) if filled < lost.exit.units => {
-                    self.settle(at.min(lost.at), &lost.exit, filled, after_all);
-                }
-                _ => self.end(at.min(lost.at), &lost.exit, filled),
+                Some(after_all) => self.settle(found_at, &lost.exit, lost.filled, after_all)?,
+                None => self.end(found_at, &lost.exit, lost.filled)?,
             }
-            self.show_up(at);
+            self.show_up(at)?;
         }
-        self.show_up(at);
+        Ok(())
     }
 
     /// The rest of the exit seems never to have been placed.
-    fn settle(&mut self, at: usize, exit: &Copy, filled: i64, after_all: AfterAll) {
-        self.fill(exit, filled);
+    fn settle(&mut self, at: usize, exit: &Copy, filled: i64, after_all: AfterAll) -> Checked {
+        self.fill(exit, filled)?;
         self.book = on_copy_ended(&self.book, &exit.id);
         let settled = Copy {
             filled_units: exit.filled_units + filled,
             average_price: Some(dec!(100)),
             ..exit.clone()
         };
-        let Some(next) = self.next() else {
-            return;
-        };
-        let next = self.plan(next);
+        let next = self.next().map(|next| self.plan(next));
+        let next = next.expect("what it seems not to have sold is owed");
         match after_all.next {
             Next::Lost { orders } => {
-                self.lose(at + orders, next, 0, None);
-                self.settled.push((at + after_all.orders, settled));
+                let shows_up_at = at + after_all.orders;
+                self.settled.push((shows_up_at, settled));
+                self.lose(shows_up_at + orders, next, 0, None);
             }
             Next::Failed => {
                 self.book = on_exit_failed(&self.book, &next);
-                self.fill_after_all(&settled);
-                self.catch_up();
+                self.fill_after_all(&settled)?;
+                self.catch_up()?;
             }
             Next::OnItsWay => {
-                self.fill_after_all(&settled);
+                self.fill_after_all(&settled)?;
                 let units = units_due(&self.book, &next).min(next.units);
-                self.end(at, &next, units);
+                self.end(at, &next, units)?;
             }
         }
+        Ok(())
     }
 
-    fn show_up(&mut self, at: usize) {
+    fn show_up(&mut self, at: usize) -> Checked {
         while let Some(place) = self.settled.iter().position(|(due, _)| *due <= at) {
             let (_, exit) = self.settled.remove(place);
-            self.fill_after_all(&exit);
+            self.fill_after_all(&exit)?;
         }
+        Ok(())
     }
 
-    /// One whose units were sold again would close too many, so it has really
-    /// never been placed.
-    fn fill_after_all(&mut self, exit: &Copy) {
-        if units_too_many(&self.book, exit, exit.units) == 0 {
-            self.fill(exit, exit.units - exit.filled_units);
-        }
+    fn fill_after_all(&mut self, exit: &Copy) -> Checked {
+        self.fill(exit, exit.units - exit.filled_units)
     }
 
     fn next(&mut self) -> Option<Copy> {
@@ -278,16 +297,17 @@ impl Run {
         }
     }
 
-    fn catch_up(&mut self) {
-        if let Some(next) = self.next() {
-            self.exit(0, next, Fate::Answered);
+    fn catch_up(&mut self) -> Checked {
+        match self.next() {
+            Some(next) => self.exit(0, next, Fate::Answered),
+            None => Ok(()),
         }
     }
 
     /// Everything is found, and what is due goes.
-    fn finish(&mut self) {
-        self.find(usize::MAX);
-        self.catch_up();
+    fn finish(&mut self) -> Checked {
+        self.find(usize::MAX)?;
+        self.catch_up()
     }
 
     fn shares(&self) -> Vec<(String, Decimal)> {
@@ -319,11 +339,11 @@ proptest! {
     ) {
         let (mut lost, mut answered) = (Run::new(size), Run::new(size));
         for (at, trade) in trades.into_iter().enumerate() {
-            lost.trade(at, trade);
-            answered.trade(at, Trade { fate: Fate::Answered, ..trade });
+            lost.trade(at, trade)?;
+            answered.trade(at, Trade { fate: Fate::Answered, ..trade })?;
         }
-        lost.finish();
-        answered.finish();
+        lost.finish()?;
+        answered.finish()?;
         check_same(&lost, &answered)?;
     }
 }

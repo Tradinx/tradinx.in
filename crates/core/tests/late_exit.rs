@@ -207,3 +207,35 @@ fn units_of_an_exit_that_was_never_placed_are_due_for_the_other() {
     let (_, last) = next(&settled, "last").expect("the lead has sold it");
     assert_eq!(last.units, 75);
 }
+
+/// The lead has sold two of three lots, and for each an exit is lost: the next
+/// one after `first`, and the third. The order of `first` shows up filled.
+fn third_may_have_sold_it() -> (Book, Copy, Copy) {
+    let (book, first, second) = next_on_its_way(6, 2);
+    let (book, third) = sold(&on_exit_unknown(&book, &second), "C", 2);
+    let book = fill(&on_exit_unknown(&book, &third), &first, LOT);
+    assert_eq!((held_by_f(&book), third.units), (150, LOT));
+    assert_eq!(open(&book).in_doubt, [(second.id.clone(), LOT)]);
+    (book, second, third)
+}
+
+/// Nothing is sent while it is unknown, and its units are open again.
+#[test]
+fn units_of_a_settled_exit_wait_for_one_that_may_have_sold_them() {
+    let (book, second, third) = third_may_have_sold_it();
+
+    let settled = on_copy_ended(&book, &second.id);
+
+    assert_eq!(next(&settled, "too early"), None);
+    assert_eq!(open(&settled).in_doubt, [(third.id.clone(), LOT)]);
+    let found = filled(&settled, &third);
+    assert_eq!(
+        (held_by_f(&found), open(&found)),
+        (75, OpenUnits::default())
+    );
+    let never_placed = on_copy_ended(&settled, &third.id);
+    let (book, last) = next(&never_placed, "last").expect("the lead has sold it");
+    assert_eq!(last.units, LOT);
+    let book = filled(&book, &last);
+    assert_eq!((held_by_f(&book), next(&book, "none")), (75, None));
+}

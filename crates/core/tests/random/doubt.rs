@@ -116,6 +116,10 @@ struct Doubt {
     is_over: bool,
 }
 
+fn doubted(open: &OpenUnits) -> i64 {
+    open.in_doubt.iter().map(|(_, units)| *units).sum()
+}
+
 impl Doubt {
     fn new(setup: Setup, lot: i64) -> Doubt {
         Doubt {
@@ -136,12 +140,15 @@ impl Doubt {
     }
 
     fn open(&self) -> OpenUnits {
-        let setup = Some(&self.setup);
-        open_units(&self.book, setup, &account("F"), &key("I1"))
+        self.open_in(&self.book)
+    }
+
+    fn open_in(&self, book: &Book) -> OpenUnits {
+        open_units(book, Some(&self.setup), &account("F"), &key("I1"))
     }
 
     fn doubted(&self) -> i64 {
-        self.open().in_doubt.iter().map(|(_, units)| *units).sum()
+        doubted(&self.open())
     }
 
     fn event(&mut self, at: usize, event: &Event, fate: Fate) -> Checked {
@@ -226,10 +233,12 @@ impl Doubt {
                 self.end(&exit)
             }
             Fate::Refused => {
+                let doubted = self.doubted();
                 self.book = on_exit_failed(&self.book, &exit);
                 let open = self.open();
-                let is_owed = open.exiting + open.left >= units;
-                prop_assert!(is_owed, "it is still to be sold");
+                // One that may have sold them has them, or nobody.
+                let is_there = self.doubted() - doubted + open.exiting + open.left >= units;
+                prop_assert!(is_there, "it is still to be sold");
                 Ok(())
             }
             Fate::Lost {
@@ -254,12 +263,14 @@ impl Doubt {
     }
 
     /// As much is owed as if it had been worked out and then not sold. The one
-    /// lot that is due at the end of an order can be more than that.
+    /// lot that is due at the end of an order can be more than that. What was in
+    /// doubt by then counts: a lost exit may take over the units of this one.
     fn drop_exit(&mut self, exit: &Copy) -> Checked {
         let (planned, units) = plan_exit(&self.book, exit);
         self.book = on_exit_dropped(&self.book, exit);
+        let doubted = doubted(&self.open_in(&planned));
         let planned = owed_units(&planned, &exit.follower, &exit.key);
-        prop_assert_eq!(self.owed(), planned.max(units + self.doubted()));
+        prop_assert_eq!(self.owed(), planned.max(units + doubted));
         Ok(())
     }
 

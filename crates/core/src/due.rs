@@ -51,25 +51,36 @@ impl Book {
                     side: exit.side,
                     units: exit.units,
                     not_due: exit.units - due,
-                    lot: exit.lot,
+                    lot: exit.lot.min(due),
                 }
             })
         })
     }
 
-    /// The exit has ended without these units, so they are owed. As far as only
-    /// units in doubt are left for them, those of the others are due instead.
+    /// The exit has ended without these units, so they are owed. Another exit may
+    /// have sold units that were not due from it any more. As many are due from it
+    /// again, so nothing else sells them until it is known what became of it.
     pub(crate) fn with_due_of(&self, ended: &InDoubt) -> Book {
-        let Some(row) = self.held_by(&ended.account, &ended.key) else {
-            return self.clone();
-        };
-        let free = closable(self, &ended.account, &ended.key, ended.side);
-        let later = (ended.due() - free).max(0);
-        self.with_more_due(row, (later, (ended.lot - free).max(0)))
+        match self.held_by(&ended.account, &ended.key) {
+            Some(row) => self.with_more_due(row, (ended.due(), ended.lot)),
+            None => self.clone(),
+        }
     }
 
-    /// So many more units of the row are due, with their part of the lot, and
-    /// only units in doubt are left for them.
+    /// Nobody knows whether the exit has sold these units. It may have sold those
+    /// that are not in doubt. As far as there are too few of them, those of the
+    /// others are due instead.
+    pub(crate) fn with_due_of_unknown(&self, lost: &InDoubt) -> Book {
+        let Some(row) = self.held_by(&lost.account, &lost.key) else {
+            return self.clone();
+        };
+        let free = closable(self, &lost.account, &lost.key, lost.side);
+        let later = (lost.due() - free).max(0);
+        self.with_more_due(row, (later, (lost.lot - free).max(0)))
+    }
+
+    /// So many more units of the row are due, with their part of the lot, from
+    /// the exits in doubt as far as they were for as many.
     pub(crate) fn with_more_due(&self, row: &Held, (units, lot): (i64, i64)) -> Book {
         let start = ((units, lot), Vec::new());
         let (_, in_doubt) = self
@@ -93,22 +104,18 @@ impl Book {
         }
     }
 
-    /// An order of `side` has closed units, `unplanned` of them not planned for
-    /// it, and `row` is what is left. Units that are owed and in no exit go first,
-    /// and then those of the exit that was lost last.
-    pub(crate) fn with_less_due(&self, row: &Held, side: Side, unplanned: i64) -> Book {
+    /// An order of `side` has closed units, and `row` is what is left. Units that
+    /// are owed and in no exit go first, and then those of an exit on its way,
+    /// which has not sold them yet. The lost ones may have, so theirs go last, and
+    /// first of the one that was lost last.
+    pub(crate) fn with_less_due(&self, row: &Held, side: Side) -> Book {
         let is_own = |lost: &InDoubt| {
             lost.side == side && lost.account == row.account && lost.key == row.key
         };
         let own = self.in_doubt.iter().filter(|lost| is_own(lost));
         let due: i64 = own.map(InDoubt::due).sum();
-        let on_way = self
-            .exiting
-            .iter()
-            .filter(|exit| exit.side == side && exit.account == row.account && exit.key == row.key);
-        let planned = due + on_way.map(|exit| exit.units).sum::<i64>();
         let owed = owed_units(&self.with_held(row.clone()), &row.account, &row.key);
-        let less = (planned - owed.max(planned - unplanned)).clamp(0, due);
+        let less = (due - owed).max(0);
         let newest_first = self.in_doubt.iter().rev();
         let start = (less, Vec::new());
         let (_, rows) = newest_first.fold(start, |(less, rows), lost| {

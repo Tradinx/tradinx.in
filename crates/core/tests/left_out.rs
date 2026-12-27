@@ -6,8 +6,9 @@ mod common;
 use common::*;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    holds_other_side, on_copy_ended, on_exit_failed, on_exit_unknown, on_late_fill, open_units,
-    plan_exit, Book, Copy, CopyKind, LeadOrder, OpenUnits, Setup, Side,
+    catch_up, holds_other_side, on_copy_ended, on_exit_failed, on_exit_unknown, on_late_fill,
+    open_units, plan_exit, units_too_many, Book, CatchUp, Copy, CopyKind, LeadOrder, OpenUnits,
+    Setup, Side,
 };
 use Side::{Buy, Sell};
 
@@ -120,4 +121,43 @@ fn a_sell_without_an_exit_counts_beside_one_that_waits() {
     );
     let book = run(&book, &setup, &[lots("D", Sell, 1)]);
     assert_eq!(held_by_f(&book), 0);
+}
+
+/// Two exits are settled as never placed, and both orders show up filled after
+/// all. The second one was settled when it was known already that the first had
+/// closed its units. So nothing says any more that the second may have sold
+/// something, and what the exit in between has not sold is sold again. That is
+/// one lot too many, and it is told.
+#[test]
+fn two_orders_that_show_up_after_their_exits_were_settled_sell_too_much() {
+    let setup = one_to_one();
+    let next = |book: &Book, id: &str| {
+        let (f, key) = (account("F"), key("I1"));
+        match catch_up(book, &setup, &f, &key, id, now()) {
+            CatchUp::Exit(due) => Some(planned(&due.0, &due.1)),
+            _ => None,
+        }
+    };
+    let book = run(&lead_holds(0), &setup, &[lots("A", Buy, 3)]);
+    let (book, first) = sold(&book, &setup, "B", 1);
+    let settled = on_copy_ended(&on_exit_unknown(&book, &first), &first.id);
+    let (book, between) = next(&settled, "between").unwrap();
+    let (book, second) = sold(&on_exit_unknown(&book, &between), &setup, "C", 1);
+    let book = fill(&on_exit_unknown(&book, &second), &first, 75);
+    let settled = on_copy_ended(&book, &second.id);
+    assert_eq!(next(&settled, "none"), None);
+
+    let settled = on_copy_ended(&settled, &between.id);
+    let (book, last) = next(&settled, "last").expect("nobody has sold it, it seems");
+    let book = filled(&book, &last);
+    assert_eq!((last.units, held_by_f(&book)), (75, 75));
+
+    assert_eq!(units_too_many(&book, &second, 75), 75);
+    let book = fill(&book, &second, 75);
+    assert_eq!(
+        (held_by_f(&book), open(&book, &setup)),
+        (0, OpenUnits::default())
+    );
+    // The lead sells its last lot, and nothing is left to sell.
+    assert_eq!(step(&book, &setup, &lots("D", Sell, 1)).copies, vec![]);
 }

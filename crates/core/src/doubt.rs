@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::book::{Book, Exiting, Held};
 use crate::copy::{Copy, CopyKind};
-use crate::held::{closing_side, on_copy_ended, plan_exit, shares_left, shares_sum, units_against};
+use crate::held::{
+    closing_side, on_copy_ended, plan_exit, shares_left, shares_sum, units_against, without_copy,
+};
 use crate::lot_due::units_with_lot;
 use crate::open::units_due;
 use crate::step::{has_left, with_last};
@@ -43,7 +45,11 @@ pub fn on_exit_unknown(book: &Book, exit: &Copy) -> Book {
     let units = exit.units - exit.filled_units;
     // An order of an earlier exit can have closed them meanwhile.
     let due = units_due(book, exit).min(units);
-    let book = on_copy_ended(book, &exit.id);
+    let after = without_copy(book, &exit.id);
+    let book = match book.due_of(&exit.id) {
+        Some(lost) => after.with_due_of_unknown(&lost),
+        None => after,
+    };
     if units <= 0 {
         return book;
     }

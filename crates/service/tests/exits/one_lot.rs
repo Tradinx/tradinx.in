@@ -179,3 +179,57 @@ async fn a_lot_is_not_sold_for_units_that_an_old_order_has_closed() {
         assert!(room.alerts().await.is_empty(), "{name}");
     }
 }
+
+/// The lead has sold two of three lots. The first exit was settled as never
+/// placed and shows up filled after all. The next one was never placed. The
+/// third may have sold what is still due, so nothing is sent for that.
+#[tokio::test]
+async fn nothing_is_sent_while_another_exit_may_have_sold_it() {
+    let room = Room::holding("lot_may_be_sold", &["F1"], 225).await;
+    room.by_hand("F1", Side::Buy, 75);
+    room.tell().await;
+    room.desk.pass(10).await;
+    room.fake().script(Behaviour::PlaceUnseen);
+    let first = sell_one(&room, "2").await;
+    room.fake().leave_out_orders();
+    room.fake().script(never_placed());
+    room.desk.pass(FORGOTTEN).await;
+    room.follow_until_known(&first.id).await;
+    room.follow_to_the_end().await;
+    room.fake().clear_script();
+    let second = room.desk.copy(&format!("{}:next", first.id)).await;
+    assert_eq!(end(&second), (CopyState::Unknown, 75, 0));
+    room.fake().script(Behaviour::PlaceUnseen);
+    let third = sell_one(&room, "3").await;
+    assert_eq!(end(&third), (CopyState::Unknown, 75, 0));
+    room.fake().show_one_order();
+    room.tell().await;
+    room.follow_for(3).await;
+    assert_eq!(room.desk.held("F1").await, 150);
+    let state_of = async |exit: &Copy| room.desk.copy(&exit.id).await.state;
+    assert_eq!(state_of(&second).await, CopyState::Unknown);
+    let requests = room.exits().len();
+
+    // The second was sent five minutes before the third.
+    room.desk.pass(120).await;
+    room.follow_until_known(&second.id).await;
+    room.follow_for(3).await;
+
+    assert_eq!(state_of(&third).await, CopyState::Unknown);
+    assert_eq!(room.exits().len(), requests);
+    assert_eq!(room.desk.held("F1").await, 150);
+    let alerts = room.alerts().await;
+    let told: Vec<_> = alerts
+        .iter()
+        .map(|row| (row.alert.kind, row.alert.copy_id.as_ref(), row.alert.units))
+        .collect();
+    let unknown = AlertKind::UnknownResult;
+    assert_eq!(told, [(unknown, Some(&third.id), Some(75))]);
+    room.fake().show_orders();
+    room.tell().await;
+    let third = room.follow_until_known(&third.id).await;
+    room.follow_for(3).await;
+    assert_eq!(end(&third), (CopyState::Copied, 75, 75));
+    assert_eq!((room.desk.held("F1").await, room.position("F1")), (75, 150));
+    assert!(room.alerts().await.is_empty());
+}

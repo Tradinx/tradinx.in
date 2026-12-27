@@ -55,9 +55,14 @@ fn lost(book: &Book, id: &str) -> (Book, Copy) {
 
 /// An order that is no exit closes a lot.
 fn closed_by_another(book: &Book) -> Book {
+    late(book, Sell)
+}
+
+/// An entry that the lead does not hold any more fills late.
+fn late(book: &Book, side: Side) -> Book {
     let late = Copy {
         id: "late".into(),
-        side: Sell,
+        side,
         ..step(&lead_holds(0), &one_to_one(), &lots("Z", Buy, 1)).copies[0].clone()
     };
     on_late_fill(book, &late, LOT, dec!(100), dec!(1), today()).book
@@ -101,6 +106,48 @@ fn an_exit_on_its_way_counts_when_another_order_closes_units() {
     assert_eq!((&lost.copy_id, lost.not_due), (&first.id, LOT));
 }
 
+/// The lost exit may have sold the lot that is left to sell, and the one on its
+/// way has not. So that one sends nothing.
+#[test]
+fn an_exit_on_its_way_gives_way_to_one_that_may_have_sold_its_units() {
+    let (book, first) = lost(&holding(4), "B");
+    let (book, second) = sold(&book, "C");
+
+    let book = closed_by_another(&book);
+
+    assert_eq!(units_due(&book, &second), 0);
+    assert_eq!(open(&book), in_doubt(&[&first]));
+    let found = on_copy_ended(&fill(&book, &first, LOT), &first.id);
+    let ended = on_copy_ended(&found, &second.id);
+    assert_eq!(
+        (held_by_f(&ended), open(&ended)),
+        (150, OpenUnits::default())
+    );
+    // When it was never placed, the one on its way sells them.
+    assert_eq!(units_due(&on_copy_ended(&book, &first.id), &second), LOT);
+}
+
+/// Two exits are lost, and other orders have closed as many units. While the next
+/// exit is on its way, an entry fills late that the lead has sold already. Only
+/// the lot of that exit waits for the lost ones, and the new one is still to be
+/// sold.
+#[test]
+fn an_exit_that_ends_leaves_no_more_than_its_own_units_to_the_lost_ones() {
+    let (book, _) = lost(&holding(6), "B");
+    let (book, _) = lost(&book, "C");
+    let book = closed_by_another(&closed_by_another(&book));
+    let (book, third) = sold(&book, "D");
+    let book = late(&book, Buy);
+
+    let book = on_exit_failed(&book, &third);
+
+    assert_eq!(
+        (held_by_f(&book), due(&book)),
+        (375, vec![(LOT, 0), (0, 0)])
+    );
+    assert_eq!(open(&book).left, LOT);
+}
+
 /// An exit is on its way when another order closes a lot, and all that is left
 /// may be sold by the lost ones. However it ends, what it was for is due there.
 #[test]
@@ -109,7 +156,11 @@ fn units_of_an_exit_that_cannot_be_sent_are_due_for_those_in_doubt() {
     let (book, _) = lost(&book, "C");
     let (book, third) = sold(&book, "D");
     let book = closed_by_another(&closed_by_another(&book));
-    assert_eq!((held_by_f(&book), due(&book)), (150, vec![(0, 0), (0, 0)]));
+    // The first may have sold it, and the third has not yet.
+    assert_eq!(
+        (held_by_f(&book), due(&book)),
+        (150, vec![(LOT, 0), (0, 0)])
+    );
     assert_eq!(units_due(&book, &third), 0);
 
     for (book, others) in [

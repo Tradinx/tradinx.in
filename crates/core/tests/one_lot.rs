@@ -379,3 +379,34 @@ fn a_lot_left_behind_is_not_asked_for_again_when_an_opening_order_ends() {
     assert_eq!(exit.units, 75);
     assert_eq!(held_by_f(&filled(&book, &exit)), 0);
 }
+
+/// F holds 4 lots, and with every third lot that the lead sells one is due. Two
+/// of those exits are lost. The third is on its way when another order closes a
+/// lot, and it sells all the same. So one lot is left that is due, and a lost
+/// exit may have sold it.
+#[test]
+fn an_exit_whose_lot_was_closed_takes_only_one_more() {
+    let mut book = run(&lead_holds(0), &a_third(), &[lots("A", Buy, 12)]);
+    for id in ["B", "C", "D", "E", "F", "G"] {
+        let (after, exit) = sold(&book, id);
+        book = match exit.units {
+            0 => on_copy_ended(&after, &exit.id),
+            _ => on_exit_unknown(&after, &exit),
+        };
+    }
+    let (book, third) = sold(&book, "H");
+    assert_eq!((third.units, book.held[0].lot_due), (LOT, 3 * LOT));
+    let late = Copy {
+        id: "late".into(),
+        side: Sell,
+        ..step(&lead_holds(0), &a_third(), &lots("Z", Buy, 3)).copies[0].clone()
+    };
+    let book = on_late_fill(&book, &late, LOT, dec!(100), dec!(1), today()).book;
+    assert_eq!(units_due(&book, &third), 0);
+
+    let book = fill(&book, &third, LOT);
+
+    assert_eq!((held_by_f(&book), book.held[0].lot_due), (150, LOT));
+    let due = book.in_doubt.iter().map(|lost| lost.units - lost.not_due);
+    assert_eq!((due.collect::<Vec<_>>(), owed(&book)), (vec![LOT, 0], LOT));
+}

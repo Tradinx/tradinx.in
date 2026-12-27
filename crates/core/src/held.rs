@@ -138,13 +138,13 @@ fn count_filled(
         ..row
     };
     let (closes, opens) = split(row.units, copy.side, units);
-    let (lot_closed, unplanned) = before.lot_closed(&row, copy, closes);
+    let lot_closed = before.lot_closed(&row, copy, closes);
     let closed = closed(&row, copy.side, closes, price, multiplier);
     let closed = Held {
         lot_due: row.lot_due - lot_closed,
         ..closed
     };
-    let book = book.with_less_due(&closed, copy.side, unplanned);
+    let book = book.with_less_due(&closed, copy.side);
     match copy.kind {
         CopyKind::Exit { .. } if closes == 0 => book,
         CopyKind::Exit { .. } if closed.units == 0 => book.with_held(Held {
@@ -185,18 +185,23 @@ fn with_opened_share(
 /// The entry or exit is finished: filled, cancelled, refused, or an exit with
 /// nothing to send. Nothing of it is in doubt any more.
 pub fn on_copy_ended(book: &Book, copy_id: &str) -> Book {
+    let after = without_copy(book, copy_id);
+    match book.due_of(copy_id) {
+        Some(ended) => after.with_due_of(&ended),
+        None => after,
+    }
+}
+
+/// Nothing of it is on its way or in doubt any more.
+pub(crate) fn without_copy(book: &Book, copy_id: &str) -> Book {
     let waiting = book.waiting.iter().filter(|row| row.copy_id != copy_id);
     let exiting = book.exiting.iter().filter(|row| row.copy_id != copy_id);
     let in_doubt = book.in_doubt.iter().filter(|row| row.copy_id != copy_id);
-    let after = Book {
+    Book {
         waiting: waiting.cloned().collect(),
         exiting: exiting.cloned().collect(),
         in_doubt: in_doubt.cloned().collect(),
         ..book.with_exit_taken(copy_id)
-    };
-    match book.due_of(copy_id) {
-        Some(ended) => after.with_due_of(&ended),
-        None => after,
     }
 }
 
