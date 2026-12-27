@@ -8,9 +8,9 @@ use proptest::prelude::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    catch_up, closable, is_in_doubt, on_copy_ended, on_exit_dropped, on_exit_failed,
-    on_exit_unknown, on_late_fill, on_units_gone, open_units, owed_units, plan_exit, units_over,
-    Book, CatchUp, Copy, CopyKind, CopyState, LeadOrder, OpenUnits, Setup, Side,
+    catch_up, closable, on_copy_ended, on_exit_dropped, on_exit_failed, on_exit_unknown,
+    on_late_fill, on_units_gone, open_units, owed_units, plan_exit, Book, CatchUp, Copy, CopyKind,
+    CopyState, LeadOrder, OpenUnits, Setup, Side,
 };
 
 use crate::common::*;
@@ -295,8 +295,11 @@ impl Doubt {
         while let Some(place) = self.lost.iter().position(|lost| lost.at <= at) {
             let Lost { exit, filled, .. } = self.lost.remove(place);
             // Its units may have been written off.
-            if is_in_doubt(&self.book, &exit.id) {
-                self.is_over |= units_over(&self.book, &exit, filled) > 0;
+            let mut doubts = self.book.in_doubt.iter();
+            if doubts.any(|row| row.copy_id == exit.id) {
+                let held = self.book.held_by(&exit.follower, &exit.key);
+                let held = held.map_or(0, |row| -exit.side.sign() * row.units);
+                self.is_over |= filled - exit.filled_units > held.max(0);
                 self.book = fill(&self.book, &exit, filled);
                 self.end(&exit)?;
             }

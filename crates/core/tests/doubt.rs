@@ -5,8 +5,8 @@ mod common;
 use common::*;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    catch_up, closable, is_in_doubt, on_copy_ended, on_exit_dropped, on_exit_unknown, on_late_fill,
-    on_units_gone, owed_units, plan_exit, units_over, Book, CatchUp, Copy, LateFill, Side,
+    catch_up, closable, on_copy_ended, on_exit_dropped, on_exit_unknown, on_late_fill,
+    on_units_gone, owed_units, plan_exit, Book, CatchUp, Copy, LateFill, Side,
 };
 use Side::{Buy, Sell};
 
@@ -45,6 +45,10 @@ fn owed(book: &Book) -> i64 {
 
 fn free(book: &Book) -> i64 {
     closable(book, &account("F"), &key("I1"), Sell)
+}
+
+fn is_in_doubt(book: &Book, copy_id: &str) -> bool {
+    book.in_doubt.iter().any(|row| row.copy_id == copy_id)
 }
 
 #[test]
@@ -126,16 +130,6 @@ fn an_exit_that_filled_completely_leaves_nothing_in_doubt() {
     };
     let book = on_exit_unknown(&fill(&book, &exit, 75), &filled);
     assert_eq!((book.in_doubt, book.exiting), (vec![], vec![]));
-}
-
-#[test]
-fn units_beyond_the_held_ones_are_told() {
-    let (book, exit) = in_doubt();
-    assert_eq!(units_over(&book, &exit, 75), 0);
-    let less = on_units_gone(&book, &account("F"), &key("I1"), 50);
-    assert_eq!(units_over(&less, &exit, 75), 25);
-    let none = on_units_gone(&book, &account("F"), &key("I1"), 0);
-    assert_eq!(units_over(&none, &exit, 75), 75);
 }
 
 /// At 3x F holds 3 lots. The lead closes its last one, and before that exit is

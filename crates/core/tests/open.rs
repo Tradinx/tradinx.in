@@ -192,3 +192,20 @@ fn a_planned_exit_takes_care_of_as_many_units_as_it_has() {
     assert_eq!(open(&book, &stopped()), exiting(75));
     assert_eq!(open(&book, &one_to_one()), exiting(75));
 }
+
+/// The position has turned since the exit was given, so it closes nothing.
+#[test]
+fn an_exit_for_the_other_side_takes_care_of_nothing() {
+    let sold = step(&holding(1), &one_to_one(), &lots("B", Sell, 1));
+    assert_eq!(open(&sold.book, &stopped()), exiting(75));
+    let late = Copy {
+        id: "late".into(),
+        side: Sell,
+        ..step(&lead_holds(0), &one_to_one(), &lots("Z", Buy, 1)).copies[0].clone()
+    };
+    let late = |units| on_late_fill(&sold.book, &late, units, dec!(100), dec!(1), today()).book;
+    let turned = late(150);
+    assert_eq!(turned.held[0].units, -75);
+    assert_eq!(open(&turned, &stopped()), left(75));
+    assert_eq!(open(&turned, &one_to_one()), exiting(75), "the next one");
+}

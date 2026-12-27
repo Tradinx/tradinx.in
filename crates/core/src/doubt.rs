@@ -67,13 +67,6 @@ pub fn on_exit_failed(book: &Book, exit: &Copy) -> Book {
     on_copy_ended(&book.with_lot_owed(exit), &exit.id)
 }
 
-/// True while units of this exit are in doubt. An exit that ended without a
-/// known result and has none was written off: what it filled is out of the book
-/// already.
-pub fn is_in_doubt(book: &Book, copy_id: &str) -> bool {
-    book.in_doubt.iter().any(|row| row.copy_id == copy_id)
-}
-
 /// Copied units that an order of `side` may close now: those that are held and
 /// not in doubt.
 pub fn closable(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> i64 {
@@ -100,14 +93,6 @@ pub fn owed_units(book: &Book, account: &AccountId, key: &PositionKey) -> i64 {
         true => held,
         false => exit_units(held, shares_sum(row), row.lot_size, false),
     }
-}
-
-/// How many more units than were held an exit has closed, once `filled_units`
-/// of it have filled. They were not copied, or another exit had closed them.
-pub fn units_over(book: &Book, exit: &Copy, filled_units: i64) -> i64 {
-    let new = filled_units - exit.filled_units;
-    let held = units_against(book, &exit.follower, &exit.key, exit.side);
-    (new - held).max(0)
 }
 
 impl Book {

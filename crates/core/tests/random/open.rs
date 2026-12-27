@@ -474,20 +474,20 @@ impl World {
     /// its own units when no other follows it.
     fn check_exiting(&self, at: Place, position: &Position, open: &OpenUnits) -> Checked {
         let is_copying = self.setup.is_copying(&account(at.0));
-        let units: Vec<_> = position.exits.values().map(|exit| exit.units).collect();
-        let most = match units.iter().copied().sum::<Option<i64>>() {
-            Some(sum) if !is_copying || units.is_empty() => sum,
-            _ => i64::MAX,
-        };
-        prop_assert!(open.exiting <= most, "{} of {most} at {at:?}", open.exiting);
         // One for the other side closes nothing of this.
         let closing = position.exits.values();
         let closing = closing.filter(|exit| exit.side.sign() * position.net < 0);
-        let own = closing.filter_map(|exit| exit.units);
-        let own = own.sum::<i64>().min(open.exiting + open.left);
+        let units: Vec<_> = closing.map(|exit| exit.units).collect();
+        let most = match units.iter().copied().sum::<Option<i64>>() {
+            Some(sum) if !is_copying || position.exits.is_empty() => sum,
+            _ => i64::MAX,
+        };
+        prop_assert!(open.exiting <= most, "{} of {most} at {at:?}", open.exiting);
+        let own = units.iter().flatten().sum::<i64>();
+        let own = own.min(open.exiting + open.left);
         prop_assert!(open.exiting >= own, "{} of {own} at {at:?}", open.exiting);
         // The next exit takes what this one does not.
-        let is_all = is_copying && !units.is_empty() && !position.has_missed;
+        let is_all = is_copying && !position.exits.is_empty() && !position.has_missed;
         prop_assert!(!is_all || open.left == 0, "{} at {at:?}", open.left);
         Ok(())
     }

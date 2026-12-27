@@ -149,23 +149,31 @@ fn count_filled(
         }),
         CopyKind::Exit { .. } => book.with_held(closed),
         CopyKind::Entry { .. } => {
-            // Shares of the old side end with it.
-            let is_side_over = closes > 0 && closed.units == 0;
-            let row = if is_side_over {
-                without_shares(&closed)
-            } else {
-                closed
-            };
-            let (share, missed) = share(&book, opens);
-            let row = Held {
-                shares: with_share(&row.shares, &copy.lead_order_id, share),
-                missed: with_share(&row.missed, &copy.lead_order_id, missed),
-                ..row
-            };
+            let row = with_opened_share(&closed, copy, closes, share(&book, opens));
             book.with_held(opened(&row, copy, opens, price, multiplier))
                 .with_less_waiting(&copy.id, units)
                 .without_filled(copy, filled_units)
         }
+    }
+}
+
+/// `row` after `closes` units of the old side are gone. Its shares end with it.
+fn with_opened_share(
+    row: &Held,
+    copy: &Copy,
+    closes: i64,
+    (share, missed): (Decimal, Decimal),
+) -> Held {
+    let is_side_over = closes > 0 && row.units == 0;
+    let row = if is_side_over {
+        without_shares(row)
+    } else {
+        row.clone()
+    };
+    Held {
+        shares: with_share(&row.shares, &copy.lead_order_id, share),
+        missed: with_share(&row.missed, &copy.lead_order_id, missed),
+        ..row
     }
 }
 
