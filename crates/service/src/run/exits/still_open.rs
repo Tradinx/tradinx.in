@@ -258,7 +258,12 @@ mod tests {
             created_at: last,
             ..given
         };
-        let open = [last, midnight].map(|now| open(&never_sent, now));
-        assert_eq!(open, [65, 0]);
+        let all = [last, midnight].map(|now| open(&never_sent, now));
+        assert_eq!(all, [65, 0]);
+        let of_the_new_day = Copy {
+            created_at: midnight,
+            ..never_sent
+        };
+        assert_eq!(open(&of_the_new_day, midnight), 65);
     }
 }

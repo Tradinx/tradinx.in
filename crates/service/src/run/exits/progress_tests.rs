@@ -3,6 +3,7 @@ use tradinx_cirrus::{OrderSide, ProductCode, SplitFrom};
 use tradinx_core::ExitTry;
 
 use super::super::samples::exit;
+use super::super::still_open::still_open;
 use super::*;
 
 fn order(tag: &str, units: i64, filled: i64) -> OrderData {
@@ -233,4 +234,25 @@ fn a_try_is_due_only_while_its_units_are_left() {
     assert!(!is_still_due(&copy(75, 150), &rows(75)));
     // The feed says nothing of the time before a restart.
     assert!(!is_still_due(&copy(75, 150), &[]));
+}
+
+/// The broker may not have given it an ID yet. One that is over is not open,
+/// however little it has filled.
+#[test]
+fn an_order_can_still_fill_until_its_state_is_final() {
+    let copy = sent(&["T1"], &[], 150);
+    for (state, open_units) in [
+        (OrderState::Submitted, Some(75)),
+        (OrderState::Open, Some(75)),
+        (OrderState::Cancelled, None),
+    ] {
+        let row = OrderData {
+            order_id: None,
+            state,
+            ..order("T1", 150, 75)
+        };
+        let open = still_open(&copy, &[row], Default::default());
+        let open = open.first().map(|order| order.open_units);
+        assert_eq!(open, open_units, "{state:?}");
+    }
 }
