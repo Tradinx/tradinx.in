@@ -9,6 +9,7 @@ use tradinx_core::{
 use tradinx_fake_cirrus::{Behaviour, Gate, Settlement};
 
 use crate::desk::*;
+use crate::endings::a_third;
 use crate::room::*;
 
 fn stop(setup: &mut Setup) {
@@ -135,6 +136,65 @@ async fn units_of_a_dropped_exit_are_told() {
     assert_eq!(exit.reason, Some(SkipReason::FollowerStopped));
     let text = room.text_of(AlertKind::ExitNeeded).await;
     assert!(text.contains("75 units of I1 in account F1"), "{text}");
+}
+
+/// The lead sells 75, and the follower is stopped before that is worked out.
+async fn sold_and_stopped(room: &Room, number: &str) {
+    let copies = room.desk.lead(number, Side::Sell, 75).await;
+    room.desk.change_setup(stop).await;
+    let exit = room.run(&copies).await.remove(0);
+    assert_eq!(end(&exit), (CopyState::Skipped, 0, 0));
+    assert_eq!(exit.reason, Some(SkipReason::FollowerStopped));
+}
+
+/// The follower keeps what the lead still holds.
+#[tokio::test]
+async fn a_dropped_exit_names_what_the_lead_has_closed() {
+    let room = Room::holding("dropped_part", &["F1"], 150).await;
+    sold_and_stopped(&room, "2").await;
+    let text = room.text_of(AlertKind::ExitNeeded).await;
+    assert!(text.contains(" 75 units of I1 in account F1"), "{text}");
+    assert_eq!(room.alerts().await.len(), 1);
+    assert!(room.exits().is_empty());
+}
+
+/// The close of the first one counts for the second as well.
+#[tokio::test]
+async fn exits_that_are_dropped_one_after_the_other_name_all_units() {
+    let room = Room::holding("dropped_twice", &["F1"], 225).await;
+    let first = room.desk.lead("2", Side::Sell, 75).await;
+    let second = room.desk.lead("3", Side::Sell, 75).await;
+    room.desk.change_setup(stop).await;
+    room.run(&first).await;
+    let text = room.text_of(AlertKind::ExitNeeded).await;
+    assert!(text.contains(" 75 units of I1 in account F1"), "{text}");
+    room.run(&second).await;
+    let text = room.text_of(AlertKind::ExitNeeded).await;
+    assert!(text.contains(" 150 units of I1 in account F1"), "{text}");
+}
+
+/// A third of the 75 is less than a lot, and one lot is due all the same.
+#[tokio::test]
+async fn a_dropped_exit_names_the_one_lot_that_is_due() {
+    let room = Room::with("dropped_lot", a_third()).await;
+    room.open(450).await;
+    sold_and_stopped(&room, "2").await;
+    let text = room.text_of(AlertKind::ExitNeeded).await;
+    assert!(text.contains(" 75 units of I1 in account F1"), "{text}");
+}
+
+#[tokio::test]
+async fn a_dropped_exit_names_what_was_owed_before_as_well() {
+    let room = Room::holding("dropped_more", &["F1"], 225).await;
+    let code = "exit_already_working";
+    room.fake()
+        .script(Behaviour::RefuseTimes { code, times: 9 });
+    let failed = room.sell("2", 75).await.remove(0);
+    assert_eq!(end(&failed), (CopyState::Rejected, 75, 0));
+    sold_and_stopped(&room, "3").await;
+    let text = room.text_of(AlertKind::ExitNeeded).await;
+    assert!(text.contains(" 150 units of I1 in account F1"), "{text}");
+    assert_eq!(room.sold("F1"), 0);
 }
 
 /// Flat says nothing about the login.

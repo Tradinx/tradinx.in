@@ -12,7 +12,7 @@ use super::super::login::Login;
 use super::super::market::market_by_now;
 use super::super::Ctx;
 use super::answer::{asked, Asked, Refusal};
-use super::position::looks_turned;
+use super::position::may_be_turned;
 use crate::store::StoreError;
 use crate::tokens::TokenError;
 
@@ -65,6 +65,10 @@ impl Request<'_> {
             if let Some(refusal) = self.last_look(last, market.as_ref()) {
                 return Ok(self.refused(refusal));
             }
+            if order.quantity <= 0 {
+                // Nothing can have come of it before either.
+                return Ok(Asked::refused(Refusal::not_certain()));
+            }
             let result = ctx.cirrus.exit(&token, &key, &order).await;
             if !matches!(result, Err(CirrusError::Unauthorized)) {
                 return Ok(asked(copy, result, self.is_repeat));
@@ -85,8 +89,9 @@ impl Request<'_> {
         }
         // Cirrus forgets the key some time after this, and would exit again.
         let is_too_late = self.is_repeat && is_too_late(self.ctx, last);
-        // It can have turned while the token was fetched.
-        let is_uncertain = !self.is_proven && looks_turned(self.ctx, self.copy);
+        // It can have turned, or the connection was lost, while the token was
+        // fetched.
+        let is_uncertain = !self.is_proven && may_be_turned(self.ctx, self.copy);
         (is_too_late || is_uncertain).then(Refusal::not_certain)
     }
 

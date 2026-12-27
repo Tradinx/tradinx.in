@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use tradinx_cirrus::OrderData;
-use tradinx_core::{Copy, CopyKind, CopyState};
+use tradinx_core::{Copy, CopyKind, CopyState, ExitTry};
 
 use super::super::entries::feed::read_orders;
 use super::super::Ctx;
@@ -33,9 +33,9 @@ pub enum Found {
 }
 
 /// An order as it was placed, before the broker split it.
-struct Whole {
-    created_at: DateTime<Utc>,
-    units: i64,
+pub struct Whole {
+    pub created_at: DateTime<Utc>,
+    pub units: i64,
 }
 
 /// Looks for the order of the last try. One for fewer units than were asked for
@@ -61,6 +61,22 @@ async fn look(ctx: &Ctx, copy: &Copy) -> Result<Found, StoreError> {
     let Some(last) = copy.tries.last() else {
         return Ok(Found::Nothing);
     };
+    let mut found = candidates(ctx, copy, last).await?;
+    let Some((tag, whole)) = found.pop() else {
+        return Ok(Found::Nothing);
+    };
+    if !found.is_empty() || is_wanted_by_others(ctx, copy, &whole).await? {
+        return Ok(Found::Several);
+    }
+    Ok(Found::One(Answer::found(tag, whole.units)))
+}
+
+/// The orders that the last try can have placed, by their tags.
+pub async fn candidates(
+    ctx: &Ctx,
+    copy: &Copy,
+    last: &ExitTry,
+) -> Result<Vec<(String, Whole)>, StoreError> {
     let since = last.sent_at - CLOCKS_DIFFER_BY;
     let orders = ctx.known.orders(&copy.follower);
     let fitting = orders.iter().filter(|row| is_like(ctx, copy, row));
@@ -77,13 +93,7 @@ async fn look(ctx: &Ctx, copy: &Copy) -> Result<Found, StoreError> {
             found.push((tag, whole));
         }
     }
-    let Some((tag, whole)) = found.pop() else {
-        return Ok(Found::Nothing);
-    };
-    if !found.is_empty() || is_wanted_by_others(ctx, copy, &whole).await? {
-        return Ok(Found::Several);
-    }
-    Ok(Found::One(Answer::found(tag, whole.units)))
+    Ok(found)
 }
 
 /// An order of this app without a tag of ours, for the same position and side.
@@ -126,7 +136,11 @@ pub async fn is_known<'a>(
 }
 
 /// True when another exit waits for an answer too and could have placed it.
-async fn is_wanted_by_others(ctx: &Ctx, copy: &Copy, whole: &Whole) -> Result<bool, StoreError> {
+pub async fn is_wanted_by_others(
+    ctx: &Ctx,
+    copy: &Copy,
+    whole: &Whole,
+) -> Result<bool, StoreError> {
     let now = ctx.clock.now();
     let watched = ctx.store.watched_copies(&ctx.user, &copy.follower, now);
     let could_be = |other: &Copy| {

@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use tradinx_core::{closable, Book, Copy, ExitTry, SkipReason};
 
 use super::super::entries::count::book_of;
@@ -19,7 +20,7 @@ use super::super::Ctx;
 use super::answer::{then, Answer, Asked, Refusal, Then};
 use super::ask::Request;
 use super::ending::{after_try, fills_of, is_exiting, is_seen_as_now, why_dropped, Ending};
-use super::position::{is_long_after_fill, looks_turned, prove, Proof};
+use super::position::{is_long_after_fill, may_be_turned, prove, Proof};
 use super::save::change_copy;
 use super::watch::watch;
 use crate::store::StoreError;
@@ -106,7 +107,7 @@ impl Sending<'_> {
         if !is_open(market.as_ref(), Purpose::Exit, ctx.clock.now()) {
             return Ok(Round::End(Ending::failed(Refusal::closed().text)));
         }
-        let must_prove = looks_turned(ctx, copy) || had_turned(copy);
+        let must_prove = may_be_turned(ctx, copy) || had_turned(copy);
         // A fill that is counted during the proof is not in it.
         let seen = fills_of(&book_of(ctx, copy).await?, copy);
         let proof = match must_prove {
@@ -119,15 +120,14 @@ impl Sending<'_> {
         if let Some(ending) = self.why_not(copy, &book).await? {
             return Ok(Round::End(ending));
         }
-        let (units, seen, refusal) = match proof {
-            Proof::NotTurned => (units_to_send(copy, &book), fills_of(&book, copy), None),
-            Proof::Turned => (0, seen, Some(Refusal::turned())),
-            Proof::None => (0, seen, Some(Refusal::not_certain())),
-        };
-        let tried = self.save_try(copy, units, seen).await?;
-        if let Some(refusal) = refusal {
-            return self.take(&tried, Answer::refused(refusal)).await;
+        match proof {
+            Proof::NotTurned => {}
+            Proof::Turned => return self.not_sent(copy, seen, Refusal::turned()).await,
+            Proof::None => return self.not_sent(copy, seen, Refusal::not_certain()).await,
         }
+        let (units, seen) = (units_to_send(copy, &book), fills_of(&book, copy));
+        let tried = with_try(copy, units, seen, ctx.clock.now());
+        self.save_try(copy, &tried).await?;
         let request = Request {
             ctx,
             copy: &tried,
@@ -159,28 +159,26 @@ impl Sending<'_> {
         Ok(is_empty.then_some(Ending::ClosedBefore))
     }
 
+    /// A try of which nothing leaves. It is saved in one step with the reason:
+    /// without that it would be one that waits for an answer.
+    async fn not_sent(
+        &mut self,
+        copy: &Copy,
+        fills: u64,
+        why: Refusal,
+    ) -> Result<Round, StoreError> {
+        self.asked_wait = why.wait;
+        let tried = with_try(copy, 0, fills, self.ctx.clock.now());
+        self.save_try(copy, &Answer::refused(why).on(&tried))
+            .await?;
+        Ok(Round::Again)
+    }
+
     /// Nothing is sent when this fails. When it was saved all the same, the
     /// next round finds a try without an answer and repeats it.
-    async fn save_try(&self, copy: &Copy, units: i64, fills: u64) -> Result<Copy, StoreError> {
-        let ctx = self.ctx;
-        let now = ctx.clock.now();
-        let new = ExitTry {
-            units,
-            fills,
-            sent_at: now,
-            ..ExitTry::default()
-        };
-        let tried = Copy {
-            attempt: u32::try_from(copy.tries.len()).unwrap_or(u32::MAX),
-            tries: copy.tries.iter().cloned().chain([new]).collect(),
-            sent_at: copy.sent_at.or(Some(now)),
-            ..copy.clone()
-        };
-        let (store, lease) = (&ctx.store, &ctx.lease);
-        store
-            .save_copy(lease, &ctx.user, copy, &tried, None)
-            .await?;
-        Ok(tried)
+    async fn save_try(&self, copy: &Copy, tried: &Copy) -> Result<(), StoreError> {
+        let (store, lease, user) = (&self.ctx.store, &self.ctx.lease, &self.ctx.user);
+        store.save_copy(lease, user, copy, tried, None).await
     }
 
     /// Saves a clear answer.
@@ -194,6 +192,22 @@ impl Sending<'_> {
         self.asked_wait = refusal.map_or(Duration::ZERO, |refusal| refusal.wait);
         change_copy(self.ctx, &copy.id, |copy| answer.on(copy)).await?;
         Ok(Round::Again)
+    }
+}
+
+/// The exit with one more try, which has no answer yet.
+fn with_try(copy: &Copy, units: i64, fills: u64, now: DateTime<Utc>) -> Copy {
+    let new = ExitTry {
+        units,
+        fills,
+        sent_at: now,
+        ..ExitTry::default()
+    };
+    Copy {
+        attempt: u32::try_from(copy.tries.len()).unwrap_or(u32::MAX),
+        tries: copy.tries.iter().cloned().chain([new]).collect(),
+        sent_at: copy.sent_at.or(Some(now)),
+        ..copy.clone()
     }
 }
 

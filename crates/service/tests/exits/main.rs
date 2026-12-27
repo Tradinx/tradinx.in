@@ -21,8 +21,10 @@ mod proof;
 mod refusals;
 mod restart;
 mod room;
+mod settled;
 mod stops;
 mod unclear;
+mod unheard;
 #[allow(dead_code)]
 #[path = "../login/world.rs"]
 mod world;

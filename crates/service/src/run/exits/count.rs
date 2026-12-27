@@ -9,10 +9,13 @@ use tradinx_core::{
 use super::super::entries::count::book_of;
 use super::super::entries::save::{find, Tries};
 use super::super::Ctx;
+use super::after_all::filled_after_all;
 use super::finish::with_next;
 use super::progress::{is_of, progress, updated, Progress};
 use super::run::start_exit;
+use super::texts;
 use super::told::{when_known, Left};
+use crate::alerts::Alert;
 use crate::india;
 use crate::store::{CopyChange, StoreError};
 
@@ -58,7 +61,9 @@ pub async fn save_known(ctx: &Ctx, before: &Copy, after: Copy) -> Result<Copy, S
     let book = book_of(ctx, before).await?;
     let is_of_this_book = ctx.store.is_of_current_book(&ctx.user, before).await?;
     let news = news(ctx, before, after, (&book, is_of_this_book), setup.as_ref());
-    let alerts = when_known(before, &news.copy, news.left.as_ref(), news.over);
+    let told = left_behind(before, &news.copy, is_of_this_book);
+    let told = told.or_else(|| too_much(ctx, before, &news));
+    let alerts = when_known(before, &news.copy, news.left.as_ref(), told);
     let change = CopyChange {
         book: news.book.as_ref(),
         setup: setup.as_ref().filter(|_| news.next.is_some()),
@@ -74,6 +79,26 @@ pub async fn save_known(ctx: &Ctx, before: &Copy, after: Copy) -> Result<Copy, S
         start_exit(ctx, next);
     }
     Ok(news.copy)
+}
+
+/// What the user is told when it is clear that a lost exit has not closed all,
+/// and the setup was turned on again since: the new book does not know the rest.
+fn left_behind(before: &Copy, after: &Copy, is_of_this_book: bool) -> Option<Alert> {
+    let is_settled = before.state == CopyState::Unknown && after.state != CopyState::Unknown;
+    let rest = after.units - after.filled_units;
+    let is_behind = is_settled && !is_of_this_book && rest > 0;
+    is_behind.then(|| texts::left_behind(after, Some(rest)))
+}
+
+/// What the user is told when units were closed that should not have been.
+fn too_much(ctx: &Ctx, before: &Copy, news: &News) -> Option<Alert> {
+    let is_more = news.copy.filled_units > before.filled_units;
+    let after_all = is_more.then(|| filled_after_all(ctx, before));
+    match (after_all.unwrap_or(0), news.over) {
+        (0, 0) => None,
+        (0, over) => Some(texts::exited_too_much(&news.copy, over)),
+        (units, over) => Some(texts::filled_after_all(&news.copy, units, over)),
+    }
 }
 
 fn news(

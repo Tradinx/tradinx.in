@@ -16,7 +16,7 @@ async fn no_answer_repeats_the_same_key() {
     let room = Room::holding("no_answer", &["F1"], 150).await;
     room.fake().script(Behaviour::DropAnswerAfterPlacing);
     // Otherwise the order is found before the repeat.
-    room.lose_feed(true);
+    room.silence_feed();
 
     let exit = room.sell("2", 75).await.remove(0);
 
@@ -44,7 +44,7 @@ async fn an_order_that_the_feed_shows_needs_no_repeat() {
 async fn the_order_book_is_read_before_an_exit_is_given_up() {
     let room = Room::holding("read_last", &["F1"], 75).await;
     room.fake().script(Behaviour::PlaceUnseen);
-    room.lose_feed(true);
+    room.silence_feed();
     room.after(100, |fake| fake.show_orders());
     let exit = room.sell("2", 75).await.remove(0);
     assert_eq!(attempts(&room.exits()).len(), 23);
@@ -211,7 +211,7 @@ async fn orders_that_cannot_be_it_are_left_alone() {
 #[tokio::test]
 async fn a_refused_repeat_looks_for_the_first_order() {
     let room = Room::holding("forgotten", &["F1"], 75).await;
-    room.lose_feed(true);
+    room.silence_feed();
     room.fake().script(Behaviour::DropAnswerAfterPlacing);
     room.after(1, |fake| fake.forget_keys());
 

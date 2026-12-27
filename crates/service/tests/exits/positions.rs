@@ -62,7 +62,7 @@ async fn an_exit_never_waits_for_a_position_that_looks_flat() {
     room.tell().await;
     room.desk.sent(75).await;
     room.desk.snapshot("F1").await;
-    room.lose_feed(true);
+    room.silence_feed();
     let began = room.desk.ctx.clock.steady();
 
     let exit = room.sell("2", 75).await.remove(0);
@@ -78,7 +78,7 @@ async fn an_exit_never_waits_for_a_position_that_looks_flat() {
 #[tokio::test]
 async fn a_position_on_the_right_side_is_never_waited_for() {
     let room = Room::holding("right_side", &["F1"], 75).await;
-    room.lose_feed(true);
+    room.silence_feed();
     let more = room.desk.lead("2", Side::Buy, 75).await;
     room.desk.send(&more).await;
     room.desk.snapshot("F1").await;

@@ -5,7 +5,8 @@
 //! looks flat is exited all the same: Cirrus reads it from the broker at that
 //! moment, closes no more than there is and says when it is flat. But Cirrus
 //! closes whatever side there is, and one that has turned is the user's own. So
-//! one that looks turned is read first, together with the time it is from.
+//! one that looks turned is read first, together with the time it is from, and
+//! so is one of which nobody has said anything.
 
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ use super::super::entries::feed::read_orders;
 use super::super::known::nets_of;
 use super::super::login::with_login;
 use super::super::Ctx;
+use crate::alerts::{AlertKind, Solved};
 use crate::india;
 
 /// How long to look for a position that is new enough.
@@ -38,11 +40,12 @@ pub enum Proof {
     None,
 }
 
-/// True when the last thing that the feed said is the other side. It can be
-/// old.
-pub fn looks_turned(ctx: &Ctx, copy: &Copy) -> bool {
+/// True when the position may be on the other side: that is the last thing that
+/// the feed said, which can be old, or it has said nothing since the start or
+/// since the connection was lost.
+pub fn may_be_turned(ctx: &Ctx, copy: &Copy) -> bool {
     let net = ctx.known.net(&copy.follower, &copy.key);
-    net.is_some_and(|net| is_turned(copy, net))
+    net.is_none_or(|net| is_turned(copy, net))
 }
 
 fn is_turned(copy: &Copy, net: i64) -> bool {
@@ -60,6 +63,9 @@ pub async fn prove(ctx: &Ctx, copy: &Copy) -> Proof {
     loop {
         let (read_at, net) = read(ctx, copy).await;
         if read_at.is_some_and(|at| at - filled_at > LONGEST_READ) {
+            if net == 0 {
+                nothing_left_behind(ctx, copy).await;
+            }
             return match is_turned(copy, net) {
                 true => Proof::Turned,
                 false => Proof::NotTurned,
@@ -75,6 +81,21 @@ pub async fn prove(ctx: &Ctx, copy: &Copy) -> Proof {
             return Proof::None;
         }
         ctx.clock.pause(READ_EVERY).await;
+    }
+}
+
+/// The account holds nothing of the position, so it has no units from before the
+/// setup was turned on again either.
+async fn nothing_left_behind(ctx: &Ctx, copy: &Copy) {
+    let solved = Solved {
+        kinds: vec![AlertKind::LeftBehind],
+        account: copy.follower.clone(),
+        key: Some(copy.key.clone()),
+        setup_id: None,
+        copy_id: None,
+    };
+    if let Err(error) = ctx.store.solve_alerts(&ctx.user, &solved).await {
+        tracing::warn!(copy = copy.id, %error, "an alert that is over stays open");
     }
 }
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::time::timeout;
 use tradinx::alerts::{AlertKind, SavedAlert};
-use tradinx::run::entries::{take_orders, take_positions};
+use tradinx::run::entries::{forget_all_positions, forget_positions, take_orders, take_positions};
 use tradinx::run::exits::{follow_exits, run_copies};
 use tradinx::run::{Ctx, Parts};
 use tradinx::store::{Lease, Store};
@@ -33,7 +33,7 @@ struct Feed {
     clock: crate::mongo::Clock,
     followers: Vec<String>,
     /// The feed brings nothing.
-    is_lost: AtomicBool,
+    is_silent: AtomicBool,
     /// Each with the time at which it happens.
     acts: Mutex<Vec<(chrono::DateTime<chrono::Utc>, Act)>>,
     lease: Lease,
@@ -66,9 +66,16 @@ impl Feed {
         self.store.take_lease("B", now).await.unwrap();
     }
 
+    fn lose(&self) {
+        self.is_silent.store(true, Ordering::SeqCst);
+        if let Some(ctx) = self.ctx.lock().unwrap().as_ref() {
+            forget_all_positions(ctx);
+        }
+    }
+
     async fn tell(&self) {
         let ctx = self.ctx.lock().unwrap().clone();
-        if let Some(ctx) = ctx.filter(|_| !self.is_lost.load(Ordering::SeqCst)) {
+        if let Some(ctx) = ctx.filter(|_| !self.is_silent.load(Ordering::SeqCst)) {
             self.tell_to(&ctx).await;
         }
     }
@@ -132,7 +139,7 @@ impl Room {
             lease_ends_at: Mutex::default(),
             clock: desk.world.db.clock.clone(),
             followers,
-            is_lost: AtomicBool::new(false),
+            is_silent: AtomicBool::new(false),
             acts: Mutex::default(),
         });
         let is_stopped = waits_with(&mut desk, &feed);
@@ -177,8 +184,25 @@ impl Room {
         self.feed.tell_to(&Ctx::for_user(&parts, USER)).await;
     }
 
-    pub fn lose_feed(&self, is_lost: bool) {
-        self.feed.is_lost.store(is_lost, Ordering::SeqCst);
+    /// The feed is connected, and nothing of these accounts comes.
+    pub fn silence_feed(&self) {
+        self.feed.is_silent.store(true, Ordering::SeqCst);
+    }
+
+    /// There is no connection any more.
+    pub fn lose_feed(&self) {
+        self.feed.lose();
+    }
+
+    /// The feed says that it does not know this account any more.
+    pub fn lose_account(&self, name: &str) {
+        self.silence_feed();
+        forget_positions(&self.desk.ctx, &account(name));
+    }
+
+    pub fn lose_feed_after(&self, seconds: i64) {
+        let feed = self.feed.clone();
+        self.after(seconds, move |_| feed.lose());
     }
 
     /// Another copy of the service takes over when so many seconds have passed.
@@ -320,6 +344,13 @@ impl Room {
         };
         let sent = client(self.fake()).exit(&token, name, &order).await;
         sent.unwrap();
+    }
+
+    /// The user has the account read from the broker.
+    pub async fn refresh(&self, name: &str) {
+        let token = Secret::new(self.desk.world.newest_access());
+        let asked = client(self.fake()).refresh(&token, &account(name)).await;
+        asked.unwrap();
     }
 
     pub async fn alerts(&self) -> Vec<SavedAlert> {

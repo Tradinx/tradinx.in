@@ -14,7 +14,7 @@ use crate::room::*;
 use crate::world::USER;
 
 /// The follower copies a third, so one lot of the lead's three is no lot for it.
-fn a_third() -> Setup {
+pub fn a_third() -> Setup {
     let size = Size::Multiplier(dec!(0.34));
     Setup {
         followers: vec![Follower::with_starting_limits(account("F1"), size)],
@@ -293,6 +293,55 @@ async fn an_exit_of_an_earlier_book_is_not_sent() {
     let why = Some(SkipReason::TurnedOnAgain);
     assert_eq!((exit.state, exit.reason), (CopyState::Skipped, why));
     assert!(room.exits().is_empty());
+    // Its units were never worked out.
+    let text = room.text_of(AlertKind::LeftBehind).await;
+    assert!(text.contains("I1 in account F1"), "{text}");
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    assert_eq!(digits, "11", "only those of the names: {text}");
+}
+
+/// The follower is stopped as well, which is seen first.
+#[tokio::test]
+async fn units_of_an_earlier_book_are_told_when_the_follower_is_stopped() {
+    let room = Room::holding("old_stopped", &["F1"], 75).await;
+    let copies = room.desk.lead("2", Side::Sell, 75).await;
+    turned_on_again(&room, 75).await;
+    let stop = |setup: &mut Setup| setup.followers[0].state = FollowerState::Stopped;
+    room.desk.change_setup(stop).await;
+    let exit = room.run(&copies).await.remove(0);
+    assert_eq!(exit.reason, Some(SkipReason::FollowerStopped));
+    room.text_of(AlertKind::LeftBehind).await;
+}
+
+/// The new book never knew the units, so that it holds nothing says nothing.
+#[tokio::test]
+async fn only_an_empty_account_ends_the_alert_about_an_earlier_book() {
+    let room = Room::holding("old_alert", &["F1"], 75).await;
+    let copies = room.desk.lead("2", Side::Sell, 75).await;
+    turned_on_again(&room, 75).await;
+    room.run(&copies).await;
+    let bought = room.desk.lead("3", Side::Buy, 75).await;
+    room.run(&bought).await;
+    room.tell().await;
+    room.sell("4", 75).await;
+    assert_eq!((room.desk.held("F1").await, room.position("F1")), (0, 75));
+    // The position is read with its time and is not flat.
+    let bought = room.desk.lead("5", Side::Buy, 75).await;
+    room.run(&bought).await;
+    room.tell().await;
+    room.lose_feed();
+    room.sell("6", 75).await;
+    assert_eq!(room.alert_kinds().await, [AlertKind::LeftBehind]);
+
+    let bought = room.desk.lead("7", Side::Buy, 75).await;
+    room.run(&bought).await;
+    room.tell_apart().await;
+    room.by_hand("F1", Side::Sell, 150);
+    room.desk.pass(10).await;
+    room.lose_feed();
+    room.sell("8", 75).await;
+    assert_eq!(room.position("F1"), 0);
+    assert!(room.alerts().await.is_empty());
 }
 
 /// The new book has not counted that exit, so another price of it changes

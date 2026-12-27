@@ -115,6 +115,25 @@ impl Store {
         self.sorted_copies(filter).await
     }
 
+    /// The exits of one follower of today that ended while a try had no answer:
+    /// they were taken for never placed.
+    pub async fn unanswered_exits(
+        &self,
+        user: &str,
+        follower: &AccountId,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Copy>, StoreError> {
+        let ended = [CopyState::Rejected, CopyState::PartlyCopied];
+        let filter = doc! {
+            "user": user,
+            "copy.follower": &follower.0,
+            "state": { "$in": to_bson(&ended)? },
+            "created_at": { "$gte": bson_date(india::midnight(now)) },
+            "copy.tries.is_answered": false,
+        };
+        self.sorted_copies(filter).await
+    }
+
     /// The entries that were given for a fill of the lead, in a fixed order: a
     /// later one never comes before those that were there.
     pub async fn entries_of(&self, user: &str, fill_id: &str) -> Result<Vec<Copy>, StoreError> {

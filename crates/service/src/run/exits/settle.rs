@@ -3,17 +3,19 @@
 //! Cirrus remembers a key for ten minutes. Until then the request could still
 //! be carried out. After that, a whole order book without any order that could
 //! have come out of it shows that there is none, and its units can be exited
-//! again.
+//! again. That only holds for an order book that Cirrus has read from the
+//! broker since: an older one can miss the order.
 
 use std::time::Duration;
 
+use chrono::{DateTime, TimeDelta, Utc};
 use tradinx_cirrus::OrderData;
 use tradinx_core::{Copy, CopyState};
 
 use super::super::entries::feed::read_order_rows;
 use super::super::entries::matching::{filled_of, is_over};
 use super::super::entries::save::{find, Tries};
-use super::super::known::has_passed;
+use super::super::login::with_login;
 use super::super::orders::product;
 use super::super::Ctx;
 use super::count::save_known;
@@ -23,7 +25,10 @@ use super::search::{is_known, search_given_up, CLOCKS_DIFFER_BY};
 use crate::store::StoreError;
 
 /// After the first send of the last try.
-const FORGOTTEN_AFTER: Duration = Duration::from_secs(10 * 60);
+const FORGOTTEN_AFTER: TimeDelta = TimeDelta::minutes(10);
+/// A read of the order book that ends this long after that began after it, also
+/// when two clocks differ.
+const LONGEST_READ: TimeDelta = TimeDelta::seconds(60);
 /// Between two looks at the same exit.
 const LOOK_EVERY: Duration = Duration::from_secs(15);
 /// What Cirrus reads from the broker arrives a few seconds after it was asked
@@ -35,9 +40,8 @@ const NEVER_PLACED: &str = "It never reached the broker.";
 /// Looks into a lost exit when that is due. It goes on by itself.
 pub fn settle_when_due(ctx: &Ctx, exit: &Copy) {
     let now = ctx.clock.now();
-    let last = exit.tries.last();
-    let is_forgotten = last.is_some_and(|last| has_passed(last.sent_at, FORGOTTEN_AFTER, now));
-    if !is_forgotten || !ctx.known.look_into_now(&exit.id, LOOK_EVERY, now) {
+    let is_due = forgotten_at(exit).is_some_and(|at| now - at >= LONGEST_READ);
+    if !is_due || !ctx.known.look_into_now(&exit.id, LOOK_EVERY, now) {
         return;
     }
     let (ctx, id) = (ctx.clone(), exit.id.clone());
@@ -48,12 +52,23 @@ pub fn settle_when_due(ctx: &Ctx, exit: &Copy) {
     });
 }
 
+/// From then on Cirrus does not know the key of the last try any more. None
+/// when there was no try.
+pub fn forgotten_at(exit: &Copy) -> Option<DateTime<Utc>> {
+    exit.tries.last().map(|last| last.sent_at + FORGOTTEN_AFTER)
+}
+
 async fn settle(ctx: &Ctx, copy_id: &str) -> Result<(), StoreError> {
     let exit = find(ctx, copy_id).await?;
-    if !ask_to_refresh(ctx, &exit).await {
-        return Ok(());
+    if !is_read_since(ctx, &exit).await {
+        if !ask_to_refresh(ctx, &exit).await {
+            return Ok(());
+        }
+        ctx.clock.pause(REFRESH_TAKES).await;
+        if !is_read_since(ctx, &exit).await {
+            return Ok(());
+        }
     }
-    ctx.clock.pause(REFRESH_TAKES).await;
     // A read that did not work proves nothing.
     let Some(rows) = read_order_rows(ctx, &exit.follower).await else {
         return Ok(());
@@ -66,6 +81,25 @@ async fn settle(ctx: &Ctx, copy_id: &str) -> Result<(), StoreError> {
             result => return result,
         }
     }
+}
+
+/// True when Cirrus has read the order book from the broker since it forgot the
+/// key. False also when nobody can say.
+async fn is_read_since(ctx: &Ctx, exit: &Copy) -> bool {
+    let cirrus = &ctx.cirrus;
+    let call = |token| async move { cirrus.accounts(&token).await };
+    let accounts = match with_login(ctx, call).await {
+        Ok(accounts) => accounts,
+        Err(error) => {
+            tracing::warn!(copy = exit.id, %error, "the accounts were not read");
+            return false;
+        }
+    };
+    let own = accounts.iter().find(|row| row.account == exit.follower);
+    let times = own
+        .and_then(|row| row.last_update_at)
+        .zip(forgotten_at(exit));
+    times.is_some_and(|(read_at, forgotten_at)| read_at - forgotten_at >= LONGEST_READ)
 }
 
 async fn end_never_placed(ctx: &Ctx, id: &str, rows: &[OrderData]) -> Result<(), StoreError> {

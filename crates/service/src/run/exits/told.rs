@@ -2,7 +2,7 @@
 //! behind them: copied units that the lead no longer holds always have an exit
 //! on its way or an open alert that names all of them.
 
-use tradinx_core::{owed_units, Book, Copy, CopyState, Setup, SkipReason};
+use tradinx_core::{owed_units, Book, Copy, CopyState, Setup};
 
 use super::super::entries::counted::is_copying;
 use super::super::texts::left_open;
@@ -59,12 +59,13 @@ fn solved(copy: &Copy, kinds: &[AlertKind], copy_id: Option<&str>) -> Solved {
     }
 }
 
-/// `copy` has ended. `left` is None when the book knows nothing of it, and
-/// `written_off` are the exits whose units were in doubt and are gone now.
+/// `copy` has ended. `left` is None when the book knows nothing of it, `rest`
+/// are its units that have not filled, if they are known, and `written_off` are
+/// the exits whose units were in doubt and are gone now.
 pub fn at_the_end(
     copy: &Copy,
     ending: &Ending,
-    left: Option<&Left>,
+    (left, rest): (Option<&Left>, Option<i64>),
     written_off: &[String],
 ) -> AlertChanges {
     let gone = written_off
@@ -84,17 +85,19 @@ pub fn at_the_end(
     let protection = has_protection_left.then(|| texts::protection_left(copy));
     AlertChanges {
         solved: login.into_iter().chain(place).chain(gone).collect(),
-        raised: raised(copy, ending, left)
+        raised: raised(copy, ending, left, rest)
             .into_iter()
             .chain(protection)
             .collect(),
     }
 }
 
-fn raised(copy: &Copy, ending: &Ending, left: Option<&Left>) -> Vec<Alert> {
-    let rest = copy.units - copy.filled_units;
+fn raised(copy: &Copy, ending: &Ending, left: Option<&Left>, rest: Option<i64>) -> Vec<Alert> {
     // Less than a lot is not owed, but it is still open.
-    let units = left.map_or(rest, |left| left.owed.max(rest));
+    let owed = left.map_or(0, |left| left.owed);
+    let units = owed.max(rest.unwrap_or(0));
+    // Another book will never name these units.
+    let is_behind = left.is_none();
     let forgotten = left.and_then(Left::forgotten);
     let forgotten = forgotten.map(|units| left_open(copy, units));
     match ending {
@@ -102,8 +105,7 @@ fn raised(copy: &Copy, ending: &Ending, left: Option<&Left>) -> Vec<Alert> {
             forgotten.into_iter().collect()
         }
         Ending::Turned { was_sent } => vec![texts::turned(copy, *was_sent)],
-        // The book began anew without these units.
-        Ending::Dropped(SkipReason::TurnedOnAgain) => Vec::new(),
+        Ending::Dropped(_) if is_behind => vec![texts::left_behind(copy, rest)],
         Ending::Dropped(_) if units == 0 => Vec::new(),
         Ending::Dropped(_) => vec![texts::dropped(copy, units)],
         Ending::Unknown => vec![texts::unknown_exit(copy, units)],
@@ -113,15 +115,23 @@ fn raised(copy: &Copy, ending: &Ending, left: Option<&Left>) -> Vec<Alert> {
                 AlertKind::AccessRemoved => Some(texts::access_removed(copy)),
                 _ => None,
             };
-            let needed = texts::exit_needed(copy, units, why);
+            let needed = match is_behind {
+                true => texts::left_behind(copy, rest),
+                false => texts::exit_needed(copy, units, why),
+            };
             login.into_iter().chain([needed]).collect()
         }
     }
 }
 
-/// More has become known of an exit. `over` says how many units more than were
-/// held it has closed.
-pub fn when_known(before: &Copy, after: &Copy, left: Option<&Left>, over: i64) -> AlertChanges {
+/// More has become known of an exit. `told` is what the user must know of that,
+/// whatever is left.
+pub fn when_known(
+    before: &Copy,
+    after: &Copy,
+    left: Option<&Left>,
+    told: Option<Alert>,
+) -> AlertChanges {
     let is_open = matches!(after.state, CopyState::Pending | CopyState::Sent);
     let is_settled = before.state == CopyState::Unknown && after.state != CopyState::Unknown;
     let known =
@@ -131,9 +141,8 @@ pub fn when_known(before: &Copy, after: &Copy, left: Option<&Left>, over: i64) -
     let place = left.map_or_else(Vec::new, |left| left.solved(after));
     let forgotten = left.filter(|_| is_settled).and_then(Left::forgotten);
     let forgotten = forgotten.map(|units| left_open(after, units));
-    let too_much = (over > 0).then(|| texts::exited_too_much(after, over));
     AlertChanges {
         solved: known.into_iter().chain(place).collect(),
-        raised: forgotten.into_iter().chain(too_much).collect(),
+        raised: forgotten.into_iter().chain(told).collect(),
     }
 }

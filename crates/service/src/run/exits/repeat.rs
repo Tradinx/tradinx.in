@@ -10,7 +10,7 @@ use super::super::market::market_of;
 use super::answer::{Answer, Asked};
 use super::ask::{is_too_late, Request};
 use super::ending::Ending;
-use super::position::{looks_turned, prove, Proof};
+use super::position::{may_be_turned, prove, Proof};
 use super::search::{search, Found};
 use super::send::{Round, Sending};
 use crate::store::StoreError;
@@ -82,7 +82,7 @@ impl Sending<'_> {
         copy: &Copy,
         market: Option<Market>,
     ) -> Result<Asked, StoreError> {
-        let must_prove = looks_turned(self.ctx, copy);
+        let must_prove = may_be_turned(self.ctx, copy);
         if must_prove && prove(self.ctx, copy).await != Proof::NotTurned {
             return Ok(Asked::NoAnswer);
         }

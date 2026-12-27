@@ -28,6 +28,24 @@ pub fn dropped(copy: &Copy, units: i64) -> Alert {
     alert(copy, AlertKind::ExitNeeded, text)
 }
 
+/// The setup was turned on again before the exit was done, and knows nothing of
+/// it any more. `units` is None when nobody has worked them out.
+pub fn left_behind(copy: &Copy, units: Option<i64>) -> Alert {
+    let open = match units {
+        Some(units) => format!("{} are still to be exited", units_of(copy, units)),
+        None => format!(
+            "Copied units of {} in account {} may still be open",
+            copy.key.instrument.0, copy.follower.0
+        ),
+    };
+    let text = format!(
+        "The setup was turned off and on again before an exit was done. {open}, and nothing \
+         exits them, because the setup does not know them any more. Check the position in your \
+         broker's app and exit them there if you do not want them."
+    );
+    alert(copy, AlertKind::LeftBehind, text)
+}
+
 /// About the whole account.
 pub fn login_needed(copy: &Copy) -> Alert {
     let text = format!(
@@ -97,6 +115,22 @@ pub fn exited_too_much(copy: &Copy, units: i64) -> Alert {
     let text = format!(
         "An order of an exit filled after its units were gone. {} were closed that were not \
          copied. Check the position in your broker's app.",
+        units_of(copy, units)
+    );
+    alert(copy, AlertKind::ExitedTooMuch, text)
+}
+
+/// The exit was taken for never placed, and `units` of it have filled. `over` of
+/// them were not held from copying any more.
+pub fn filled_after_all(copy: &Copy, units: i64, over: i64) -> Alert {
+    let not_copied = match over {
+        0 => String::new(),
+        over => format!(" {over} of them were not copied."),
+    };
+    let text = format!(
+        "An exit that seemed never to have reached the broker has filled after all: {}. The same \
+         units may have been exited a second time.{not_copied} Check the position in your \
+         broker's app.",
         units_of(copy, units)
     );
     alert(copy, AlertKind::ExitedTooMuch, text)

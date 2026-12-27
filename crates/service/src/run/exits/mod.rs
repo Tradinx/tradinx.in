@@ -9,9 +9,10 @@
 //! 4. When it ends, whatever is owed by then becomes the next exit. Units of an
 //!    exit that nobody knows the end of are in doubt, and wait until it is known.
 //! 5. `follow_exits` picks up exits that nobody runs, and looks for the orders
-//!    of those that nobody knows the end of. Call it every second, for each
-//!    account on its own.
+//!    of those that nobody knows the end of, or that were taken for never placed.
+//!    Call it every second, for each account on its own.
 
+mod after_all;
 mod answer;
 mod ask;
 mod count;

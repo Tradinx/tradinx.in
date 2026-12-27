@@ -125,7 +125,7 @@ async fn a_failed_read_is_no_proof_that_nothing_was_placed() {
         let code = "service_unavailable";
         fake.script(Behaviour::RefuseReads { code, times: 2 });
     });
-    room.lose_feed(true);
+    room.silence_feed();
 
     let exit = room.sell("2", 75).await.remove(0);
 
@@ -154,6 +154,8 @@ async fn an_exit_of_an_earlier_book_is_not_tried_again() {
     assert_eq!(room.exits().len(), 1);
     assert_eq!(end(&exit), (CopyState::PartlyCopied, 150, 75));
     assert_eq!(exit.reason, Some(SkipReason::TurnedOnAgain));
+    let text = room.text_of(AlertKind::LeftBehind).await;
+    assert!(text.contains(" 75 units of I1 in account F1"), "{text}");
 }
 
 /// An order of another day can have the same number at the broker.

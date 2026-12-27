@@ -32,6 +32,18 @@ pub fn take_positions(ctx: &Ctx, account: &AccountId, rows: &[PositionRow]) {
     ctx.known.take_positions(account, rows);
 }
 
+/// Cirrus does not know the positions of this account now. Call it when the feed
+/// says that an account is missing, or that its positions are.
+pub fn forget_positions(ctx: &Ctx, account: &AccountId) {
+    ctx.known.forget_positions(account);
+}
+
+/// What was told of all positions may be over. Call it when the connection of
+/// the feed is lost and when a new set of snapshots begins.
+pub fn forget_all_positions(ctx: &Ctx) {
+    ctx.known.forget_all_positions();
+}
+
 /// An entry is found by the client tag that its orders carry, and an exit by the
 /// tag that Cirrus gave the order. Either can be in any state.
 async fn count_tag(ctx: &Ctx, account: &AccountId, tag: &str) {

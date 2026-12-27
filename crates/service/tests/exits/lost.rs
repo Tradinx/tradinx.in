@@ -8,11 +8,13 @@ use tradinx_fake_cirrus::{Behaviour, FakeInstrument, Settlement};
 use crate::desk::*;
 use crate::room::*;
 
-const TEN_MINUTES: u64 = 10 * 60;
+/// By then Cirrus has forgotten the key, and an order book that is read shows
+/// all that has come out of the request.
+pub const FORGOTTEN: u64 = 11 * 60;
 
 /// 150 copied units and 150 of the user's own. Nobody answers the exit of the
 /// first 75.
-async fn with_own_units(name: &str, lost: Behaviour) -> (Room, Copy) {
+pub async fn with_own_units(name: &str, lost: Behaviour) -> (Room, Copy) {
     let room = Room::holding(name, &["F1"], 150).await;
     room.by_hand("F1", Side::Buy, 150);
     room.tell().await;
@@ -24,7 +26,7 @@ async fn with_own_units(name: &str, lost: Behaviour) -> (Room, Copy) {
     (room, first)
 }
 
-fn never_placed() -> Behaviour {
+pub fn never_placed() -> Behaviour {
     let code = "broker_outcome_unknown";
     Behaviour::RefuseTimes { code, times: 99 }
 }
@@ -57,7 +59,7 @@ async fn an_exit_that_was_never_placed_is_sent_anew() {
     room.follow_for(3).await;
     assert_eq!(room.sold("F1"), 75, "nobody knows yet");
 
-    room.desk.pass(TEN_MINUTES).await;
+    room.desk.pass(FORGOTTEN).await;
     let first = room.follow_until_known(&first.id).await;
     room.follow_to_the_end().await;
 
@@ -71,8 +73,9 @@ async fn an_exit_that_was_never_placed_is_sent_anew() {
 #[tokio::test]
 async fn nothing_is_settled_before_ten_minutes() {
     let (room, first) = with_own_units("too_early", never_placed()).await;
-    // It was given up after 5 minutes.
-    room.desk.pass(4 * 60).await;
+    // It was given up after 5 minutes, and a read that ends in the first
+    // minute after the ten can have begun before.
+    room.desk.pass(5 * 60 + 30).await;
     room.follow_for(5).await;
     let first = room.desk.copy(&first.id).await;
     assert_eq!((first.state, room.sold("F1")), (CopyState::Unknown, 0));
@@ -86,7 +89,7 @@ async fn orders_that_cannot_be_it_settle_it_all_the_same() {
     let product = key(SMALL).product;
     room.fake()
         .lead_fill("F1", SMALL, product, Side::Sell, 50, PRICE);
-    room.desk.pass(TEN_MINUTES).await;
+    room.desk.pass(FORGOTTEN).await;
     let first = room.follow_until_known(&first.id).await;
     room.follow_to_the_end().await;
     assert_eq!(end(&first), (CopyState::Rejected, 75, 0));
@@ -129,7 +132,7 @@ async fn an_exit_is_lost_until_all_its_tries_are_known() {
     assert_eq!(exit.average_price, Some(rust_decimal_macros::dec!(110)));
     assert_eq!(end(&exit), (CopyState::Unknown, 150, 75));
 
-    room.desk.pass(TEN_MINUTES).await;
+    room.desk.pass(FORGOTTEN).await;
     let exit = room.follow_until_known(&exit.id).await;
     room.follow_to_the_end().await;
     assert_eq!(end(&exit), (CopyState::PartlyCopied, 150, 75));
@@ -143,7 +146,7 @@ async fn an_exit_is_lost_until_all_its_tries_are_known() {
 async fn an_order_that_could_be_it_settles_nothing() {
     let (room, first) = with_own_units("could_be", never_placed()).await;
     room.by_hand("F1", Side::Sell, 75);
-    room.desk.pass(TEN_MINUTES).await;
+    room.desk.pass(FORGOTTEN).await;
     room.follow_for(10).await;
     let first = room.desk.copy(&first.id).await;
     assert_eq!((first.state, room.sold("F1")), (CopyState::Unknown, 0));
@@ -160,7 +163,7 @@ async fn a_failed_read_settles_nothing() {
     ];
     for (name, refused) in cases {
         let (room, first) = with_own_units(name, never_placed()).await;
-        room.desk.pass(TEN_MINUTES).await;
+        room.desk.pass(FORGOTTEN).await;
         room.fake().script(refused);
         room.follow_for(10).await;
         let first = room.desk.copy(&first.id).await;

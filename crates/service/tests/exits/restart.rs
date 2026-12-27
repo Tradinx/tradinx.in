@@ -7,7 +7,11 @@ use tradinx_fake_cirrus::Behaviour;
 use crate::room::*;
 
 /// Runs the exit of a close until the code waits, and stops there for good.
-async fn stopped_at_a_wait(room: &mut Room, units: i64, is_there: impl Fn(&Copy) -> bool) -> Copy {
+pub async fn stopped_at_a_wait(
+    room: &mut Room,
+    units: i64,
+    is_there: impl Fn(&Copy) -> bool,
+) -> Copy {
     let copies = room.desk.lead("2", Side::Sell, units).await;
     room.stop_service();
     drop(run_copies(&room.desk.ctx, &copies));

@@ -112,7 +112,18 @@ impl Known {
         inner.positions.insert(account.clone(), nets_of(rows));
     }
 
-    /// None when Cirrus has not told the positions of the account. It can be old,
+    /// From now on nobody knows what the account holds.
+    pub fn forget_positions(&self, account: &AccountId) {
+        self.inner().positions.remove(account);
+    }
+
+    /// The same for every account.
+    pub fn forget_all_positions(&self) {
+        self.inner().positions.clear();
+    }
+
+    /// None when nobody knows the positions of the account. That is not flat. It
+    /// can be old,
     /// also when it was told just now: Cirrus sends old quantities again with
     /// each move of a price.
     pub fn net(&self, account: &AccountId, key: &PositionKey) -> Option<i64> {

@@ -2,7 +2,7 @@ use chrono::TimeDelta;
 use mongodb::bson::{doc, Document};
 use rust_decimal_macros::dec;
 use tradinx::store::{CopyChange, Lease, StoreError};
-use tradinx_core::{on_copy_filled, Book, Copy, CopyState, Setup, SetupState, Step};
+use tradinx_core::{on_copy_filled, Book, Copy, CopyState, ExitTry, Setup, SetupState, Step};
 
 use crate::mongo::TestDb;
 use crate::samples::{
@@ -264,6 +264,43 @@ async fn unknown_copies_are_watched_until_the_end_of_the_day() {
     assert_eq!(ids(&watched), ["f2:F:exit", "f2:F:entry"]);
     let other = store.watched_copies(USER, &account("G"), now()).await;
     assert_eq!(other, Ok(vec![]));
+}
+
+#[tokio::test]
+async fn exits_that_ended_without_an_answer_are_found_until_the_end_of_the_day() {
+    let (db, lease, _, copies) = with_copies("unanswered").await;
+    let store = &db.store;
+    let ended = |copy: &Copy, state, is_answered| Copy {
+        state,
+        tries: vec![ExitTry {
+            is_answered,
+            ..ExitTry::default()
+        }],
+        ..copy.clone()
+    };
+    let settled = ended(&copies[0], CopyState::Rejected, false);
+    let refused = ended(&copies[1], CopyState::Rejected, true);
+    for (before, after) in copies.iter().zip([&settled, &refused]) {
+        let saved = store.save_copy(&lease, USER, before, after, None);
+        saved.await.unwrap();
+    }
+    let found = async |user, follower, at| {
+        let found = store.unanswered_exits(user, &account(follower), at).await;
+        ids(&found.unwrap()).len()
+    };
+    assert_eq!(found(USER, "F", now()).await, 1);
+    assert_eq!(found("U2", "F", now()).await, 0);
+    assert_eq!(found(USER, "G", now()).await, 0);
+    assert_eq!(found(USER, "F", now() + TimeDelta::days(1)).await, 0);
+
+    let unknown = ended(&settled, CopyState::Unknown, false);
+    let saved = store.save_copy(&lease, USER, &settled, &unknown, None);
+    saved.await.unwrap();
+    assert_eq!(
+        found(USER, "F", now()).await,
+        0,
+        "it is looked for elsewhere"
+    );
 }
 
 /// They were saved before the field was there.
