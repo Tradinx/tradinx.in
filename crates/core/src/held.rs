@@ -70,8 +70,10 @@ pub fn on_copy_filled(
     day: NaiveDate,
 ) -> Book {
     let total = (filled_units, average_price);
-    count_filled(book, copy, total, multiplier, day, |_, opens| {
-        Decimal::from(opens)
+    count_filled(book, copy, total, multiplier, day, |book, opens| {
+        // What the lead has closed and no exit was given for.
+        let missed = Decimal::from(opens) - book.still_held_of(&copy.id, opens);
+        (Decimal::from(opens), missed)
     })
 }
 
@@ -105,20 +107,21 @@ pub fn on_late_fill(
             holds_less(&book.with_closes_to_come(row), copy.side, units)
         }),
         book: count_filled(book, copy, total, multiplier, day, |book, opens| {
-            book.still_held_of(&copy.id, opens)
+            (book.still_held_of(&copy.id, opens), Decimal::ZERO)
         }),
     }
 }
 
 /// `total` is all that filled of the copy, and its average. `share` says how
-/// many of the units that were opened the follower should hold.
+/// many of the units that were opened the follower should hold, and how many of
+/// those are missed closes.
 fn count_filled(
     book: &Book,
     copy: &Copy,
     (filled_units, average_price): (i64, Decimal),
     multiplier: Decimal,
     day: NaiveDate,
-    share: impl Fn(&Book, i64) -> Decimal,
+    share: impl Fn(&Book, i64) -> (Decimal, Decimal),
 ) -> Book {
     let units = filled_units - copy.filled_units;
     if units <= 0 {
@@ -127,7 +130,7 @@ fn count_filled(
     let price = price_of_new_part(copy, filled_units, average_price);
     let book = Book {
         held: start_day(&book.held, &BTreeMap::new(), day),
-        ..book.with_less_doubt(copy, units)
+        ..book.with_less_open(copy, units)
     };
     let row = book.held_by(&copy.follower, &copy.key).cloned();
     let row = row.unwrap_or_else(|| nothing_held(copy, multiplier, day));
@@ -139,17 +142,26 @@ fn count_filled(
     let closed = closed(&row, copy.side, closes, price, multiplier);
     match copy.kind {
         CopyKind::Exit { .. } if closes == 0 => book,
-        CopyKind::Exit { .. } if closed.units == 0 => {
-            let shares = shares_with_layers(&book, &closed);
-            book.with_held(Held { shares, ..closed })
-        }
+        CopyKind::Exit { .. } if closed.units == 0 => book.with_held(Held {
+            shares: with_layers(&book, &closed.key, &closed.shares),
+            missed: with_layers(&book, &closed.key, &closed.missed),
+            ..closed
+        }),
         CopyKind::Exit { .. } => book.with_held(closed),
         CopyKind::Entry { .. } => {
             // Shares of the old side end with it.
             let is_side_over = closes > 0 && closed.units == 0;
-            let shares = if is_side_over { vec![] } else { closed.shares };
-            let shares = with_share(&shares, &copy.lead_order_id, share(&book, opens));
-            let row = Held { shares, ..closed };
+            let row = if is_side_over {
+                without_shares(&closed)
+            } else {
+                closed
+            };
+            let (share, missed) = share(&book, opens);
+            let row = Held {
+                shares: with_share(&row.shares, &copy.lead_order_id, share),
+                missed: with_share(&row.missed, &copy.lead_order_id, missed),
+                ..row
+            };
             book.with_held(opened(&row, copy, opens, price, multiplier))
                 .with_less_waiting(&copy.id, units)
                 .without_filled(copy, filled_units)
@@ -196,7 +208,7 @@ pub fn plan_exit(book: &Book, copy: &Copy) -> (Book, i64) {
     };
     let (account, key, order_id) = (&copy.follower, &copy.key, &copy.lead_order_id);
     let book = close_shares(book, account, key, copy.side, order_id, share);
-    let book = book.with_exit_taken(&copy.id).with_exit_planned(&copy.id);
+    let book = book.with_exit_taken(&copy.id);
     let free = closable(&book, account, key, copy.side);
     let kept = book.held_by(account, key).map_or(Decimal::ZERO, shares_sum);
     let planned = book.planned_for(account, order_id);
@@ -204,6 +216,8 @@ pub fn plan_exit(book: &Book, copy: &Copy) -> (Book, i64) {
     let is_order_done = book.progress(order_id).is_some_and(|saved| saved.is_done);
     let is_one_lot_due = is_order_done && planned.has_closed && planned.exit_units == 0;
     let units = exit_units(free, kept, copy.lot_size, is_one_lot_due);
+    let is_one_lot = units > exit_units(free, kept, copy.lot_size, false);
+    let book = book.with_exit_planned(&copy.id, units, is_one_lot);
     if units == 0 {
         return (book, 0);
     }
@@ -214,9 +228,10 @@ pub fn plan_exit(book: &Book, copy: &Copy) -> (Book, i64) {
     (book, units)
 }
 
-/// Takes a close from the shares of a follower that holds nothing and gets no
-/// exit for it. Such a follower was ahead of its share. Without this the share
-/// would outlive the lead's units and keep a later entry open.
+/// Takes a close from the shares of a follower that holds nothing on the closed
+/// side, and so gets no exit for it. Such a follower was ahead of its share.
+/// Without this the share would outlive the lead's units and keep a later entry
+/// open.
 pub(crate) fn close_unheld_shares(
     book: &Book,
     account: &AccountId,
@@ -224,7 +239,7 @@ pub(crate) fn close_unheld_shares(
     share: &Share,
 ) -> Book {
     match book.held_by(account, &fill.key) {
-        Some(row) if row.units == 0 => {
+        Some(row) if row.units * fill.side.sign() >= 0 => {
             close_shares(book, account, &fill.key, fill.side, &fill.order_id, share)
         }
         _ => book.clone(),
@@ -244,14 +259,20 @@ pub(crate) fn close_shares(
     let Some(row) = book.held_by(account, key) else {
         return book.clone();
     };
-    let is_same_side = row.units.signum() == side.sign();
+    // The position can have turned since the exit was given. The lead has left
+    // the old side then, but of the new one it has closed only these parts.
+    let share = &Share {
+        is_flat: share.is_flat && row.units.signum() != side.sign(),
+        ..share.clone()
+    };
     let has_part = |id: &str| share.parts.iter().any(|part| part.order_id == id);
     let is_taken = share.is_flat || row.shares.iter().any(|(id, _)| has_part(id));
-    if is_same_side || row.shares.is_empty() || !is_taken {
+    if row.shares.is_empty() || !is_taken {
         return book.clone();
     }
     book.with_held(Held {
         shares: shares_left(&row.shares, share),
+        missed: shares_left(&row.missed, share),
         ..row.clone()
     })
     .with_planned(Planned {
@@ -272,20 +293,59 @@ pub(crate) fn shares_left(shares: &[(String, Decimal)], share: &Share) -> Vec<(S
     left.collect()
 }
 
-/// The row's shares without those of orders that have no units in the lead's
-/// position any more. Closes missed while copying was off leave such shares.
-fn shares_with_layers(book: &Book, row: &Held) -> Vec<(String, Decimal)> {
+/// The shares without those of orders that have no units in the lead's position
+/// any more. Closes missed while copying was off leave such shares.
+fn with_layers(
+    book: &Book,
+    key: &PositionKey,
+    shares: &[(String, Decimal)],
+) -> Vec<(String, Decimal)> {
     let has_layer = |order_id: &str| {
         let mut layers = book.lead_layers.iter();
-        layers.any(|layer| layer.key == row.key && layer.order_id == order_id)
+        layers.any(|layer| layer.key == *key && layer.order_id == order_id)
     };
-    let shares = row.shares.iter().filter(|(id, _)| has_layer(id));
+    let shares = shares.iter().filter(|(id, _)| has_layer(id));
     shares.cloned().collect()
+}
+
+fn without_shares(row: &Held) -> Held {
+    Held {
+        shares: Vec::new(),
+        missed: Vec::new(),
+        ..row.clone()
+    }
+}
+
+/// The row of a follower that does not copy, after the lead has closed `share`.
+/// Its shares stay, and what they are too many by is written down.
+pub(crate) fn with_missed(row: &Held, share: &Share) -> Held {
+    let missed_of = |id: &str| {
+        let found = row.missed.iter().find(|(order_id, _)| order_id == id);
+        found.map_or(Decimal::ZERO, |(_, units)| *units)
+    };
+    let missed = row.shares.iter().map(|(id, units)| {
+        let held_by_lead = [(id.clone(), *units - missed_of(id))];
+        let left = shares_left(&held_by_lead, share);
+        (id.clone(), *units - sum_of(&left))
+    });
+    Held {
+        missed: missed.filter(|(_, units)| !units.is_zero()).collect(),
+        ..row.clone()
+    }
 }
 
 /// Units the row should still hold, over all lead orders.
 pub(crate) fn shares_sum(row: &Held) -> Decimal {
-    row.shares.iter().map(|(_, units)| *units).sum()
+    sum_of(&row.shares)
+}
+
+/// Those of which the lead still holds its part.
+pub(crate) fn shares_of_the_lead(row: &Held) -> Decimal {
+    sum_of(&row.shares) - sum_of(&row.missed)
+}
+
+fn sum_of(shares: &[(String, Decimal)]) -> Decimal {
+    shares.iter().map(|(_, units)| *units).sum()
 }
 
 /// The price of the units since the last update, from the change in value. The
@@ -316,6 +376,7 @@ fn nothing_held(copy: &Copy, multiplier: Decimal, day: NaiveDate) -> Held {
         realised_today: Decimal::ZERO,
         day,
         shares: Vec::new(),
+        missed: Vec::new(),
         fills: 0,
     }
 }
@@ -364,10 +425,15 @@ fn with_share(
 }
 
 impl Book {
-    fn with_exit_planned(&self, copy_id: &str) -> Book {
-        let exiting = self.exiting.iter().map(|row| Exiting {
-            to_take: row.to_take.clone().filter(|_| row.copy_id != copy_id),
-            ..row.clone()
+    fn with_exit_planned(&self, copy_id: &str, units: i64, is_one_lot: bool) -> Book {
+        let exiting = self.exiting.iter().map(|row| match row {
+            row if row.copy_id == copy_id => Exiting {
+                to_take: None,
+                units,
+                is_one_lot,
+                ..row.clone()
+            },
+            row => row.clone(),
         });
         Book {
             exiting: exiting.collect(),

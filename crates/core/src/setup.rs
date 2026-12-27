@@ -48,6 +48,16 @@ pub struct Follower {
     pub state: FollowerState,
 }
 
+impl Setup {
+    /// True when this account still gets exits. A pause only stops entries.
+    pub fn is_copying(&self, account: &AccountId) -> bool {
+        let mut followers = self.followers.iter();
+        let found = followers.find(|row| row.account == *account);
+        self.state != SetupState::Off
+            && found.is_some_and(|follower| follower.state != FollowerState::Stopped)
+    }
+}
+
 impl Follower {
     pub fn with_starting_limits(account: AccountId, size: Size) -> Self {
         Follower {

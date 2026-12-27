@@ -130,6 +130,11 @@ pub struct Held {
     /// without a sign. `units` can differ, because only whole lots are sent and
     /// an exit can be refused.
     pub shares: Vec<(String, Decimal)>,
+    /// The part of the shares that the lead has closed while the follower did
+    /// not copy. No exit takes it before the lead has left the side, so the user
+    /// must know of it.
+    #[serde(default)]
+    pub missed: Vec<(String, Decimal)>,
     /// How often a fill was counted. What was seen in the account says nothing
     /// about a fill that was counted after it.
     #[serde(default)]
@@ -174,6 +179,13 @@ pub struct Exiting {
     /// What it takes from the shares when it is worked out. None after that.
     #[serde(default)]
     pub to_take: Option<Share>,
+    /// Units that have not filled. 0 until it is worked out.
+    #[serde(default)]
+    pub units: i64,
+    /// True when it was sent only because one lot was due at the end of the lead
+    /// order. The shares alone do not show that such a lot is owed.
+    #[serde(default)]
+    pub is_one_lot: bool,
 }
 
 /// The saved state of one setup. Lists, not maps, so any database can store it.

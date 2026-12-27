@@ -121,6 +121,8 @@ fn a_new_copy_leaves_the_service_fields_empty() {
         refused: vec![],
         tries: vec![],
         is_written_off: false,
+        never_placed: 0,
+        is_left_behind: false,
         filled_units: 0,
         average_price: None,
         attempt: 0,
@@ -161,6 +163,8 @@ fn crossing_zero_gives_exit_then_entry() {
         side: Sell,
         is_flat: true,
         to_take: Some(share(&step.copies[0])),
+        units: 0,
+        is_one_lot: false,
     };
     assert_eq!(step.book.exiting, vec![exiting]);
     assert_eq!(held_by_f(&settle_all(&step)), -2);

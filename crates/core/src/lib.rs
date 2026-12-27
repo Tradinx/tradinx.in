@@ -14,6 +14,7 @@ mod fills;
 mod gone;
 mod held;
 mod layers;
+mod open;
 mod pnl;
 mod secret;
 mod setup;
@@ -26,7 +27,8 @@ pub use book::{Book, Exiting, Held, LeadOrder, LeadProgress, Planned, Waiting};
 pub use catch_up::{catch_up, CatchUp};
 pub use copy::{Copy, CopyKind, CopyState, ExitTry, Refused};
 pub use doubt::{
-    closable, is_in_doubt, on_exit_dropped, on_exit_unknown, owed_units, units_over, InDoubt,
+    closable, is_in_doubt, on_exit_dropped, on_exit_failed, on_exit_unknown, owed_units,
+    units_over, InDoubt,
 };
 pub use entry::{
     check_delay, check_entry, check_state, entry_lots, limit_price, Conditions, Exposure,
@@ -40,6 +42,7 @@ pub use held::{
     holds_other_side, on_copy_ended, on_copy_filled, on_late_fill, plan_exit, LateFill,
 };
 pub use layers::{Layer, Part};
+pub use open::{open_units, OpenUnits};
 pub use pnl::{day_pnl, start_day};
 pub use secret::Secret;
 pub use setup::{validate, Follower, FollowerState, Setup, SetupError, SetupState, Size};

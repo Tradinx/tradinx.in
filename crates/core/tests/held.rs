@@ -52,6 +52,7 @@ fn row(units: i64, average: Decimal) -> Held {
         realised_today: dec!(0),
         day: today(),
         shares: shares(&[("Z", units.abs())]),
+        missed: vec![],
         fills: 0,
     }
 }
@@ -243,9 +244,25 @@ fn plan_exit_saves_the_share_and_what_was_sent() {
 
 #[test]
 fn plan_exit_leaves_the_same_side_alone() {
-    let short = holding(row(-2, dec!(100)));
-    let plan = plan_exit(&short, &exit(Sell, part(5, 5)));
-    assert_eq!(plan, (short, 0));
+    let short = holding(Held {
+        shares: shares(&[("Y", 2)]),
+        ..row(-2, dec!(100))
+    });
+    let (book, units) = plan_exit(&short, &exit(Sell, part(5, 5)));
+    assert_eq!((&book.held, units), (&short.held, 0));
+}
+
+/// The exit was for units on the other side. They were sold already, and an
+/// entry has filled since. The lead has closed a part of what that one opened.
+#[test]
+fn an_exit_takes_its_close_also_when_the_position_has_turned() {
+    let left_behind = Share {
+        is_flat: true,
+        ..part(3, 4)
+    };
+    let long = holding(row(4, dec!(100)));
+    let (book, units) = plan_exit(&long, &exit(Buy, left_behind));
+    assert_eq!((units, &book.held[0].shares), (0, &shares(&[("Z", 1)])));
 }
 
 #[test]

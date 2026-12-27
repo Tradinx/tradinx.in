@@ -7,6 +7,7 @@ mod doubt;
 mod events;
 mod late;
 mod model;
+mod open;
 mod world;
 
 use std::collections::BTreeMap;

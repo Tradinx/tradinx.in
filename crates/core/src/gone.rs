@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::book::{Book, Held};
 use crate::fills::split;
+use crate::held::shares_sum;
 use crate::types::{AccountId, PositionKey, Side};
 
 /// Shares are divided and multiplied, so they can be off by a tiny part.
@@ -39,28 +40,37 @@ pub fn on_units_gone(book: &Book, account: &AccountId, key: &PositionKey, left: 
     };
     let row = book.held_by(account, key);
     match row.filter(|row| row.units.abs() > left) {
-        Some(row) => book.with_held(Held {
-            units: row.units.signum() * left,
-            shares: shares_within(row, Decimal::from(left)),
-            ..row.clone()
-        }),
+        Some(row) => {
+            let row = with_shares_within(row, Decimal::from(left));
+            book.with_held(Held {
+                units: row.units.signum() * left,
+                ..row
+            })
+        }
         None => book,
     }
 }
 
-/// The shares, each made smaller by the same part when they are more than
-/// `most` together.
-fn shares_within(row: &Held, most: Decimal) -> Vec<(String, Decimal)> {
-    let sum: Decimal = row.shares.iter().map(|(_, units)| *units).sum();
-    if most.is_zero() {
-        return Vec::new();
+/// The row with its shares, each made smaller by the same part when they are
+/// more than `most` together.
+pub(crate) fn with_shares_within(row: &Held, most: Decimal) -> Held {
+    let sum = shares_sum(row);
+    if sum <= most && !most.is_zero() {
+        return row.clone();
     }
-    if sum <= most {
-        return row.shares.clone();
+    let within = |shares: &[(String, Decimal)]| match most.is_zero() {
+        true => Vec::new(),
+        false => {
+            let shares = shares.iter();
+            let shares = shares.map(|(id, units)| (id.clone(), *units * most / sum));
+            shares.collect()
+        }
+    };
+    Held {
+        shares: within(&row.shares),
+        missed: within(&row.missed),
+        ..row.clone()
     }
-    let shares = row.shares.iter();
-    let shares = shares.map(|(id, units)| (id.clone(), *units * most / sum));
-    shares.collect()
 }
 
 /// What an order of `side` with so many units takes from the units that `row`

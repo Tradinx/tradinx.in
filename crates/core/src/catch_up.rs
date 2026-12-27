@@ -9,7 +9,7 @@ use crate::doubt::closable;
 use crate::exit::Share;
 use crate::exposure::is_leaving;
 use crate::held::{closing_side, owes_an_exit};
-use crate::setup::{FollowerState, Setup, SetupState};
+use crate::setup::Setup;
 use crate::step::{has_left, with_exit};
 use crate::types::{AccountId, PositionKey, Side};
 
@@ -39,10 +39,7 @@ pub fn catch_up(
     id: &str,
     now: DateTime<Utc>,
 ) -> CatchUp {
-    let mut followers = setup.followers.iter();
-    let found = followers.find(|row| row.account == *follower);
-    let is_copying = found.is_some_and(|row| row.state != FollowerState::Stopped);
-    if setup.state == SetupState::Off || !is_copying {
+    if !setup.is_copying(follower) {
         return CatchUp::Nothing;
     }
     let held = book.held_by(follower, key);
@@ -94,6 +91,8 @@ fn exit(
         refused: Vec::new(),
         tries: Vec::new(),
         is_written_off: false,
+        never_placed: 0,
+        is_left_behind: false,
         filled_units: 0,
         average_price: None,
         attempt: 0,

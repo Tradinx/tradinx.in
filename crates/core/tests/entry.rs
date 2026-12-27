@@ -381,6 +381,7 @@ fn held(instrument_id: &str, units: i64, average: Decimal, booked: Decimal) -> H
         realised_today: booked,
         day: date(1, 15),
         shares: vec![],
+        missed: vec![],
         fills: 0,
     }
 }

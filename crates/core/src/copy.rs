@@ -103,6 +103,14 @@ pub struct Copy {
     /// changes only this copy.
     #[serde(default)]
     pub is_written_off: bool,
+    /// Units of an exit that were taken for never placed, because nothing of
+    /// them had shown up for too long. Their orders can still do so.
+    #[serde(default)]
+    pub never_placed: i64,
+    /// True for an exit that ended after its setup had been turned on again. No
+    /// book owes the units that it did not close.
+    #[serde(default)]
+    pub is_left_behind: bool,
     pub filled_units: i64,
     pub average_price: Option<Decimal>,
     /// The number in the key of the last request.

@@ -9,8 +9,8 @@ use crate::entry::{check_entry, entry_lots, limit_price, Conditions, SkipReason}
 use crate::exit::Share;
 use crate::exposure::{exposure, is_leaving};
 use crate::fills::{late_price, see, Fill, Seen};
-use crate::held::{close_unheld_shares, closing_side, holds_other_side, owes_an_exit};
-use crate::setup::{Follower, FollowerState, Setup, SetupState};
+use crate::held::{close_unheld_shares, closing_side, holds_other_side, owes_an_exit, with_missed};
+use crate::setup::{Follower, Setup};
 use crate::types::Side;
 
 /// What one update of a lead order leads to.
@@ -122,6 +122,7 @@ impl<'a> Update<'a> {
         let followers = || self.setup.followers.iter();
         let step = followers().fold(step.clone(), |step, follower| self.exit(step, follower));
         let step = self.closed_for_late_fills(step);
+        let step = self.missed(step);
         let copying = followers().filter(|follower| self.is_copying(follower));
         copying.fold(step, |step, follower| self.entry(step, follower))
     }
@@ -136,8 +137,28 @@ impl<'a> Update<'a> {
         Step { book, ..step }
     }
 
+    /// Those that do not copy keep their units when the lead closes its own.
+    fn missed(&self, step: Step) -> Step {
+        let Some(share) = self.closed().filter(|_| self.fill.is_some()) else {
+            return step;
+        };
+        let (key, side) = (&self.order.key, self.order.side);
+        let rows = step.book.held.iter().map(|row| {
+            let is_meant = row.key == *key && row.units * side.sign() < 0;
+            match is_meant && !self.setup.is_copying(&row.account) {
+                true => with_missed(row, &share),
+                false => row.clone(),
+            }
+        });
+        let book = Book {
+            held: rows.collect(),
+            ..step.book.clone()
+        };
+        Step { book, ..step }
+    }
+
     fn is_copying(&self, follower: &Follower) -> bool {
-        self.setup.state != SetupState::Off && follower.state != FollowerState::Stopped
+        self.setup.is_copying(&follower.account)
     }
 
     /// Adds the follower's exit, when there is one. Without an exit, a follower
@@ -346,6 +367,8 @@ impl<'a> Update<'a> {
             refused: Vec::new(),
             tries: Vec::new(),
             is_written_off: false,
+            never_placed: 0,
+            is_left_behind: false,
             filled_units: 0,
             average_price: None,
             attempt: 0,
@@ -374,6 +397,8 @@ pub(crate) fn with_exit(book: &Book, copy: &Copy) -> Book {
         side: copy.side,
         is_flat: to_take.as_ref().is_some_and(|share| share.is_flat),
         to_take,
+        units: 0,
+        is_one_lot: false,
     };
     Book {
         exiting: with_last(&book.exiting, row),

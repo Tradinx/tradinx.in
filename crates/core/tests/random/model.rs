@@ -74,11 +74,11 @@ struct Row {
 
 impl Row {
     fn take(&mut self, close: &Close) {
-        if self.lots.signum() == -close.side {
-            return;
-        }
+        // Lots of the other side were entered after the lead had left this one.
+        // Then only what it closed of their own orders counts.
+        let has_turned = self.lots.signum() == -close.side;
         let before = self.shares.clone();
-        if close.is_full {
+        if close.is_full && !has_turned {
             self.shares.clear();
         }
         for (order, (closed, lots)) in &close.taken {
@@ -344,7 +344,7 @@ impl Model {
         let is_left_behind = self.is_left_behind(id, change);
         let is_leaving = self.is_leaving(id, change.close.side);
         let row = self.rows.entry(id.clone()).or_default();
-        if is_idle && row.lots != 0 {
+        if is_idle && row.lots.signum() == change.close.side {
             return Ok(());
         }
         if change.has_closed {

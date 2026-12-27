@@ -5,8 +5,8 @@ mod common;
 use common::*;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    is_within_maximum, on_copy_ended, plan_exit, Book, Copy, CopyKind, FollowerState, LeadOrder,
-    Setup, SetupState, Side, Size, SkipReason, Step,
+    is_within_maximum, on_copy_ended, plan_exit, Book, Copy, CopyKind, FollowerState, Held,
+    LeadOrder, Setup, SetupState, Side, Size, SkipReason, Step,
 };
 use Side::{Buy, Sell};
 
@@ -227,13 +227,35 @@ fn a_share_is_cut_while_nothing_is_held_and_copying_is_off() {
     }
 }
 
+/// F was short a lot less than its share of Z when an old entry made it long.
+#[test]
+fn a_close_also_takes_the_share_of_a_position_that_has_turned() {
+    let setup = one_to_one();
+    let short = step(&lead_holds(0), &setup, &done("Z", Sell, 5));
+    let entry = &short.copies[0];
+    let book = fill(&short.book, entry, 5);
+    let turned = Book {
+        held: vec![Held {
+            units: 4,
+            ..book.held[0].clone()
+        }],
+        ..on_copy_ended(&book, &entry.id)
+    };
+    for idle in idle(&setup) {
+        let closed = run(&turned, &idle, &[done("C", Buy, 3)]);
+        let left = vec![("Z".to_string(), dec!(2))];
+        assert_eq!((held_by_f(&closed), &closed.held[0].shares), (4, &left));
+    }
+}
+
 #[test]
 fn units_held_while_copying_is_off_stay_until_the_lead_is_flat() {
     let setup = one_to_one();
     let book = run(&lead_holds(100), &setup, &[done("A", Buy, 2)]);
     for idle in idle(&setup) {
         let missed = run(&book, &idle, &[done("B", Sell, 2)]);
-        assert_eq!((held_by_f(&missed), &missed.held), (2, &book.held));
+        let shares = |book: &Book| book.held[0].shares.clone();
+        assert_eq!((held_by_f(&missed), shares(&missed)), (2, shares(&book)));
         let orders = [done("C", Buy, 3), done("D", Sell, 3), done("E", Sell, 100)];
         assert_eq!(after_each(&missed, &setup, &orders), [5, 2, 0]);
     }

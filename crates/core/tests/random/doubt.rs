@@ -8,9 +8,9 @@ use proptest::prelude::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    catch_up, closable, is_in_doubt, on_copy_ended, on_exit_dropped, on_exit_unknown, on_late_fill,
-    on_units_gone, owed_units, plan_exit, units_over, Book, CatchUp, Copy, CopyKind, CopyState,
-    LeadOrder, Setup, Side,
+    catch_up, closable, is_in_doubt, on_copy_ended, on_exit_dropped, on_exit_failed,
+    on_exit_unknown, on_late_fill, on_units_gone, open_units, owed_units, plan_exit, units_over,
+    Book, CatchUp, Copy, CopyKind, CopyState, LeadOrder, OpenUnits, Setup, Side,
 };
 
 use crate::common::*;
@@ -111,8 +111,6 @@ struct Doubt {
     lost: Vec<Lost>,
     late: Vec<(usize, Copy)>,
     names: usize,
-    /// The units that the open alert names. 0 when there is none.
-    named: i64,
     /// True once an order was found that closed more than was held. An alert
     /// tells the user, and the book knows nothing of those units.
     is_over: bool,
@@ -129,13 +127,21 @@ impl Doubt {
             lost: Vec::new(),
             late: Vec::new(),
             names: 0,
-            named: 0,
             is_over: false,
         }
     }
 
     fn owed(&self) -> i64 {
         owed_units(&self.book, &account("F"), &key("I1"))
+    }
+
+    fn open(&self) -> OpenUnits {
+        let setup = Some(&self.setup);
+        open_units(&self.book, setup, &account("F"), &key("I1"))
+    }
+
+    fn doubted(&self) -> i64 {
+        self.open().in_doubt.iter().map(|(_, units)| *units).sum()
     }
 
     fn event(&mut self, at: usize, event: &Event, fate: Fate) -> Checked {
@@ -220,8 +226,10 @@ impl Doubt {
                 self.end(&exit)
             }
             Fate::Refused => {
-                self.book = on_copy_ended(&self.book, &exit.id);
-                self.named = self.owed();
+                self.book = on_exit_failed(&self.book, &exit);
+                let open = self.open();
+                let is_owed = open.exiting + open.left >= units;
+                prop_assert!(is_owed, "it is still to be sold");
                 Ok(())
             }
             Fate::Lost {
@@ -240,7 +248,7 @@ impl Doubt {
     fn lose(&mut self, exit: Copy, placed: i64, at: usize) -> Checked {
         let filled = self.account.exit(exit.side, placed)?;
         self.book = on_exit_unknown(&self.book, &exit);
-        self.named = self.owed();
+        prop_assert!(self.doubted() >= exit.units, "it may be sold");
         self.lost.push(Lost { exit, filled, at });
         Ok(())
     }
@@ -251,8 +259,7 @@ impl Doubt {
         let (planned, units) = plan_exit(&self.book, exit);
         self.book = on_exit_dropped(&self.book, exit);
         let planned = owed_units(&planned, &exit.follower, &exit.key);
-        prop_assert_eq!(self.owed(), planned);
-        self.named = planned.max(units);
+        prop_assert_eq!(self.owed(), planned.max(units + self.doubted()));
         Ok(())
     }
 
@@ -279,9 +286,6 @@ impl Doubt {
             prop_assert!(units > 0, "an exit of nothing would go on for ever");
             self.book = due.0;
             self.exits.push(due.1);
-        }
-        if self.owed() == 0 {
-            self.named = 0;
         }
         Ok(())
     }
@@ -311,14 +315,10 @@ impl Doubt {
     /// Whatever the follower holds and the lead does not has an exit, is in
     /// doubt, or is named by an alert.
     fn check_nothing_is_forgotten(&self) -> Checked {
-        let doubt: i64 = self.book.in_doubt.iter().map(|row| row.units).sum();
-        let owed = self.owed();
-        let is_running = !self.book.exiting.is_empty();
-        prop_assert!(
-            is_running || owed <= doubt.max(self.named),
-            "{owed} are owed, {doubt} in doubt, {} named",
-            self.named
-        );
+        let open = self.open();
+        prop_assert_eq!(open.exiting + self.doubted() + open.left, self.owed());
+        prop_assert!(open.exiting == 0 || !self.book.exiting.is_empty());
+        prop_assert!(open.left == 0 || self.book.exiting.is_empty());
         Ok(())
     }
 
@@ -328,12 +328,7 @@ impl Doubt {
         prop_assert_eq!(&self.book.exiting, &vec![]);
         let held = held_by_f(&self.book);
         prop_assert_eq!(held, self.account.copied);
-        prop_assert!(
-            self.owed() <= self.named,
-            "{} are owed, {} named",
-            self.owed(),
-            self.named
-        );
+        prop_assert_eq!(self.owed(), self.open().left);
         Ok(())
     }
 }
