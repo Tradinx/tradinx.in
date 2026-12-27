@@ -18,12 +18,25 @@ pub fn at_the_end(copy: &Copy, ending: &Ending, book: Option<&Book>) -> AlertCha
         setup_id: None,
         copy_id: None,
     });
+    let behind = matches!(ending, Ending::Flat).then(|| nothing_left_behind(copy));
     let place = book.map_or_else(Vec::new, |book| over(copy, book));
     let has_protection_left = copy.tries.iter().any(|one| one.has_protection_left);
     let protection = has_protection_left.then(|| texts::protection_left(copy));
     AlertChanges {
-        solved: login.into_iter().chain(place).collect(),
+        solved: login.into_iter().chain(behind).chain(place).collect(),
         raised: raised(copy, ending).into_iter().chain(protection).collect(),
+    }
+}
+
+/// The account holds nothing of the position, so it has no units from before the
+/// setup was turned on again either.
+pub fn nothing_left_behind(copy: &Copy) -> Solved {
+    Solved {
+        kinds: vec![AlertKind::LeftBehind],
+        account: copy.follower.clone(),
+        key: Some(copy.key.clone()),
+        setup_id: None,
+        copy_id: None,
     }
 }
 

@@ -48,6 +48,26 @@ pub fn late(before: &Copy, after: Copy, others: &[Copy]) -> Late {
     }
 }
 
+impl Late {
+    /// Units that an exit of an earlier book had left behind and that no alert
+    /// names any more: the account was seen empty since, or the user has exited
+    /// them. So the order is why, or it has filled only since. `before` is the
+    /// exit that has filled more.
+    pub fn not_told(&self, before: &Copy, is_told: impl Fn(&Copy) -> bool) -> i64 {
+        let is_over = |exit: &Copy| {
+            let is_open = matches!(exit.state, CopyState::Pending | CopyState::Sent);
+            let is_gone = exit.is_written_off || exit.found_gone > 0;
+            !is_open && !is_gone && !is_told(exit)
+        };
+        let taken = |(exit, after): &(Copy, Copy)| after.closed_late - exit.closed_late;
+        let of_others: i64 = self.others.iter().map(taken).sum();
+        let new = self.copy.filled_units - before.filled_units;
+        let own = new - of_others - self.beyond;
+        let over = self.others.iter().filter(|(exit, _)| is_over(exit));
+        over.map(taken).sum::<i64>() + if is_over(before) { own } else { 0 }
+    }
+}
+
 fn with_closed(exit: &Copy, units: i64) -> Copy {
     Copy {
         closed_late: exit.closed_late + units,

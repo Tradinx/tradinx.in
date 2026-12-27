@@ -54,9 +54,10 @@ impl Book {
     }
 
     /// How much of the lot that is due goes when `copy` closes so many units of
-    /// the row, and how many of the units were not planned for it. An exit sells its part of the lot first and then its other
-    /// units. All that is beyond those of the exit was not planned, and neither
-    /// is anything that an entry closes: then the lot goes first too.
+    /// the row, and how many of the units were not planned for it. An exit sells
+    /// its part of the lot first and then its other units. All that is beyond
+    /// those of the exit was not planned, and neither is anything that an entry
+    /// closes: then the lot goes first too.
     pub(crate) fn lot_closed(&self, row: &Held, copy: &Copy, closes: i64) -> (i64, i64) {
         let exiting = self.exiting.iter();
         let exiting = exiting.map(|exit| (&exit.copy_id, exit.units, exit.lot));

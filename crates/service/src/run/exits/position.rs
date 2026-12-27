@@ -17,7 +17,7 @@ use super::super::entries::feed::read_orders;
 use super::super::known::nets_of;
 use super::super::login::with_login;
 use super::super::Ctx;
-use crate::alerts::{AlertKind, Solved};
+use super::told::nothing_left_behind;
 use crate::india;
 
 /// How long to look for a position that is new enough.
@@ -64,7 +64,7 @@ pub async fn prove(ctx: &Ctx, copy: &Copy) -> Proof {
         let (read_at, net) = read(ctx, copy).await;
         if read_at.is_some_and(|at| at - filled_at > LONGEST_READ) {
             if net == 0 {
-                nothing_left_behind(ctx, copy).await;
+                end_left_behind(ctx, copy).await;
             }
             return match is_turned(copy, net) {
                 true => Proof::Turned,
@@ -84,16 +84,8 @@ pub async fn prove(ctx: &Ctx, copy: &Copy) -> Proof {
     }
 }
 
-/// The account holds nothing of the position, so it has no units from before the
-/// setup was turned on again either.
-async fn nothing_left_behind(ctx: &Ctx, copy: &Copy) {
-    let solved = Solved {
-        kinds: vec![AlertKind::LeftBehind],
-        account: copy.follower.clone(),
-        key: Some(copy.key.clone()),
-        setup_id: None,
-        copy_id: None,
-    };
+async fn end_left_behind(ctx: &Ctx, copy: &Copy) {
+    let solved = nothing_left_behind(copy);
     if let Err(error) = ctx.store.solve_alerts(&ctx.user, &solved).await {
         tracing::warn!(copy = copy.id, %error, "an alert that is over stays open");
     }

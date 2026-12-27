@@ -15,7 +15,7 @@ use super::progress::{is_counted, is_of, is_same_order, names_of, progress, upda
 use super::run::start_exit;
 use super::still_open::{filled_since, in_steps, still_open, told};
 use super::told::over;
-use crate::alerts::{AlertChanges, Cause};
+use crate::alerts::{AlertChanges, AlertKind, Cause};
 use crate::india;
 use crate::open::{late, too_much, Late};
 use crate::store::{CopyChange, StoreError};
@@ -174,9 +174,16 @@ async fn without_book(
         },
         false => late(before, after, &others),
     };
+    let alerts = ctx.store.open_alerts(&ctx.user).await?;
+    let is_told = |exit: &Copy| {
+        let mut behind = alerts
+            .iter()
+            .filter(|row| row.alert.kind == AlertKind::LeftBehind);
+        behind.any(|row| row.copy_ids.contains(&exit.id))
+    };
     // It may have filled only now, and then it has closed what is held by now.
     let held = units_against(book, &before.follower, &before.key, before.side);
-    let unclear = late.explained.min(held);
+    let unclear = (late.explained + late.not_told(before, is_told)).min(held);
     Ok(News {
         copy: Copy {
             closed_too_many: before.closed_too_many + late.beyond + unclear,

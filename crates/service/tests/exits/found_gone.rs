@@ -9,7 +9,7 @@ use tradinx_core::{Copy, CopyState, Side, SkipReason};
 use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::desk::*;
-use crate::endings::turned_on_again;
+use crate::endings::{begun_again, turned_on_again};
 use crate::lost::{never_placed, FORGOTTEN};
 use crate::room::*;
 
@@ -235,13 +235,13 @@ async fn an_exit_of_an_earlier_book_is_not_repeated_once_its_units_are_sold() {
 }
 
 /// The setup is turned on again while an exit asks, and the account is empty.
-/// This is the exit.
-async fn flat_after_turning_on(room: &Room, copies: &[Copy]) -> Copy {
+/// This is the exit, and `traded` is what the lead did before that.
+async fn flat_after_turning_on(room: &Room, copies: &[Copy], traded: &[(Side, i64)]) -> Copy {
     let gate = Gate::new();
     room.fake().script(Behaviour::HoldAnswer(gate.clone()));
     let running = run_copies(&room.desk.ctx, copies);
     gate.reached().await;
-    turned_on_again(room, 75).await;
+    begun_again(room, traded).await;
     gate.open();
     in_time(running).await.remove(0)
 }
@@ -254,7 +254,8 @@ async fn units_that_are_gone_are_not_left_behind_by_an_earlier_book() {
     room.desk.pass(10).await;
     let copies = room.desk.lead("2", Side::Sell, 75).await;
 
-    let exit = flat_after_turning_on(&room, &copies).await;
+    let traded = [(Side::Buy, 75), (Side::Sell, 75)];
+    let exit = flat_after_turning_on(&room, &copies, &traded).await;
 
     assert_eq!(room.exits().len(), 1);
     assert_eq!(end(&exit), (CopyState::Skipped, 75, 0));
@@ -279,4 +280,68 @@ async fn an_order_explains_what_an_exit_of_an_earlier_book_has_found_gone() {
     shows_up(&room, &lost).await;
 
     assert!(room.alerts().await.is_empty());
+}
+
+/// F1 still had 75 units from before when the setup was turned on again. Then
+/// it copied 75 more, and the user has sold all of them. Gives the exit for the
+/// new ones.
+async fn left_behind_and_sold(name: &str) -> (Room, Vec<Copy>) {
+    let room = Room::holding(name, &["F1"], 75).await;
+    room.fake().script(Behaviour::RefuseTimes {
+        code: "invalid_request",
+        times: 1,
+    });
+    room.sell("2", 75).await;
+    turned_on_again(&room, 75).await;
+    room.text_of(AlertKind::LeftBehind).await;
+    let bought = room.desk.lead("3", Side::Buy, 75).await;
+    room.run(&bought).await;
+    room.tell_apart().await;
+    room.by_hand("F1", Side::Sell, 150);
+    room.tell().await;
+    room.desk.pass(10).await;
+    let copies = room.desk.lead("4", Side::Sell, 75).await;
+    (room, copies)
+}
+
+#[tokio::test]
+async fn an_empty_account_has_nothing_left_behind_whichever_exit_finds_it() {
+    let (room, copies) = left_behind_and_sold("gone_all_now").await;
+    let exit = room.run(&copies).await.remove(0);
+    assert_eq!(exit.reason, Some(SkipReason::AlreadyFlat));
+    assert_eq!(room.alert_kinds().await, []);
+
+    let (room, copies) = left_behind_and_sold("gone_all_earlier").await;
+    let once = [(Side::Buy, 75), (Side::Sell, 75)];
+    let exit = flat_after_turning_on(&room, &copies, &[once, once].concat()).await;
+    assert_eq!(exit.reason, Some(SkipReason::AlreadyFlat));
+    assert_eq!(room.alert_kinds().await, []);
+}
+
+/// The units that the lost exit was for were left behind, and later the account
+/// was empty. So its order may have closed what was bought after that.
+#[tokio::test]
+async fn an_order_of_units_that_are_not_left_behind_any_more_is_told() {
+    let (room, lost) = filled_unseen("gone_since", 0).await;
+    turned_on_again(&room, 75).await;
+    settled(&room, &lost).await;
+    room.text_of(AlertKind::LeftBehind).await;
+    let bought = room.desk.lead("3", Side::Buy, 75).await;
+    room.run(&bought).await;
+    room.tell_apart().await;
+    room.by_hand("F1", Side::Sell, 75);
+    room.tell().await;
+    room.desk.pass(10).await;
+    let flat = room.sell("4", 75).await.remove(0);
+    assert_eq!(flat.reason, Some(SkipReason::AlreadyFlat));
+    assert_eq!(room.alert_kinds().await, []);
+    let bought = room.desk.lead("5", Side::Buy, 75).await;
+    room.run(&bought).await;
+    room.tell().await;
+    assert_eq!(room.desk.held("F1").await, 75);
+
+    shows_up(&room, &lost).await;
+
+    assert_eq!(room.desk.held("F1").await, 75);
+    told_as_unclear(&room, 75).await;
 }
