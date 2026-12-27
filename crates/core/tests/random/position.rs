@@ -297,14 +297,16 @@ impl Position {
         due + (held - due - lots_up(self.asked.values().sum())).max(0)
     }
 
-    /// An order has closed so many units that were not planned for it. What
-    /// is owed goes first as far as no lost exit has it, and then that of the
-    /// newest.
-    fn less_is_due(&mut self, units: i64, side: Side, lead: &Lead) {
-        let owed = self.owed(lead);
-        let own = || self.lost.iter().filter(|lost| lost.side == side);
-        let due: i64 = own().map(|lost| lost.due).sum();
-        let mut less = due - due.min(owed.max(due - units));
+    /// An order of `side` has closed units, and so many of them were not planned
+    /// for it. What is owed goes first as far as no exit has it, and then that of
+    /// the exit that was lost last.
+    fn less_is_due(&mut self, unplanned: i64, side: Side, lead: &Lead) {
+        let own = self.lost.iter().filter(|lost| lost.side == side);
+        let due: i64 = own.map(|lost| lost.due).sum();
+        let on_way = self.exits.values().filter(|exit| exit.side == side);
+        let planned = due + on_way.filter_map(|exit| exit.units).sum::<i64>();
+        let less = planned - self.owed(lead).max(planned - unplanned);
+        let mut less = less.max(due - self.net.abs()).clamp(0, due);
         let own = self.lost.iter_mut().rev();
         for lost in own.filter(|lost| lost.side == side) {
             let taken = less.min(lost.due);
@@ -318,61 +320,81 @@ impl Position {
         self.due.retain(|due| due.units > 0);
     }
 
-    /// Nobody answers. An order that has filled since it was worked out can have
-    /// closed its units.
-    pub fn lose(&mut self, exit: &Copy, lead: &Lead) {
-        self.exits.remove(&exit.id);
-        let side = exit.side;
+    /// What is still due of an exit on its way. An order that has filled since it
+    /// was worked out can have closed its units.
+    fn due_of(&self, id: &str, lead: &Lead) -> i64 {
+        let running = self.exits.get(id);
+        let Some((side, units)) = running.and_then(|exit| Some((exit.side, exit.units?))) else {
+            return 0;
+        };
         let held = self.against(side);
-        let sum = |units: fn(&Lost) -> i64| self.lost_of(side).map(units).sum::<i64>();
-        let (doubted, counted) = (sum(|lost| lost.units), sum(|lost| lost.due));
-        let of_lost = |due: &&Due| {
+        let counted: i64 = self.lost_of(side).map(|lost| lost.due).sum();
+        let is_lost = |due: &&Due| {
             self.lost
                 .iter()
                 .any(|lost| due.by.as_ref() == Some(&lost.id))
         };
-        let of_lost: i64 = self.due.iter().filter(of_lost).map(|due| due.units).sum();
+        let of_lost: i64 = self.due.iter().filter(is_lost).map(|due| due.units).sum();
         let lot = (self.due() - of_lost).min(held - counted);
         let open = self.not_of_the_lead(lead).max(self.owed(lead)).min(held);
-        let due = (open - counted).max(lot);
-        let due = due.clamp(0, (held - doubted).max(0)).min(exit.units);
+        (open - counted).max(lot).clamp(0, held).min(units)
+    }
+
+    /// Nobody answers.
+    pub fn lose(&mut self, exit: &Copy, lead: &Lead) {
+        let due = self.due_of(&exit.id, lead);
+        self.exits.remove(&exit.id);
+        let free = self.pass_on(&exit.id, exit.side, due);
+        let due = due.min(free);
+        for own in self
+            .due
+            .iter_mut()
+            .filter(|own| own.by.as_ref() == Some(&exit.id))
+        {
+            own.units = own.units.min(due);
+        }
+        self.due.retain(|due| due.units > 0);
         self.lost.push(Lost {
             id: exit.id.clone(),
             side: exit.side,
             units: exit.units,
             due,
         });
-        let own = self.due.iter_mut();
-        for own in own.filter(|own| own.by.as_ref() == Some(&exit.id)) {
-            own.units = own.units.min(due);
-        }
     }
 
-    /// It is over, and what it has not sold is still due. Where all that is held
-    /// is in doubt, that of the other lost exits is due instead.
-    pub fn end(&mut self, id: &str) {
-        self.exits.remove(id);
-        let ended = self.lost.iter().position(|lost| lost.id == id);
+    /// It is over, and what it has not sold is still due.
+    pub fn end(&mut self, id: &str, lead: &Lead) {
+        let due = self.due_of(id, lead);
+        let running = self.exits.remove(id).map(|exit| (exit.side, due));
+        let lost = self.lost.iter().position(|lost| lost.id == id);
+        let lost = lost.map(|place| self.lost.remove(place));
+        if let Some((side, due)) = running.or(lost.map(|lost| (lost.side, lost.due))) {
+            self.pass_on(id, side, due);
+        }
         for due in &mut self.due {
             due.by.take_if(|by| by == id);
         }
-        let Some(ended) = ended.map(|place| self.lost.remove(place)) else {
-            return;
-        };
-        if self.against(ended.side) == 0 {
-            return;
+    }
+
+    /// The exit does not sell these units. Where all that is held is in doubt,
+    /// that of the lost exits is due instead. Gives how much is not in doubt.
+    fn pass_on(&mut self, id: &str, side: Side, units: i64) -> i64 {
+        if self.against(side) == 0 {
+            return 0;
         }
-        let doubted: i64 = self.lost_of(ended.side).map(|lost| lost.units).sum();
-        let free = (self.against(ended.side) - doubted).max(0);
-        let is_free = |due: &&Due| due.by.is_none();
-        let of_the_lot: i64 = self.due.iter().filter(is_free).map(|due| due.units).sum();
-        let of_the_lot = (of_the_lot - free).max(0);
+        let doubted: i64 = self.lost_of(side).map(|lost| lost.units).sum();
+        let free = (self.against(side) - doubted).max(0);
+        let is_own = |due: &Due| due.by.as_deref() == Some(id);
+        let own = self.due.iter().filter(|due| is_own(due));
+        let own: i64 = own.map(|due| due.units).sum();
+        let of_the_lot = (own.min(units) - free).max(0);
         let mut left = of_the_lot;
-        for due in self.due.iter_mut().filter(|due| due.by.is_none()) {
+        for due in self.due.iter_mut().filter(|due| is_own(due)) {
             left -= due.take(left);
         }
-        self.is_due_later((ended.due - free).max(0), of_the_lot);
+        self.is_due_later((units - free).max(0), of_the_lot);
         self.due.retain(|due| due.units > 0);
+        free
     }
 
     /// So many units of an exit fill. Never more than there are.
@@ -386,6 +408,9 @@ impl Position {
             lost.due -= closes.min(planned);
         }
         let others = (closes - planned).max(0);
+        if let Some(running) = self.exits.get_mut(&exit.id) {
+            running.units = running.units.map(|units| (units - closes).max(0));
+        }
         self.take_due(&exit.id, closes, others);
         self.net += exit.side.sign() * closes;
         self.less_is_due(others, exit.side, lead);

@@ -230,7 +230,7 @@ impl World {
         let expected = self.position(&exit).work_out(&exit.id);
         if !self.setup.is_copying(&exit.follower) {
             self.book = on_exit_dropped(&self.book, &exit);
-            self.position(&exit).end(&exit.id);
+            self.end_of(&exit);
             return Ok(());
         }
         let (book, units) = plan_exit(&self.book, &exit);
@@ -252,7 +252,7 @@ impl World {
             }
             Fate::Fails => {
                 self.book = on_exit_failed(&self.book, &exit);
-                self.position(&exit).end(&exit.id);
+                self.end_of(&exit);
             }
             Fate::Lost(tenths) => {
                 self.book = on_exit_unknown(&self.book, &exit);
@@ -288,10 +288,16 @@ impl World {
         position.close(exit, units, &self.leads[id.1]);
     }
 
+    fn end_of(&mut self, exit: &Copy) {
+        let id = place(exit);
+        let position = self.positions.get_mut(&id).unwrap();
+        position.end(&exit.id, &self.leads[id.1]);
+    }
+
     /// It is over, and the next one is given when something is owed.
     fn end(&mut self, exit: &Copy) {
         self.book = on_copy_ended(&self.book, &exit.id);
-        self.position(exit).end(&exit.id);
+        self.end_of(exit);
         self.next(exit);
     }
 

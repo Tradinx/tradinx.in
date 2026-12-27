@@ -85,14 +85,26 @@ pub fn units_too_many(book: &Book, exit: &Copy, filled_units: i64) -> i64 {
 /// not held by the lead. What is in doubt and due counts as sold. A late order of
 /// an exit before it can have closed what it was planned for.
 pub fn units_due(book: &Book, exit: &Copy) -> i64 {
-    let held = units_against(book, &exit.follower, &exit.key, exit.side);
-    let free = closable(book, &exit.follower, &exit.key, exit.side);
+    let (account, key, side) = (&exit.follower, &exit.key, exit.side);
+    let free = closable(book, account, key, side);
+    units_to_exit(book, account, key, side).min(free)
+}
+
+/// The same with those that may be sold already, because they are in doubt and
+/// not due.
+pub(crate) fn units_to_exit(
+    book: &Book,
+    account: &AccountId,
+    key: &PositionKey,
+    side: Side,
+) -> i64 {
+    let held = units_against(book, account, key, side);
     let due = |row: &Held| {
         let rest = held - book.due_in_doubt(row);
-        not_of_the_lead(book, row, exit.side, (rest, book.free_lot(row)))
+        not_of_the_lead(book, row, side, (rest, book.free_lot(row)))
     };
-    let due = book.held_by(&exit.follower, &exit.key).map_or(0, due);
-    due.clamp(0, free)
+    let due = book.held_by(account, key).map_or(0, due);
+    due.clamp(0, held)
 }
 
 /// Those of the last `units` of the row that the lead does not hold, when `lot`

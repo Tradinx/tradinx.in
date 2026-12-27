@@ -139,3 +139,71 @@ fn an_exit_that_is_lost_or_fails_after_the_old_order_owes_nothing() {
         assert_eq!(next(&book, "last"), None, "{is_lost}");
     }
 }
+
+/// Both were for the one lot that F holds, and the first has sold it.
+#[test]
+fn an_exit_that_is_lost_after_its_lot_was_sold_has_no_lot() {
+    let (book, first, second) = next_on_its_way(2, 1);
+    assert_eq!(book.exiting[0].lot, LOT);
+
+    let book = on_exit_unknown(&fill(&book, &first, LOT), &second);
+
+    let lost = &book.in_doubt[0];
+    assert_eq!((lost.units, lost.not_due, lost.lot), (LOT, LOT, 0));
+}
+
+/// The order of the next exit fills as well, so that is one too many. The third
+/// was for units that are gone with it.
+#[test]
+fn units_that_were_sold_too_often_are_not_due_for_a_third_exit() {
+    let (book, second) = both_lost(4, 3);
+    let (book, third) = sold(&bought(&book, "C", 2), "D", 2);
+    let book = on_exit_unknown(&book, &third);
+    assert_eq!(open(&book).in_doubt, [(third.id.clone(), 75)]);
+
+    let book = fill(&book, &second, LOT);
+
+    assert_eq!((held_by_f(&book), open(&book)), (75, OpenUnits::default()));
+    let settled = on_copy_ended(&book, &second.id);
+    // What the lead sells next is sold, whatever became of the third.
+    let (book, fourth) = sold(&bought(&settled, "E", 2), "G", 2);
+    assert_eq!(fourth.units, 75);
+    let settled = on_copy_ended(&filled(&book, &fourth), &third.id);
+    assert_eq!((held_by_f(&settled), next(&settled, "last")), (75, None));
+}
+
+/// The lead sells one lot twice, each half a lot for F, which owed half a lot
+/// before that. So with the second one a lot of F is due, and none for the exit in
+/// doubt.
+#[test]
+fn a_lot_is_not_due_for_an_exit_whose_units_are_sold() {
+    let (book, _) = both_lost(4, 3);
+
+    let (book, third) = sold(&bought(&book, "C", 4), "D", 1);
+    assert_eq!((third.units, book.held[0].lot_due), (LOT, 0));
+    let (book, fourth) = sold(&filled(&book, &third), "E", 1);
+
+    assert_eq!((fourth.units, book.held[0].lot_due), (LOT, LOT));
+    assert_eq!((book.exiting[0].lot, book.in_doubt[0].lot), (LOT, 0));
+}
+
+/// The lead is flat, and what is held may be sold by either of two exits. When
+/// one was never placed, it is due for the other.
+#[test]
+fn units_of_an_exit_that_was_never_placed_are_due_for_the_other() {
+    let (book, earlier) = sold(&bought(&lead_holds(0), "A", 4), "B", 2);
+    let (book, first) = sold(&on_exit_unknown(&book, &earlier), "C", 2);
+    let settled = on_copy_ended(&on_exit_unknown(&book, &first), &first.id);
+    let (book, second) = next(&settled, "second").expect("it was never placed");
+    let book = fill(&on_exit_unknown(&book, &second), &first, LOT);
+    assert_eq!(held_by_f(&book), 75);
+    assert_eq!(open(&book).in_doubt, [(earlier.id.clone(), 75)]);
+
+    let book = on_copy_ended(&book, &earlier.id);
+    assert_eq!(open(&book).in_doubt, [(second.id.clone(), 75)]);
+    assert_eq!(next(&book, "too early"), None);
+
+    let settled = on_copy_ended(&book, &second.id);
+    let (_, last) = next(&settled, "last").expect("the lead has sold it");
+    assert_eq!(last.units, 75);
+}

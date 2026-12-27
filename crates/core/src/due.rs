@@ -8,6 +8,7 @@
 use crate::book::{Book, Held};
 use crate::doubt::{closable, owed_units, InDoubt};
 use crate::lot_due::is_of;
+use crate::open::units_to_exit;
 use crate::types::Side;
 
 impl InDoubt {
@@ -32,26 +33,44 @@ impl Book {
         own.map(InDoubt::due).sum()
     }
 
-    /// The exit has ended without what was in doubt, so that is owed. As far as
-    /// only units in doubt are left for it, those of the others are due instead.
+    /// What is still due of an exit, as if it were in doubt. Another order can
+    /// have closed its units while it was on its way.
+    pub(crate) fn due_of(&self, copy_id: &str) -> Option<InDoubt> {
+        let mut in_doubt = self.in_doubt.iter();
+        let mut exiting = self.exiting.iter();
+        let lost = in_doubt.find(|lost| lost.copy_id == copy_id).cloned();
+        let on_way = exiting.find(|exit| exit.copy_id == copy_id);
+        lost.or_else(|| {
+            on_way.map(|exit| {
+                let to_exit = units_to_exit(self, &exit.account, &exit.key, exit.side);
+                let due = to_exit.min(exit.units);
+                InDoubt {
+                    copy_id: exit.copy_id.clone(),
+                    account: exit.account.clone(),
+                    key: exit.key.clone(),
+                    side: exit.side,
+                    units: exit.units,
+                    not_due: exit.units - due,
+                    lot: exit.lot.min(due),
+                }
+            })
+        })
+    }
+
+    /// The exit has ended without these units, so they are owed. As far as only
+    /// units in doubt are left for them, those of the others are due instead.
     pub(crate) fn with_due_of(&self, ended: &InDoubt) -> Book {
         let Some(row) = self.held_by(&ended.account, &ended.key) else {
             return self.clone();
         };
         let free = closable(self, &ended.account, &ended.key, ended.side);
         let later = (ended.due() - free).max(0);
-        self.with_more_due(row, (later, (ended.lot - free).max(0)), false)
+        self.with_more_due(row, (later, (ended.lot - free).max(0)))
     }
 
     /// So many more units of the row are due, with their part of the lot, and
-    /// only units in doubt are left for them. With `is_all_lot` all that is due
-    /// is of the lot.
-    pub(crate) fn with_more_due(
-        &self,
-        row: &Held,
-        (units, lot): (i64, i64),
-        is_all_lot: bool,
-    ) -> Book {
+    /// only units in doubt are left for them.
+    pub(crate) fn with_more_due(&self, row: &Held, (units, lot): (i64, i64)) -> Book {
         let start = ((units, lot), Vec::new());
         let (_, in_doubt) = self
             .in_doubt
@@ -64,15 +83,8 @@ impl Book {
                 };
                 let more_lot = lot.min(more);
                 let due = lost.due() + more;
-                let own_lot = if is_all_lot && more > 0 {
-                    due
-                } else {
-                    lost.lot + more_lot
-                };
-                let rows = rows
-                    .into_iter()
-                    .chain([lost.with_due(due, own_lot)])
-                    .collect();
+                let row = lost.with_due(due, lost.lot + more_lot);
+                let rows = rows.into_iter().chain([row]).collect();
                 ((units - more, lot - more_lot), rows)
             });
         Book {
@@ -81,20 +93,24 @@ impl Book {
         }
     }
 
-    /// An order of `side` has closed `units` that were not planned for it, and
-    /// `row` is what is left. Units that are owed and not in doubt go first, and
-    /// then those of the exit that was lost last.
-    pub(crate) fn with_less_due(&self, row: &Held, side: Side, units: i64) -> Book {
+    /// An order of `side` has closed units, `unplanned` of them not planned for
+    /// it, and `row` is what is left. Units that are owed and in no exit go first,
+    /// and then those of the exit that was lost last. Never more is due than is
+    /// held.
+    pub(crate) fn with_less_due(&self, row: &Held, side: Side, unplanned: i64) -> Book {
         let is_own = |lost: &InDoubt| {
             lost.side == side && lost.account == row.account && lost.key == row.key
         };
         let own = self.in_doubt.iter().filter(|lost| is_own(lost));
         let due: i64 = own.map(InDoubt::due).sum();
-        if units <= 0 || due == 0 {
-            return self.clone();
-        }
+        let on_way = self
+            .exiting
+            .iter()
+            .filter(|exit| exit.side == side && exit.account == row.account && exit.key == row.key);
+        let planned = due + on_way.map(|exit| exit.units).sum::<i64>();
         let owed = owed_units(&self.with_held(row.clone()), &row.account, &row.key);
-        let less = due - due.min(owed.max(due - units));
+        let less = planned - owed.max(planned - unplanned);
+        let less = less.max(due - row.units.abs()).clamp(0, due);
         let newest_first = self.in_doubt.iter().rev();
         let start = (less, Vec::new());
         let (_, rows) = newest_first.fold(start, |(less, rows), lost| {
