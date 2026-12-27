@@ -11,7 +11,7 @@ use tradinx_cirrus::OrderData;
 use tradinx_core::{AccountId, Copy, CopyKind, CopyState, StillOpen};
 
 use super::super::entries::follow::read_when_due;
-use super::super::entries::matching::{filled_of, is_over, newest_rows, open_order};
+use super::super::entries::matching::{filled_of, is_over, newest_rows};
 use super::super::Ctx;
 use super::count::count_exit;
 use super::progress::{is_of, is_same_order, names_of};
@@ -21,7 +21,8 @@ use crate::alerts::{AlertChanges, AlertKind, Solved};
 use crate::store::StoreError;
 
 /// The orders that can still fill or could when they were seen first, as they
-/// are now. One of which nothing is heard stays as it was.
+/// are now. One that has no ID yet can fill as well. One of which nothing is
+/// heard stays as it was.
 pub fn still_open(copy: &Copy, orders: &[OrderData]) -> Vec<StillOpen> {
     let own = orders.iter().filter(|row| is_of(copy, row));
     let rows = newest_rows(own);
@@ -33,7 +34,7 @@ pub fn still_open(copy: &Copy, orders: &[OrderData]) -> Vec<StillOpen> {
     });
     let is_new = |tag: &str| copy.still_open.iter().all(|saved| saved.order_tag != tag);
     let new = wholes.iter().filter(|(tag, parts)| {
-        is_new(tag.as_str()) && parts.iter().any(|row| open_order(row).is_some())
+        is_new(tag.as_str()) && parts.iter().any(|row| !row.state.is_final())
     });
     let new = new.map(|(tag, parts)| as_now(tag, 0, parts));
     let saved = copy.still_open.iter().map(|saved| {

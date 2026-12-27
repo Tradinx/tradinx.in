@@ -4,8 +4,8 @@
 use tradinx::alerts::AlertKind;
 use tradinx::run::exits::{follow_exits, run_copies};
 use tradinx_cirrus::OrderData;
-use tradinx_core::{Copy, CopyState, Side, SkipReason};
-use tradinx_fake_cirrus::{Behaviour, FakeOrder, Gate};
+use tradinx_core::{Copy, CopyState, OrderState, Side, SkipReason};
+use tradinx_fake_cirrus::{Behaviour, FakeOrder, Gate, Settlement};
 
 use crate::endings::begun_again;
 use crate::found_gone::told_as_unclear;
@@ -49,6 +49,10 @@ async fn heard(room: &Room) {
 async fn the_units_of_the_user_stay(room: &Room) {
     assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
     room.fake().fill(&old_order(room).order_tag, 75);
+    they_stay_once_it_has_filled(room).await;
+}
+
+async fn they_stay_once_it_has_filled(room: &Room) {
     heard(room).await;
     assert_eq!(room.alert_kinds().await, [AlertKind::ExitedTooMuch]);
     let text = room.text_of(AlertKind::ExitedTooMuch).await;
@@ -169,6 +173,28 @@ async fn an_order_that_is_known_to_be_open_is_told_until_it_is_over() {
     heard(&room).await;
     assert!(room.desk.cancels() > cancels, "it goes on trying");
     the_units_of_the_user_stay(&room).await;
+}
+
+/// The broker has not given the order an ID yet, so nobody can cancel it.
+#[tokio::test]
+async fn an_order_without_an_id_can_still_fill() {
+    let state = OrderState::Submitted;
+    let room = Room::holding("rests_no_id", &["F1"], 150).await;
+    room.desk.pass(10).await;
+    room.fake().script(Behaviour::UnknownSlice { state });
+    let lost = room.sell("2", 75).await.remove(0);
+    assert_eq!(end(&lost), (CopyState::Unknown, 75, 0));
+    sold_by_hand(&room, 150).await;
+    found_empty(&room).await;
+    assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
+    both_buy(&room).await;
+    heard(&room).await;
+    assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
+
+    let old = old_order(&room).order_tag;
+    room.fake().settle(&old, Settlement::Filled);
+
+    they_stay_once_it_has_filled(&room).await;
 }
 
 /// What it had filled when it was seen first is why the account was empty.
