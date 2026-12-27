@@ -4,7 +4,7 @@ use tradinx_core::{Book, Copy, CopyState, FollowerState, Setup, SetupState, Skip
 
 use super::answer::{then, Then};
 use super::progress::Progress;
-use crate::alerts::AlertKind;
+use crate::alerts::{AlertKind, Cause};
 
 pub enum Ending {
     /// All of it filled.
@@ -29,6 +29,17 @@ impl Ending {
     pub fn failed(why: String) -> Ending {
         let kind = AlertKind::ExitNeeded;
         Ending::Failed { kind, why }
+    }
+
+    /// Why units of the position are open from now on, if nothing closes them.
+    pub fn cause(&self) -> Option<Cause> {
+        match self {
+            Ending::Failed { why, .. } => Some(Cause::Failed(why.clone())),
+            Ending::Dropped(_) => Some(Cause::Stopped),
+            // Its own units are in doubt, which is told apart from the others.
+            Ending::Unknown => None,
+            _ => Some(Cause::Late(0)),
+        }
     }
 
     /// True when it says that the copied units are not in the account any more.
@@ -136,6 +147,18 @@ pub fn ended(copy: &Copy, ending: &Ending) -> Copy {
     }
 }
 
+/// The same for an exit of an earlier book. The copy itself says what became of
+/// its units, as no book does.
+pub fn ended_without_book(copy: &Copy, ending: &Ending) -> Copy {
+    // The account was seen without them.
+    let are_gone = ending.are_units_gone();
+    Copy {
+        is_left_behind: !are_gone,
+        is_written_off: copy.is_written_off || are_gone,
+        ..ended(copy, ending)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tradinx_core::ExitTry;
@@ -164,6 +187,16 @@ mod tests {
             assert!(ending(false, false).is_none(), "{code} is asked again");
             let failed = ending(true, false).unwrap();
             assert!(matches!(failed, Ending::Failed { .. }), "{code}");
+        }
+    }
+
+    #[test]
+    fn units_of_an_earlier_book_are_left_behind_unless_they_are_gone() {
+        let dropped = Ending::Dropped(SkipReason::TurnedOnAgain);
+        for (ending, are_left) in [(Ending::Flat, false), (dropped, true)] {
+            let after = ended_without_book(&exit(), &ending);
+            let is = (after.is_left_behind, after.is_written_off);
+            assert_eq!(is, (are_left, !are_left));
         }
     }
 }

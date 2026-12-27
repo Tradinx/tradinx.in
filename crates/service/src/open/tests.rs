@@ -1,0 +1,295 @@
+use rust_decimal::Decimal;
+use tradinx_core::{
+    AccountId, Book, Copy, CopyKind, CopyState, Exiting, Held, InDoubt, InstrumentId, PositionKey,
+    Product, Share, Side,
+};
+
+use super::*;
+use crate::alerts::AlertKind::{ExitNeeded, ExitedTooMuch, LateFillNotExited, LeftBehind};
+
+fn account() -> AccountId {
+    AccountId("F".into())
+}
+
+fn key() -> PositionKey {
+    PositionKey {
+        instrument: InstrumentId("I1".into()),
+        product: Product::Mis,
+    }
+}
+
+/// F holds these units, and the lead has none.
+fn owes(units: i64) -> Book {
+    let held = Held {
+        account: account(),
+        key: key(),
+        units,
+        lot_size: 75,
+        average_price: Decimal::ONE_HUNDRED,
+        multiplier: Decimal::ONE,
+        day_base_price: Decimal::ZERO,
+        realised_today: Decimal::ZERO,
+        day: Default::default(),
+        shares: vec![],
+        missed: vec![],
+        fills: 1,
+    };
+    Book {
+        held: vec![held],
+        ..Book::begin("S1", &[], &[])
+    }
+}
+
+/// An exit of 150 units that nobody knows the end of.
+fn exit() -> Copy {
+    Copy {
+        id: "C1".into(),
+        setup_id: "S1".into(),
+        fill_id: "f2".into(),
+        lead_order_id: "o2".into(),
+        follower: account(),
+        key: key(),
+        kind: CopyKind::Exit {
+            share: Share {
+                parts: vec![],
+                is_flat: true,
+            },
+        },
+        side: Side::Sell,
+        units: 150,
+        lot_size: 75,
+        state: CopyState::Unknown,
+        reason: None,
+        message: None,
+        client_tag: None,
+        order_ids: vec![],
+        refused: vec![],
+        tries: vec![],
+        filled_units: 0,
+        average_price: None,
+        attempt: 0,
+        created_at: Default::default(),
+        sent_at: None,
+        is_written_off: false,
+        never_placed: 0,
+        is_left_behind: false,
+    }
+}
+
+fn summary(alerts: &[Alert]) -> Vec<(AlertKind, Option<&str>, Option<i64>)> {
+    let each = alerts.iter();
+    each.map(|one| (one.kind, one.copy_id.as_deref(), one.units))
+        .collect()
+}
+
+/// The open alerts after a change of them.
+fn after(open: &[Alert], changed: &[Alert]) -> Vec<Alert> {
+    let is_kept = |old: &&Alert| !changed.iter().any(|new| is_about_the_same(new, old));
+    let new = changed.iter().filter(|one| !one.is_over());
+    open.iter().filter(is_kept).chain(new).cloned().collect()
+}
+
+#[test]
+fn an_alert_follows_the_book_until_nothing_is_open() {
+    let mut open = Vec::new();
+    for (units, wanted) in [(75, Some(75)), (150, Some(150)), (150, None), (0, Some(0))] {
+        let changed = of_the_book(&owes(units), None, &open, None);
+        let units: Vec<_> = changed.iter().map(|one| one.units).collect();
+        assert_eq!(units, wanted.map(Some).into_iter().collect::<Vec<_>>());
+        open = after(&open, &changed);
+    }
+    assert_eq!(open, []);
+}
+
+/// The two kinds that name what nothing closes take each other's place.
+#[test]
+fn units_are_named_by_one_alert_only() {
+    let first = of_the_book(&owes(75), None, &[], None);
+    assert_eq!(summary(&first), [(ExitNeeded, None, Some(75))]);
+    let (copy, cause) = (exit(), Cause::Late(75));
+    let news = News {
+        copy: &copy,
+        cause: &cause,
+    };
+    let open = after(&first, &of_the_book(&owes(150), None, &first, Some(news)));
+    assert_eq!(summary(&open), [(LateFillNotExited, Some("C1"), Some(150))]);
+    let elsewhere = Copy {
+        follower: AccountId("G".into()),
+        ..copy.clone()
+    };
+    let news = News {
+        copy: &elsewhere,
+        ..news
+    };
+    let changed = of_the_book(&owes(75), None, &[], Some(news));
+    assert_eq!(summary(&changed), [(ExitNeeded, None, Some(75))]);
+}
+
+#[test]
+fn a_position_that_left_the_book_ends_its_alerts() {
+    let open = of_the_book(&owes(75), None, &[], None);
+    let empty = Book::begin("S1", &[], &[]);
+    let changed = of_the_book(&empty, None, &open, None);
+    assert_eq!(after(&open, &changed), []);
+}
+
+/// 75 of 225 are in doubt and an exit was on its way for 75.
+#[test]
+fn a_new_book_leaves_one_alert_for_each_unit_that_was_open() {
+    let lost = InDoubt {
+        copy_id: "C1".into(),
+        account: account(),
+        key: key(),
+        side: Side::Sell,
+        units: 75,
+    };
+    let running = Exiting {
+        copy_id: "C2".into(),
+        account: account(),
+        key: key(),
+        side: Side::Sell,
+        is_flat: true,
+        to_take: None,
+        units: 75,
+        is_one_lot: false,
+    };
+    let before = Book {
+        in_doubt: vec![lost],
+        exiting: vec![running],
+        ..owes(225)
+    };
+    let told = of_the_book(&before, None, &[], None);
+    let wanted = [
+        (LeftBehind, None, Some(75)),
+        (LeftBehind, Some("C1"), Some(75)),
+    ];
+    // Whether the user knew of them or not.
+    for open in [vec![], told] {
+        let open = after(&open, &of_the_book_before(&before, &open));
+        assert_eq!(summary(&open), wanted);
+        // Twice in a row: the second book owes 75 more.
+        let open = after(&open, &of_the_book_before(&owes(75), &open));
+        let wanted = [
+            (LeftBehind, Some("C1"), Some(75)),
+            (LeftBehind, None, Some(150)),
+        ];
+        assert_eq!(summary(&open), wanted);
+    }
+}
+
+fn settled(before: &Copy, filled_units: i64) -> Copy {
+    Copy {
+        state: match filled_units {
+            0 => CopyState::Rejected,
+            150 => CopyState::Copied,
+            _ => CopyState::PartlyCopied,
+        },
+        filled_units,
+        is_left_behind: true,
+        ..before.clone()
+    }
+}
+
+#[test]
+fn an_exit_of_an_earlier_book_names_its_own_units() {
+    let sent = Copy {
+        state: CopyState::Sent,
+        ..exit()
+    };
+    let raised = |before: &Copy, after: &Copy| of_an_earlier_exit(before, after, &[]);
+    let lost = raised(&sent, &exit());
+    assert_eq!(summary(&lost), [(LeftBehind, Some("C1"), Some(150))]);
+    let failed = raised(&sent, &settled(&sent, 75));
+    assert_eq!(summary(&failed), [(LeftBehind, Some("C1"), Some(75))]);
+    assert_eq!(raised(&sent, &settled(&sent, 150)), []);
+    let gone = Copy {
+        is_written_off: true,
+        is_left_behind: false,
+        ..settled(&sent, 0)
+    };
+    assert_eq!(raised(&sent, &gone), []);
+    let unplanned = Copy {
+        units: 0,
+        ..sent.clone()
+    };
+    let dropped = raised(&unplanned, &settled(&unplanned, 0));
+    assert_eq!(summary(&dropped), [(LeftBehind, Some("C1"), None)]);
+}
+
+/// Only 75 of the 150 were still open when the setup was turned on again.
+#[test]
+fn the_alert_of_a_lost_exit_goes_down_with_its_fills() {
+    let place = place("S1", &account(), &key()).behind_in_doubt("C1", 75);
+    let open = [place];
+    let changed = |filled| of_an_earlier_exit(&exit(), &settled(&exit(), filled), &open);
+    assert_eq!(summary(&changed(0)), [(LeftBehind, Some("C1"), Some(75))]);
+    assert_eq!(summary(&changed(75)), [(LeftBehind, Some("C1"), Some(0))]);
+}
+
+/// The user has seen to it, or the account was seen without them.
+#[test]
+fn a_solved_alert_comes_back_only_for_more_units() {
+    assert_eq!(of_an_earlier_exit(&exit(), &settled(&exit(), 0), &[]), []);
+}
+
+/// The account was seen without them.
+#[test]
+fn units_that_are_written_off_are_not_left_behind() {
+    let before = Copy {
+        state: CopyState::Sent,
+        ..exit()
+    };
+    let told = |is_written_off| {
+        let after = Copy {
+            is_left_behind: true,
+            is_written_off,
+            ..settled(&before, 0)
+        };
+        of_an_earlier_exit(&before, &after, &[])
+    };
+    assert_eq!(summary(&told(false)), [(LeftBehind, Some("C1"), Some(150))]);
+    assert_eq!(told(true), []);
+}
+
+/// It had ended in its own book, which left 75 units open.
+#[test]
+fn a_late_order_takes_what_the_earlier_book_had_left() {
+    let before = Copy {
+        state: CopyState::Rejected,
+        never_placed: 150,
+        ..exit()
+    };
+    let open = of_the_book_before(&owes(75), &[]);
+    let changed = |filled_units| {
+        let filled = Copy {
+            filled_units,
+            ..before.clone()
+        };
+        of_an_earlier_exit(&before, &filled, &open)
+    };
+    assert_eq!(summary(&changed(75)), [(LeftBehind, None, Some(0))]);
+    let wanted = [
+        (LeftBehind, None, Some(0)),
+        (ExitedTooMuch, Some("C1"), None),
+    ];
+    assert_eq!(summary(&changed(150)), wanted);
+}
+
+/// Two setups can copy into the same account.
+#[test]
+fn the_alerts_of_another_position_stay() {
+    let open = of_the_book(&owes(75), None, &[], None);
+    let other = Alert {
+        key: Some(PositionKey {
+            instrument: InstrumentId("I2".into()),
+            product: Product::Mis,
+        }),
+        ..open[0].clone()
+    };
+    assert!(!is_about_the_same(&open[0], &other));
+    let theirs = Alert {
+        setup_id: Some("S2".into()),
+        ..open[0].clone()
+    };
+    assert!(!is_about_the_same(&open[0], &theirs));
+}

@@ -6,7 +6,7 @@ use tradinx_core::{limit_price, Book, Copy, CopyKind, CopyState, SkipReason};
 
 use super::super::Ctx;
 use super::save::{find, skip, Tries};
-use crate::store::StoreError;
+use crate::store::{CopyChange, StoreError};
 
 /// Gives a limit to the entries of this setup and this order of the lead that
 /// wait for one. `price` is from `Step.late_price`, or after a restart from
@@ -96,9 +96,7 @@ async fn price_once(
         kind: CopyKind::Entry { limit: Some(limit) },
         ..copy.clone()
     };
-    let (lease, user) = (&ctx.lease, &ctx.user);
-    let save = ctx.store.save_copy(lease, user, &copy, &priced, None);
-    save.await?;
+    ctx.save(&CopyChange::new(&copy, &priced)).await?;
     Ok(Some(priced))
 }
 

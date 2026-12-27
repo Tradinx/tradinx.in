@@ -1,0 +1,193 @@
+//! What the alerts about open units say.
+
+use tradinx_core::{AccountId, Copy, PositionKey};
+
+use super::Cause;
+use crate::alerts::{Alert, AlertKind};
+
+/// `units` of the instrument in the account.
+pub fn units_at(account: &AccountId, key: &PositionKey, units: i64) -> String {
+    let name = match units {
+        1 => "unit",
+        _ => "units",
+    };
+    format!(
+        "{units} {name} of {} in account {}",
+        key.instrument.0, account.0
+    )
+}
+
+/// A position in one setup.
+#[derive(Clone, Copy)]
+pub struct Place<'a> {
+    pub setup_id: &'a str,
+    pub account: &'a AccountId,
+    pub key: &'a PositionKey,
+}
+
+impl Place<'_> {
+    /// True for what is told about this position in the book of now.
+    pub(super) fn is_of(&self, alert: &Alert) -> bool {
+        alert.kind != AlertKind::LeftBehind
+            && alert.setup_id.as_deref() == Some(self.setup_id)
+            && alert.account.as_ref() == Some(self.account)
+            && alert.key.as_ref() == Some(self.key)
+    }
+
+    fn units(&self, units: i64) -> String {
+        units_at(self.account, self.key, units)
+    }
+
+    fn alert(
+        &self,
+        kind: AlertKind,
+        copy_id: Option<String>,
+        units: Option<i64>,
+        text: String,
+    ) -> Alert {
+        Alert {
+            kind,
+            setup_id: Some(self.setup_id.to_string()),
+            account: Some(self.account.clone()),
+            key: Some(self.key.clone()),
+            copy_id,
+            text: if units == Some(0) {
+                String::new()
+            } else {
+                text
+            },
+            units,
+            cause: None,
+        }
+    }
+
+    /// `units` are all that nothing closes.
+    pub(super) fn left(&self, cause: Cause, units: i64, copy_id: Option<String>) -> Alert {
+        let open = self.units(units);
+        let (kind, text) = match &cause {
+            Cause::Failed(why) => (AlertKind::ExitNeeded, failed(&open, why)),
+            Cause::Stopped => (AlertKind::ExitNeeded, stopped(&open)),
+            Cause::NoExit => (AlertKind::ExitNeeded, no_exit(&open)),
+            Cause::Late(_) => (AlertKind::LateFillNotExited, late(&open)),
+        };
+        Alert {
+            cause: Some(cause),
+            ..self.alert(kind, copy_id, Some(units), text)
+        }
+    }
+
+    /// Nobody knows whether the exit has closed these.
+    pub(super) fn in_doubt(&self, copy_id: &str, units: i64) -> Alert {
+        let text = format!(
+            "Nobody answered what became of the exit of {}. They may still have to be exited. The \
+             orders are looked for until the end of the day. Check the position in your broker's \
+             app before you exit anything.",
+            self.units(units)
+        );
+        let (kind, copy_id) = (AlertKind::UnknownResult, Some(copy_id.to_string()));
+        self.alert(kind, copy_id, Some(units), text)
+    }
+
+    /// `units` from before the setup was turned on again, None when nobody has
+    /// worked them out. Without a `copy_id` they are all that no exit was on its
+    /// way for.
+    pub(super) fn behind(&self, copy_id: Option<&str>, units: Option<i64>) -> Alert {
+        let open = match units {
+            Some(units) => format!("{} are still to be exited", self.units(units)),
+            None => format!(
+                "Copied units of {} in account {} may still be open",
+                self.key.instrument.0, self.account.0
+            ),
+        };
+        let text = format!(
+            "The setup was turned off and on again before everything was exited. {open}, and \
+             nothing exits them, because the setup does not know them any more. Check the \
+             position in your broker's app and exit them there if you do not want them."
+        );
+        let copy_id = copy_id.map(str::to_string);
+        self.alert(AlertKind::LeftBehind, copy_id, units, text)
+    }
+
+    /// The same of an exit that nobody knows the end of.
+    pub(super) fn behind_in_doubt(&self, copy_id: &str, units: i64) -> Alert {
+        let text = format!(
+            "The setup was turned off and on again, and nobody knows what became of an exit from \
+             before. {} may still be open, and nothing exits them. Check the position in your \
+             broker's app and exit them there if they are open and you do not want them.",
+            self.units(units)
+        );
+        let copy_id = Some(copy_id.to_string());
+        self.alert(AlertKind::LeftBehind, copy_id, Some(units), text)
+    }
+}
+
+/// More of this exit has filled, and `units` of that were not to be exited any
+/// more.
+pub fn too_much(exit: &Copy, units: i64) -> Alert {
+    let of = |units| units_at(&exit.follower, &exit.key, units);
+    // Everything else had filled before it was taken for never placed.
+    let after_all = exit.filled_units - (exit.units - exit.never_placed);
+    let what = match exit.never_placed {
+        0 => format!(
+            "An order of an exit filled after its units had been exited or were gone. {} were \
+             closed that should have stayed.",
+            of(units)
+        ),
+        _ => format!(
+            "An exit that seemed never to have reached the broker has filled after all: {}. Some \
+             or all of them had been exited already or were not copied.",
+            of(after_all)
+        ),
+    };
+    Alert {
+        kind: AlertKind::ExitedTooMuch,
+        setup_id: Some(exit.setup_id.clone()),
+        account: Some(exit.follower.clone()),
+        key: Some(exit.key.clone()),
+        copy_id: Some(exit.id.clone()),
+        text: format!("{what} Check the position in your broker's app."),
+        units: None,
+        cause: None,
+    }
+}
+
+/// `why` is a whole sentence, often from Cirrus.
+fn failed(open: &str, why: &str) -> String {
+    format!(
+        "The exit did not go through: {} {open} are still to be exited. Exit them in your \
+         broker's app, or wait: they are tried again with the next exit of the lead, or when the \
+         market opens next.",
+        sentence(why)
+    )
+}
+
+fn stopped(open: &str) -> String {
+    format!(
+        "Copying was stopped before everything was exited. {open} are still to be exited, and \
+         nothing exits them now. Exit them in your broker's app if you do not want them."
+    )
+}
+
+fn no_exit(open: &str) -> String {
+    format!(
+        "{open} are still to be exited, and no exit is on its way for them. Exit them in your \
+         broker's app, or wait: they go with a later exit, at the latest when the lead closes all \
+         that it holds of it."
+    )
+}
+
+fn late(open: &str) -> String {
+    format!(
+        "{open} are still open after this account has stopped copying, because an order filled \
+         late. Nothing exits them. Exit them yourself if you do not want them."
+    )
+}
+
+fn sentence(why: &str) -> String {
+    let why = why.trim();
+    match why {
+        "" => "There was no reason given.".to_string(),
+        why if why.ends_with(['.', '!', '?']) => why.to_string(),
+        why => format!("{why}."),
+    }
+}

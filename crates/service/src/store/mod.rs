@@ -9,6 +9,7 @@ mod copies;
 mod error;
 mod lease;
 mod logins;
+mod open;
 mod rows;
 mod setups;
 mod steps;
@@ -27,6 +28,7 @@ use mongodb::{Client, Collection, Cursor, Database, IndexModel};
 use serde::de::DeserializeOwned;
 use tradinx_core::Secret;
 
+pub use books::Begun;
 pub(crate) use connections::{Connection, Marks, SealedTokens};
 pub use copies::CopyChange;
 pub use error::StoreError;

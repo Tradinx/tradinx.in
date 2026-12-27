@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tradinx_core::{AccountId, PositionKey};
 
+pub use crate::open::Cause;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AlertKind {
     /// Copied units are still open, and nothing closes them by itself now.
@@ -82,6 +84,32 @@ pub struct Alert {
     /// What happened, what is still open and what the user can do. Never holds
     /// a token.
     pub text: String,
+    /// How many copied units are open. Such an alert is worked out with every
+    /// save, and one about 0 units is over. None for all others.
+    pub units: Option<i64>,
+    /// Why nothing closes them.
+    pub cause: Option<Cause>,
+}
+
+impl Alert {
+    /// True for one that every save works out anew. A number can be missing
+    /// only when nobody knows what an earlier book still owes.
+    pub(crate) fn is_worked_out(&self) -> bool {
+        self.units.is_some() || self.kind == AlertKind::LeftBehind
+    }
+
+    pub(crate) fn is_over(&self) -> bool {
+        self.units == Some(0)
+    }
+
+    pub(crate) fn ended(&self) -> Alert {
+        Alert {
+            text: String::new(),
+            units: Some(0),
+            cause: None,
+            ..self.clone()
+        }
+    }
 }
 
 /// An alert as it is saved.

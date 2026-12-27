@@ -6,6 +6,7 @@ mod copies;
 mod failures;
 mod lease;
 mod mongo;
+mod open;
 mod samples;
 mod setups;
 mod steps;

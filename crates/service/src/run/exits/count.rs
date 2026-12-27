@@ -2,21 +2,20 @@
 
 use rust_decimal::Decimal;
 use tradinx_core::{
-    is_in_doubt, on_average_changed, on_copy_filled, units_over, AccountId, Book, Copy, CopyKind,
-    CopyState, Setup,
+    on_average_changed, on_copy_filled, units_too_many, AccountId, Book, Copy, CopyKind, CopyState,
+    Setup,
 };
 
 use super::super::entries::count::book_of;
 use super::super::entries::save::{find, Tries};
 use super::super::Ctx;
-use super::after_all::filled_after_all;
 use super::finish::with_next;
 use super::progress::{is_of, progress, updated, Progress};
 use super::run::start_exit;
-use super::texts;
-use super::told::{when_known, Left};
-use crate::alerts::Alert;
+use super::told::over;
+use crate::alerts::{AlertChanges, Cause};
 use crate::india;
+use crate::open::too_much;
 use crate::store::{CopyChange, StoreError};
 
 /// Counts what is known of the orders of an exit. The same again changes
@@ -64,9 +63,7 @@ struct News {
     /// None when it stays as it is.
     book: Option<Book>,
     next: Option<Copy>,
-    left: Option<Left>,
-    /// Units that it closed and that were not held any more.
-    over: i64,
+    alerts: AlertChanges,
 }
 
 /// Saves what has become known of an exit in one step with the book and the
@@ -76,84 +73,68 @@ pub async fn save_known(ctx: &Ctx, before: &Copy, after: Copy) -> Result<Copy, S
     let setup = ctx.store.setup(&ctx.user, &before.setup_id).await?;
     let book = book_of(ctx, before).await?;
     let is_of_this_book = ctx.store.is_of_current_book(&ctx.user, before).await?;
-    let news = news(ctx, before, after, (&book, is_of_this_book), setup.as_ref());
-    let told = left_behind(before, &news.copy, is_of_this_book);
-    let told = told.or_else(|| too_much(ctx, before, &news));
-    let alerts = when_known(before, &news.copy, news.left.as_ref(), told);
+    let news = match is_of_this_book && !before.is_written_off {
+        true => news(ctx, before, after, &book, setup.as_ref()),
+        false => without_book(before, after, is_of_this_book),
+    };
     let change = CopyChange {
         book: news.book.as_ref(),
         setup: setup.as_ref().filter(|_| news.next.is_some()),
         exit: news.next.as_ref(),
-        alerts: Some(&alerts),
+        alerts: Some(&news.alerts),
+        cause: Some(&Cause::Late(0)),
         ..CopyChange::new(before, &news.copy)
     };
-    ctx.store
-        .save_change(&ctx.lease, &ctx.user, &change)
-        .await?;
-    alerts.raised.iter().for_each(|alert| ctx.tell(alert));
+    ctx.save(&change).await?;
+    let raised = news.alerts.raised.iter();
+    raised.for_each(|alert| ctx.tell(alert));
     if let Some(next) = &news.next {
         start_exit(ctx, next);
     }
     Ok(news.copy)
 }
 
-/// What the user is told when it is clear that a lost exit has not closed all,
-/// and the setup was turned on again since: the new book does not know the rest.
-fn left_behind(before: &Copy, after: &Copy, is_of_this_book: bool) -> Option<Alert> {
-    let is_settled = before.state == CopyState::Unknown && after.state != CopyState::Unknown;
-    let rest = after.units - after.filled_units;
-    let is_behind = is_settled && !is_of_this_book && rest > 0;
-    is_behind.then(|| texts::left_behind(after, Some(rest)))
+fn is_settled(before: &Copy, after: &Copy) -> bool {
+    before.state == CopyState::Unknown && after.state != CopyState::Unknown
 }
 
-/// What the user is told when units were closed that should not have been.
-fn too_much(ctx: &Ctx, before: &Copy, news: &News) -> Option<Alert> {
-    let is_more = news.copy.filled_units > before.filled_units;
-    let after_all = is_more.then(|| filled_after_all(ctx, before, &news.copy));
-    match (after_all.unwrap_or(0), news.over) {
-        (0, 0) => None,
-        (0, over) => Some(texts::exited_too_much(&news.copy, over)),
-        (units, over) => Some(texts::filled_after_all(&news.copy, units, over)),
+/// Of an exit whose units no book has.
+fn without_book(before: &Copy, after: Copy, is_of_this_book: bool) -> News {
+    let is_behind = !is_of_this_book && is_settled(before, &after);
+    News {
+        copy: Copy {
+            is_left_behind: before.is_left_behind || is_behind,
+            ..after
+        },
+        book: None,
+        next: None,
+        alerts: AlertChanges::default(),
     }
 }
 
-fn news(
-    ctx: &Ctx,
-    before: &Copy,
-    after: Copy,
-    (book, is_of_this_book): (&Book, bool),
-    setup: Option<&Setup>,
-) -> News {
-    let was_unknown = before.state == CopyState::Unknown;
-    // Without units in doubt it was written off, and they left the book then.
-    let is_counted = is_of_this_book
-        && !before.is_written_off
-        && (!was_unknown || is_in_doubt(book, &before.id));
-    let copy = Copy {
-        is_written_off: before.is_written_off || was_unknown && !is_counted,
-        ..after
-    };
-    if !is_counted {
-        return News {
-            copy,
-            book: None,
-            next: None,
-            left: None,
-            over: 0,
-        };
-    }
+fn news(ctx: &Ctx, before: &Copy, copy: Copy, book: &Book, setup: Option<&Setup>) -> News {
     let counted = counted(ctx, before, &copy, book);
-    let is_settled = was_unknown && copy.state != CopyState::Unknown;
-    let (new, next) = match is_settled {
+    let (new, next) = match is_settled(before, &copy) {
         true => {
             let (book, next) = with_next(ctx, &copy, counted.as_ref().unwrap_or(book), setup);
             (Some(book), next)
         }
         false => (counted, None),
     };
+    // While it runs, its end tells.
+    let is_open = matches!(copy.state, CopyState::Pending | CopyState::Sent);
+    let left = new.as_ref().unwrap_or(book);
+    let solved = match is_open {
+        true => Vec::new(),
+        false => over(&copy, left),
+    };
+    let too_many = units_too_many(book, before, copy.filled_units);
+    let raised = (too_many > 0).then(|| too_much(&copy, too_many));
     News {
-        left: Some(Left::of(new.as_ref().unwrap_or(book), &copy, setup)),
-        over: units_over(book, before, copy.filled_units),
+        alerts: AlertChanges {
+            solved,
+            raised: raised.into_iter().collect(),
+        },
         copy,
         book: new,
         next,

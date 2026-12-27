@@ -23,7 +23,7 @@ use super::ending::{after_try, fills_of, is_exiting, is_seen_as_now, why_dropped
 use super::position::{is_long_after_fill, may_be_turned, prove, Proof};
 use super::save::change_copy;
 use super::watch::watch;
-use crate::store::StoreError;
+use crate::store::{CopyChange, StoreError};
 
 /// Before each new try after a refusal. There is one more try than waits.
 const WAITS: [Duration; 5] = [
@@ -177,8 +177,7 @@ impl Sending<'_> {
     /// Nothing is sent when this fails. When it was saved all the same, the
     /// next round finds a try without an answer and repeats it.
     async fn save_try(&self, copy: &Copy, tried: &Copy) -> Result<(), StoreError> {
-        let (store, lease, user) = (&self.ctx.store, &self.ctx.lease, &self.ctx.user);
-        store.save_copy(lease, user, copy, tried, None).await
+        self.ctx.save(&CopyChange::new(copy, tried)).await
     }
 
     /// Saves a clear answer.

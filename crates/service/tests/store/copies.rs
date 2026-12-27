@@ -2,7 +2,7 @@ use chrono::TimeDelta;
 use mongodb::bson::{doc, Document};
 use rust_decimal_macros::dec;
 use tradinx::store::{CopyChange, Lease, StoreError};
-use tradinx_core::{on_copy_filled, Book, Copy, CopyState, ExitTry, Setup, SetupState, Step};
+use tradinx_core::{on_copy_filled, Book, Copy, CopyState, Setup, SetupState, Step};
 
 use crate::mongo::TestDb;
 use crate::samples::{
@@ -26,7 +26,7 @@ fn sent(copy: &Copy) -> Copy {
     }
 }
 
-fn filled(copy: &Copy, units: i64) -> Copy {
+pub fn filled(copy: &Copy, units: i64) -> Copy {
     Copy {
         state: CopyState::Copied,
         filled_units: units,
@@ -36,7 +36,7 @@ fn filled(copy: &Copy, units: i64) -> Copy {
 }
 
 /// The book after `units` of the copy filled.
-fn counted(book: &Book, copy: &Copy, units: i64) -> Book {
+pub fn counted(book: &Book, copy: &Copy, units: i64) -> Book {
     let day = now().date_naive();
     on_copy_filled(book, copy, units, dec!(100.10), dec!(1), day)
 }
@@ -58,7 +58,7 @@ async fn a_copy_and_its_book_are_saved_together() {
     assert_eq!(store.open_copies(USER).await, Ok(copies.clone()));
 
     let saved = store.save_copy(&lease, USER, &copies[0], &after, Some(&changed));
-    assert_eq!(saved.await, Ok(()));
+    saved.await.unwrap();
     let wanted = Book {
         version: book.version + 1,
         ..changed
@@ -76,7 +76,7 @@ async fn a_copy_can_be_saved_alone_but_never_created() {
     let store = &db.store;
 
     let saved = store.save_copy(&lease, USER, &copies[1], &after, None);
-    assert_eq!(saved.await, Ok(()));
+    assert_eq!(saved.await, Ok(vec![]));
     let nobody_sent = sent(&nobody);
     let missing = store.save_copy(&lease, USER, &nobody, &nobody_sent, None);
     assert_eq!(missing.await, Err(StoreError::NotFound));
@@ -105,7 +105,7 @@ async fn a_late_save_does_not_undo_a_fill() {
 
     assert_eq!(late.await, Err(StoreError::Conflict));
     let same = store.save_copy(&lease, USER, &fill, &fill, None).await;
-    assert_eq!(same, Ok(()), "the copy is still filled");
+    assert_eq!(same, Ok(vec![]), "the copy is still filled");
 }
 
 /// Also after another step has changed the book.
@@ -120,13 +120,13 @@ async fn a_copy_that_is_saved_already_is_not_a_conflict() {
     };
     save_it().await.unwrap();
     let next = saved_book(&db).await;
-    assert_eq!(save_it().await, Ok(()));
+    assert_eq!(save_it().await, Ok(vec![]));
     assert_eq!(saved_book(&db).await, next);
 
     save(&db, &lease, &step(&next, "f2", 25)).await;
     let moved = saved_book(&db).await;
 
-    assert_eq!(save_it().await, Ok(()));
+    assert_eq!(save_it().await, Ok(vec![]));
     assert_eq!(saved_book(&db).await, moved);
 }
 
@@ -153,8 +153,8 @@ async fn two_saves_of_one_copy_at_the_same_moment_take_effect_once() {
 
         let after = saved_book(&db).await;
         let kept = match (&fill, &other) {
-            (Ok(()), Err(StoreError::Conflict)) => changed,
-            (Err(StoreError::Conflict), Ok(())) => stale,
+            (Ok(_), Err(StoreError::Conflict)) => changed,
+            (Err(StoreError::Conflict), Ok(_)) => stale,
             both => panic!("round {round}: {both:?}"),
         };
         assert_eq!(after.version, book.version + u64::from(fill.is_ok()));
@@ -267,25 +267,22 @@ async fn unknown_copies_are_watched_until_the_end_of_the_day() {
 }
 
 #[tokio::test]
-async fn exits_that_ended_without_an_answer_are_found_until_the_end_of_the_day() {
-    let (db, lease, _, copies) = with_copies("unanswered").await;
+async fn exits_that_were_taken_for_never_placed_are_found_until_the_end_of_the_day() {
+    let (db, lease, _, copies) = with_copies("never_placed").await;
     let store = &db.store;
-    let ended = |copy: &Copy, state, is_answered| Copy {
+    let ended = |copy: &Copy, state, never_placed| Copy {
         state,
-        tries: vec![ExitTry {
-            is_answered,
-            ..ExitTry::default()
-        }],
+        never_placed,
         ..copy.clone()
     };
-    let settled = ended(&copies[0], CopyState::Rejected, false);
-    let refused = ended(&copies[1], CopyState::Rejected, true);
+    let settled = ended(&copies[0], CopyState::Rejected, 75);
+    let refused = ended(&copies[1], CopyState::Rejected, 0);
     for (before, after) in copies.iter().zip([&settled, &refused]) {
         let saved = store.save_copy(&lease, USER, before, after, None);
         saved.await.unwrap();
     }
     let found = async |user, follower, at| {
-        let found = store.unanswered_exits(user, &account(follower), at).await;
+        let found = store.exits_never_placed(user, &account(follower), at).await;
         ids(&found.unwrap()).len()
     };
     assert_eq!(found(USER, "F", now()).await, 1);
@@ -293,7 +290,7 @@ async fn exits_that_ended_without_an_answer_are_found_until_the_end_of_the_day()
     assert_eq!(found(USER, "G", now()).await, 0);
     assert_eq!(found(USER, "F", now() + TimeDelta::days(1)).await, 0);
 
-    let unknown = ended(&settled, CopyState::Unknown, false);
+    let unknown = ended(&settled, CopyState::Unknown, 75);
     let saved = store.save_copy(&lease, USER, &settled, &unknown, None);
     saved.await.unwrap();
     assert_eq!(
@@ -365,8 +362,8 @@ async fn a_late_fill_is_saved_with_its_exit_or_not_at_all() {
     assert_eq!(saved_book(&db).await, book);
     assert_eq!(store.copy(USER, "late").await, Ok(None));
 
-    assert_eq!(save_it(running()).await, Ok(()));
-    assert_eq!(save_it(running()).await, Ok(()), "it is saved already");
+    save_it(running()).await.unwrap();
+    assert_eq!(save_it(running()).await, Ok(vec![]), "it is saved already");
 
     assert_eq!(store.copy(USER, &entry.id).await, Ok(Some(after.clone())));
     let saved = saved_book(&db).await;

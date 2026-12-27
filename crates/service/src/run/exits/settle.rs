@@ -121,6 +121,7 @@ async fn end_never_placed(ctx: &Ctx, id: &str, rows: &[OrderData]) -> Result<(),
             _ => CopyState::PartlyCopied,
         },
         message: Some(NEVER_PLACED.to_string()),
+        never_placed: exit.units - exit.filled_units,
         ..exit.clone()
     };
     save_known(ctx, &exit, ended).await.map(|_| ())

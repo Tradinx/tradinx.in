@@ -53,7 +53,7 @@ fn update(book: &Book, setup: &Setup, total: i64) -> Step {
 async fn copied_ten(name: &str) -> (TestDb, Lease) {
     let (db, lease, book) = turned_on(name).await;
     let step = update(&book, &running(), 10);
-    assert_eq!(save(&db, &lease, &step).await, Saved::New);
+    assert_eq!(save(&db, &lease, &step).await, Saved::New(vec![]));
     (db, lease)
 }
 
@@ -73,7 +73,7 @@ async fn a_new_book_never_begins_before_a_fill_that_was_counted() {
     let fresh = begin_again(&db, &lease, Some(before.version), &begun("S1", 10)).await;
     let step = update(&fresh.unwrap(), &running(), 20);
     assert_eq!(step.fill.as_ref().unwrap().units, 10);
-    assert_eq!(save(&db, &lease, &step).await, Saved::New);
+    assert_eq!(save(&db, &lease, &step).await, Saved::New(vec![]));
 }
 
 #[tokio::test]
@@ -261,6 +261,6 @@ async fn a_book_that_just_fits_is_saved() {
     };
     assert!(size(&fits.book) > 14 * MIB);
 
-    assert_eq!(save(&db, &lease, &fits).await, Saved::New);
+    assert_eq!(save(&db, &lease, &fits).await, Saved::New(vec![]));
     assert!(is_saved_once(&db, &book, &fits).await);
 }

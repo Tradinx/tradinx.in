@@ -7,6 +7,7 @@ pub mod config;
 pub mod crypto;
 mod india;
 pub mod login;
+mod open;
 mod random;
 pub mod run;
 pub mod store;

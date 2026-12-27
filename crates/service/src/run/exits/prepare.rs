@@ -13,7 +13,7 @@ use super::super::entries::save::{find, Tries};
 use super::super::Ctx;
 use super::ending::{is_exiting, Ending};
 use super::finish::{ended_before, finish_once, Finished};
-use crate::store::StoreError;
+use crate::store::{CopyChange, StoreError};
 
 /// How long an exit waits for the entries before it.
 const LONGEST_SETTLING: Duration = Duration::from_secs(15);
@@ -131,9 +131,10 @@ async fn plan_once(ctx: &Ctx, exit: &Copy) -> Result<Option<Finished>, StoreErro
         state: CopyState::Sent,
         ..exit.clone()
     };
-    let (store, lease) = (&ctx.store, &ctx.lease);
-    store
-        .save_copy(lease, &ctx.user, exit, &planned, Some(&book))
-        .await?;
+    let change = CopyChange {
+        book: Some(&book),
+        ..CopyChange::new(exit, &planned)
+    };
+    ctx.save(&change).await?;
     Ok(None)
 }

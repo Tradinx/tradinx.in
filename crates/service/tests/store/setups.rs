@@ -216,7 +216,7 @@ async fn users_and_setups_with_a_slash_stay_apart() {
         db.store.create_setup(user, setup).await.unwrap();
         let book = empty_book(&setup.id);
         let created = db.store.create_book(&lease, user, setup, None, &book);
-        assert_eq!(created.await, Ok(book));
+        assert_eq!(created.await.map(|begun| begun.book), Ok(book));
     }
 
     assert_eq!(db.store.setups("a").await, Ok(vec![one]));

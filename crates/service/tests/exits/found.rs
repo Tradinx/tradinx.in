@@ -88,3 +88,35 @@ async fn a_fill_that_was_missed_is_counted_before_the_exit_is_settled() {
     assert_eq!(end(&first), (CopyState::Copied, 75, 75));
     assert!(room.alerts().await.is_empty());
 }
+
+/// The same for an exit that had been taken for never placed. Its order was
+/// found while it was still open at the broker.
+#[tokio::test]
+async fn a_late_order_that_fills_after_it_was_found_is_told() {
+    let (room, first) = with_own_units("late_resting", Behaviour::RestUnseen).await;
+    room.fake().leave_out_orders();
+    room.desk.pass(FORGOTTEN).await;
+    room.follow_until_known(&first.id).await;
+    room.follow_to_the_end().await;
+    room.fake().show_orders();
+    room.tell().await;
+    room.follow_for(3).await;
+    let found = room.desk.copy(&first.id).await;
+    assert_eq!(end(&found), (CopyState::Rejected, 75, 0));
+    let tag = found.tries.last().unwrap().order_tags[0].clone();
+    let db = &room.desk.world.db;
+    let turn = db
+        .fail("alwaysOn", "update", doc! { "errorCode": 96 })
+        .await;
+    room.fake().fill(&tag, 75);
+    room.tell().await;
+    in_time(db.until_failed(&turn)).await;
+    db.stop_failing(turn).await;
+
+    room.follow_for(3).await;
+
+    let found = room.desk.copy(&first.id).await;
+    assert_eq!(end(&found), (CopyState::Copied, 75, 75));
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    assert!(text.contains("75 units of I1 in account F1"), "{text}");
+}

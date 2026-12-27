@@ -3,14 +3,19 @@ use mongodb::bson::oid::ObjectId;
 use mongodb::ClientSession;
 use tradinx_core::{Book, Copy, Fill, Setup, Step};
 
+use crate::alerts::Alert;
+
 use super::books::{check_book, next};
+use super::open::{Units, Writer};
 use super::rows::{bson_date, by_id, check_size, BookRow, CopyRow, FillRow, RowId};
 use super::transaction::{Failure, Work};
 use super::{limited, Lease, Store, StoreError};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Saved {
-    New,
+    /// With the alerts about open units that began or changed with it. Tell
+    /// them to the user.
+    New(Vec<Alert>),
     /// The step was saved before, and nothing was written now. Read the book
     /// again, because it can be further than this step. After an `Unavailable`
     /// nobody may have sent the copies yet: `open_copies` has them.
@@ -94,11 +99,14 @@ impl Work for SaveStep<'_> {
             let fills = store.fills();
             let find = fills.find_one(by_id(self.user, &fill.id));
             if let Some(row) = find.session(&mut *session).await? {
-                return Ok(Some(self.saved_fill(&row, book.as_ref())?));
+                self.check_counted(&row, book.as_ref())?;
+                return self.saved_by(row.write, store, session).await.map(Some);
             }
         }
-        let same = book.filter(|row| row.book == self.book);
-        Ok(same.map(|row| self.saved_by(row.write)))
+        match book.filter(|row| row.book == self.book) {
+            Some(row) => self.saved_by(row.write, store, session).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     async fn write(
@@ -119,28 +127,45 @@ impl Work for SaveStep<'_> {
         let copies = (0..).zip(self.copies);
         let copies: Vec<CopyRow> = copies.map(|(at, copy)| self.copy_row(at, copy)).collect();
         if !copies.is_empty() {
-            store.copies().insert_many(copies).session(session).await?;
+            let rows = store.copies();
+            let insert = rows.insert_many(copies);
+            insert.session(&mut *session).await?;
         }
-        Ok(Saved::New)
+        let by = Writer {
+            user,
+            write: self.write,
+            now,
+        };
+        let units = Units::Book {
+            book: &self.book,
+            news: None,
+        };
+        let raised = store.tell_open_units(by, units, session).await?;
+        Ok(Saved::New(raised))
     }
 }
 
 impl SaveStep<'_> {
-    fn saved_by(&self, write: ObjectId) -> Saved {
-        if write == self.write {
-            Saved::New
-        } else {
-            Saved::Repeat
+    async fn saved_by(
+        &self,
+        write: ObjectId,
+        store: &Store,
+        session: &mut ClientSession,
+    ) -> Result<Saved, Failure> {
+        if write != self.write {
+            return Ok(Saved::Repeat);
         }
+        let raised = store.raised_by(self.user, write, session).await?;
+        Ok(Saved::New(raised))
     }
 
     /// The fill is saved. It is only a repeat when this book has counted it. A
     /// fill from before the book began means that the book began too early.
-    fn saved_fill(&self, row: &FillRow, book: Option<&BookRow>) -> Result<Saved, StoreError> {
+    fn check_counted(&self, row: &FillRow, book: Option<&BookRow>) -> Result<(), StoreError> {
         let is_counted =
             |book: &BookRow| row.setup_id == book.setup_id && row.version > book.began_at;
         if book.is_some_and(is_counted) {
-            Ok(self.saved_by(row.write))
+            Ok(())
         } else {
             Err(StoreError::OldOrders)
         }

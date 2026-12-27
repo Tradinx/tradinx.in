@@ -3,16 +3,15 @@
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use tradinx_core::{
-    catch_up, check_state, on_average_changed, on_copy_ended, on_copy_filled, on_late_fill,
-    owed_units, AccountId, Book, CatchUp, Copy, CopyState, FollowerState, Setup, SetupState,
-    SkipReason,
+    catch_up, check_state, on_average_changed, on_copy_ended, on_copy_filled, on_late_fill, Book,
+    CatchUp, Copy, CopyState, Setup, SkipReason,
 };
 
 use super::super::texts;
 use super::answer::merged;
 use super::matching::EntryProgress;
 use super::save::is_waiting;
-use crate::alerts::{AlertChanges, AlertKind, Solved};
+use crate::alerts::{AlertChanges, AlertKind, Cause, Solved};
 use crate::india;
 
 const PRICE_MOVED: &str = "Price moved";
@@ -38,6 +37,8 @@ pub struct Change {
     /// True when more of it filled after it had ended.
     pub is_late: bool,
     pub alerts: AlertChanges,
+    /// Why units are open that nothing closes, if some are.
+    pub cause: Option<Cause>,
 }
 
 /// True when the entry is over. `Unknown` is not: its orders can still show up.
@@ -136,6 +137,8 @@ impl Situation<'_> {
                 solved: self.solved(&after),
                 raised: Vec::new(),
             },
+            // An exit that was dropped did not wait for these.
+            cause: is_more.then_some(Cause::Late(0)),
             copy: after,
             book,
             exit: None,
@@ -191,14 +194,10 @@ impl Situation<'_> {
             )
         });
         let setup = self.setup;
-        let is_copying = setup.is_some_and(|setup| is_copying(setup, &after.follower));
+        let is_copying = setup.is_some_and(|setup| setup.is_copying(&after.follower));
         let new_units = after.filled_units - self.copy.filled_units;
-        let less = late.holds_less.iter();
-        let owed = owed_units(&late.book, &after.follower, &after.key);
-        let raised = match is_copying {
-            true => less.map(|less| texts::holds_less(&after, less)).collect(),
-            false => vec![texts::left_open(&after, owed.max(new_units))],
-        };
+        let less = late.holds_less.iter().filter(|_| is_copying);
+        let raised = less.map(|less| texts::holds_less(&after, less)).collect();
         let book = late.book;
         let (book, exit) = match due {
             CatchUp::Exit(due) => (due.0, Some(due.1)),
@@ -212,18 +211,11 @@ impl Situation<'_> {
                 solved: self.solved(&after),
                 raised,
             },
+            cause: Some(Cause::Late(new_units)),
             copy: after,
             book: Some(book),
             exit,
             is_late: true,
         }
     }
-}
-
-/// True when the follower still gets exits.
-pub fn is_copying(setup: &Setup, follower: &AccountId) -> bool {
-    let mut followers = setup.followers.iter();
-    let found = followers.find(|row| row.account == *follower);
-    setup.state != SetupState::Off
-        && found.is_some_and(|follower| follower.state != FollowerState::Stopped)
 }

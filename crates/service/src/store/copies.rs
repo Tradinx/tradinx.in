@@ -5,10 +5,12 @@ use mongodb::ClientSession;
 use serde::Serialize;
 use tradinx_core::{AccountId, Book, Copy, CopyKind, CopyState, Setup};
 
-use crate::alerts::AlertChanges;
+use crate::alerts::{Alert, AlertChanges, Cause};
 use crate::india;
+use crate::open::News;
 
 use super::books::next;
+use super::open::{Units, Writer};
 use super::rows::{bson_date, by_id, check_size, CopyRow};
 use super::transaction::{Failure, Work};
 use super::{all, limited, Lease, Store, StoreError};
@@ -20,6 +22,8 @@ impl Store {
     ///
     /// It is also Ok when `after` was saved before. The book can be further by
     /// then, so read it again after an `Unavailable`.
+    ///
+    /// Gives the alerts about open units that began or changed with it.
     pub async fn save_copy(
         &self,
         lease: &Lease,
@@ -27,7 +31,7 @@ impl Store {
         before: &Copy,
         after: &Copy,
         book: Option<&Book>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Vec<Alert>, StoreError> {
         let change = CopyChange {
             book,
             ..CopyChange::new(before, after)
@@ -41,7 +45,7 @@ impl Store {
         lease: &Lease,
         user: &str,
         change: &CopyChange<'_>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Vec<Alert>, StoreError> {
         let work = SaveCopy::new(user, *change)?;
         self.transact(Some(lease), &work).await
     }
@@ -115,9 +119,9 @@ impl Store {
         self.sorted_copies(filter).await
     }
 
-    /// The exits of one follower of today that ended while a try had no answer:
-    /// they were taken for never placed.
-    pub async fn unanswered_exits(
+    /// The exits of one follower of today of which units were taken for never
+    /// placed.
+    pub async fn exits_never_placed(
         &self,
         user: &str,
         follower: &AccountId,
@@ -129,7 +133,7 @@ impl Store {
             "copy.follower": &follower.0,
             "state": { "$in": to_bson(&ended)? },
             "created_at": { "$gte": bson_date(india::midnight(now)) },
-            "copy.tries.is_answered": false,
+            "copy.never_placed": { "$gt": 0 },
         };
         self.sorted_copies(filter).await
     }
@@ -175,7 +179,12 @@ pub struct CopyChange<'a> {
     pub setup: Option<&'a Setup>,
     /// A new copy.
     pub exit: Option<&'a Copy>,
+    /// Those about open units are not among them: they are worked out here.
     pub alerts: Option<&'a AlertChanges>,
+    /// Why units of this position are open now that nothing closes.
+    pub cause: Option<&'a Cause>,
+    /// The IDs of lost exits whose units leave the book with this.
+    pub written_off: &'a [String],
 }
 
 impl<'a> CopyChange<'a> {
@@ -188,6 +197,8 @@ impl<'a> CopyChange<'a> {
             setup: None,
             exit: None,
             alerts: None,
+            cause: None,
+            written_off: &[],
         }
     }
 }
@@ -222,13 +233,13 @@ impl<'a> SaveCopy<'a> {
 }
 
 impl Work for SaveCopy<'_> {
-    type Done = ();
+    type Done = Vec<Alert>;
 
     async fn done(
         &self,
         store: &Store,
         session: &mut ClientSession,
-    ) -> Result<Option<()>, Failure> {
+    ) -> Result<Option<Vec<Alert>>, Failure> {
         let row = store
             .copy_row(self.user, &self.change.after.id, session)
             .await?;
@@ -236,7 +247,17 @@ impl Work for SaveCopy<'_> {
         let is_change = self.change.before != self.change.after;
         let is_saved =
             |row: &CopyRow| row.write == self.write || is_change && row.copy == *self.change.after;
-        Ok(row.filter(is_saved).map(|_| ()))
+        let Some(row) = row.filter(is_saved) else {
+            return Ok(None);
+        };
+        if row.write != self.write {
+            return Ok(Some(Vec::new()));
+        }
+        let raised = store.raised_by(self.user, self.write, session).await?;
+        // The caller knows its own.
+        let own = self.change.alerts.map_or(&[][..], |alerts| &alerts.raised);
+        let raised = raised.into_iter().filter(|alert| !own.contains(alert));
+        Ok(Some(raised.collect()))
     }
 
     async fn write(
@@ -244,7 +265,7 @@ impl Work for SaveCopy<'_> {
         store: &Store,
         session: &mut ClientSession,
         now: DateTime<Utc>,
-    ) -> Result<(), Failure> {
+    ) -> Result<Vec<Alert>, Failure> {
         let row = store
             .copy_row(self.user, &self.change.after.id, session)
             .await?;
@@ -270,6 +291,7 @@ impl Work for SaveCopy<'_> {
                 .replace_book(self.user, book, self.write, &mut *session)
                 .await?;
         }
+        self.write_off(store, session).await?;
         if let Some(exit) = self.change.exit {
             let version = self.book.as_ref().map_or(0, |book| book.version);
             let row = CopyRow::new(self.user, exit, (version, 0), self.write);
@@ -279,7 +301,44 @@ impl Work for SaveCopy<'_> {
             let write = store.write_alerts(self.user, alerts, self.write, now, session);
             write.await?;
         }
+        self.tell_open_units(store, row.version, session, now).await
+    }
+}
+
+impl SaveCopy<'_> {
+    /// Whoever finds the end of these later must know that no book has their
+    /// units any more.
+    async fn write_off(&self, store: &Store, session: &mut ClientSession) -> Result<(), Failure> {
+        for id in self.change.written_off {
+            let copies = store.copies();
+            let mark = doc! { "$set": { "copy.is_written_off": true } };
+            let update = copies.update_one(by_id(self.user, id), mark);
+            update.session(&mut *session).await?;
+        }
         Ok(())
+    }
+
+    /// `version` is the one of the copy.
+    async fn tell_open_units(
+        &self,
+        store: &Store,
+        version: u64,
+        session: &mut ClientSession,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Alert>, Failure> {
+        let (before, copy) = (self.change.before, self.change.after);
+        let by = Writer {
+            user: self.user,
+            write: self.write,
+            now,
+        };
+        let Some(book) = &self.book else {
+            let copies = (before, copy);
+            return store.tell_earlier_exit(by, copies, version, session).await;
+        };
+        let news = self.change.cause.map(|cause| News { copy, cause });
+        let units = Units::Book { book, news };
+        store.tell_open_units(by, units, session).await
     }
 }
 

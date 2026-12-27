@@ -3,17 +3,11 @@
 use tradinx_core::{Copy, HoldsLess, Side};
 
 use crate::alerts::{Alert, AlertKind};
+use crate::open::units_at;
 
 /// `units` of the instrument in the account of this copy.
 pub fn units_of(copy: &Copy, units: i64) -> String {
-    let name = match units {
-        1 => "unit",
-        _ => "units",
-    };
-    format!(
-        "{units} {name} of {} in account {}",
-        copy.key.instrument.0, copy.follower.0
-    )
+    units_at(&copy.follower, &copy.key, units)
 }
 
 pub fn alert(copy: &Copy, kind: AlertKind, text: String) -> Alert {
@@ -24,6 +18,8 @@ pub fn alert(copy: &Copy, kind: AlertKind, text: String) -> Alert {
         key: Some(copy.key.clone()),
         copy_id: Some(copy.id.clone()),
         text,
+        units: None,
+        cause: None,
     }
 }
 
@@ -53,16 +49,6 @@ pub fn access_removed(copy: &Copy) -> Alert {
         units_of(copy, copy.units)
     );
     alert(copy, AlertKind::AccessRemoved, text)
-}
-
-/// `units` filled late, and the follower had stopped copying by then.
-pub fn left_open(copy: &Copy, units: i64) -> Alert {
-    let text = format!(
-        "{} are still open after this account has stopped copying, because an order filled \
-         late. Nothing exits them. Exit them yourself if you do not want them.",
-        units_of(copy, units)
-    );
-    alert(copy, AlertKind::LateFillNotExited, text)
 }
 
 pub fn holds_less(copy: &Copy, less: &HoldsLess) -> Alert {

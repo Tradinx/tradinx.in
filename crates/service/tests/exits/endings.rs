@@ -267,6 +267,11 @@ async fn an_alert_holds_no_token() {
 /// The setup was switched off and on again, so the book is a new one and knows
 /// nothing of what was held before. The lead has bought and sold `traded` units.
 pub async fn turned_on_again(room: &Room, traded: i64) {
+    begun_again(room, &[(Side::Buy, traded), (Side::Sell, traded)]).await;
+}
+
+/// The same after these orders of the lead, which have the numbers from 1 on.
+pub async fn begun_again(room: &Room, traded: &[(Side, i64)]) {
     let desk = &room.desk;
     for state in [SetupState::Off, SetupState::On] {
         desk.change_setup(|setup| setup.state = state).await;
@@ -274,11 +279,12 @@ pub async fn turned_on_again(room: &Room, traded: i64) {
     let setup = desk.setup().await;
     let (version, lead) = (desk.book().await.version, desk.rows("L1").await);
     assert!(lead.is_empty(), "the lead of these tests has no orders");
-    let orders = [
-        lead_order("1", Side::Buy, traded),
-        lead_order("2", Side::Sell, traded),
-    ];
-    let new = Book::begin("S1", &orders, &[]);
+    let orders = (1..).zip(traded);
+    let orders =
+        orders.map(|(number, (side, units))| lead_order(&number.to_string(), *side, *units));
+    let orders: Vec<LeadOrder> = orders.collect();
+    let net = traded.iter().map(|(side, units)| side.sign() * units).sum();
+    let new = Book::begin("S1", &orders, &[(key(INSTRUMENT), net)]);
     let store = &desk.ctx.store;
     let begun = store.create_book(&desk.lease, USER, &setup, Some(version), &new);
     begun.await.unwrap();

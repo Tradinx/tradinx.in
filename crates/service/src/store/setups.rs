@@ -90,7 +90,7 @@ impl Store {
         Ok(())
     }
 
-    async fn setup_row(
+    pub(super) async fn setup_row(
         &self,
         user: &str,
         setup_id: &str,

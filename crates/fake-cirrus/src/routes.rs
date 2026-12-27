@@ -223,7 +223,10 @@ fn act(
     }
     let known = world.orders.len();
     let reply = action(world, behaviour.as_ref()).unwrap_or_else(|refusal| refusal);
-    let is_dying = matches!(behaviour, Some(Behaviour::PlaceUnseen));
+    let is_dying = matches!(
+        behaviour,
+        Some(Behaviour::PlaceUnseen | Behaviour::RestUnseen)
+    );
     let new = world.orders.iter_mut().skip(known);
     new.for_each(|order| order.is_unseen = is_dying);
     // The feed can be faster than the answer.
@@ -233,7 +236,10 @@ fn act(
         drop_answer: matches!(
             behaviour,
             Some(
-                Behaviour::DropAnswerAfterPlacing | Behaviour::PlaceUnseen | Behaviour::LoseTokens
+                Behaviour::DropAnswerAfterPlacing
+                    | Behaviour::PlaceUnseen
+                    | Behaviour::RestUnseen
+                    | Behaviour::LoseTokens
             )
         ),
         is_dying,

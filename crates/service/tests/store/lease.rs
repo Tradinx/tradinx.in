@@ -107,7 +107,7 @@ async fn a_lost_lease_cannot_write() {
         assert_eq!(created, Err(StoreError::LeaseLost));
     }
     assert!(is_untouched(&db, &book).await);
-    assert_eq!(save(&db, &new, &step).await, Saved::New);
+    assert_eq!(save(&db, &new, &step).await, Saved::New(vec![]));
 }
 
 #[tokio::test]
@@ -125,7 +125,7 @@ async fn a_lease_that_ends_soon_cannot_write() {
 
     db.lease().await;
     db.clock.advance(23);
-    assert_eq!(save(&db, &lease, &step).await, Saved::New);
+    assert_eq!(save(&db, &lease, &step).await, Saved::New(vec![]));
 }
 
 /// The clock is read before the writes and again before the commit.
@@ -150,7 +150,7 @@ async fn a_process_that_was_paused_does_not_commit() {
         assert!(is_untouched(&db, &book).await);
     }
     // Nothing is left open that would block the next writer.
-    assert_eq!(save(&db, &lease, &step).await, Saved::New);
+    assert_eq!(save(&db, &lease, &step).await, Saved::New(vec![]));
 }
 
 /// Asked before a request leaves that must not be sent by two processes.
@@ -190,5 +190,5 @@ async fn a_released_lease_is_free_at_once() {
 
     // The old holder cannot end the lease of the new one.
     db.store.release_lease(&lease).await.unwrap();
-    assert_eq!(save(&db, &next, &step).await, Saved::New);
+    assert_eq!(save(&db, &next, &step).await, Saved::New(vec![]));
 }

@@ -7,8 +7,10 @@ use mongodb::ClientSession;
 use serde::Deserialize;
 use tradinx_core::{Book, Setup};
 
+use crate::alerts::Alert;
 use crate::india;
 
+use super::open::{Units, Writer};
 use super::rows::{bson_date, by_id, check_size, BookRow, RowId};
 use super::transaction::{Failure, Work};
 use super::{limited, Lease, Store, StoreError};
@@ -20,6 +22,9 @@ impl Store {
     ///
     /// Gives the book as it was saved. Go on with that one: its version follows
     /// the old book's, so a step made from the old book can never be saved.
+    ///
+    /// The new book does not know what the old one still owes. From then on the
+    /// alerts that are given back name it. Tell them to the user.
     pub async fn create_book(
         &self,
         lease: &Lease,
@@ -27,7 +32,7 @@ impl Store {
         setup: &Setup,
         old_version: Option<u64>,
         book: &Book,
-    ) -> Result<Book, StoreError> {
+    ) -> Result<Begun, StoreError> {
         check_book(setup, book)?;
         let work = CreateBook {
             user,
@@ -141,6 +146,14 @@ pub(super) fn check_book(setup: &Setup, book: &Book) -> Result<(), StoreError> {
     check_size(book)
 }
 
+/// The book of a setup that was turned on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Begun {
+    pub book: Book,
+    /// About units that the book before still owed.
+    pub raised: Vec<Alert>,
+}
+
 struct CreateBook<'a> {
     user: &'a str,
     setup: &'a Setup,
@@ -150,16 +163,22 @@ struct CreateBook<'a> {
 }
 
 impl Work for CreateBook<'_> {
-    type Done = Book;
+    type Done = Begun;
 
     async fn done(
         &self,
         store: &Store,
         session: &mut ClientSession,
-    ) -> Result<Option<Book>, Failure> {
-        let row = store.book_row(self.user, &self.setup.id, session);
-        let own = row.await?.filter(|row| row.write == self.write);
-        Ok(own.map(|row| row.book))
+    ) -> Result<Option<Begun>, Failure> {
+        let row = store.book_row(self.user, &self.setup.id, session).await?;
+        let Some(own) = row.filter(|row| row.write == self.write) else {
+            return Ok(None);
+        };
+        let raised = store.raised_by(self.user, self.write, session).await?;
+        Ok(Some(Begun {
+            book: own.book,
+            raised,
+        }))
     }
 
     async fn write(
@@ -167,11 +186,11 @@ impl Work for CreateBook<'_> {
         store: &Store,
         session: &mut ClientSession,
         now: DateTime<Utc>,
-    ) -> Result<Book, Failure> {
+    ) -> Result<Begun, Failure> {
         let (user, setup) = (self.user, self.setup);
         store.hold_setup(user, setup, self.write, session).await?;
         let earlier = store.book_row(user, &setup.id, session).await?;
-        if earlier.map(|row| row.version) != self.old_version {
+        if earlier.as_ref().map(|row| row.version) != self.old_version {
             return Err(StoreError::Conflict.into());
         }
         store.check_orders(self, session, now).await?;
@@ -190,7 +209,19 @@ impl Work for CreateBook<'_> {
         };
         let books = store.books();
         let replace = books.replace_one(by_id(user, &setup.id), &row);
-        replace.upsert(true).session(session).await?;
-        Ok(row.book)
+        replace.upsert(true).session(&mut *session).await?;
+        let raised = match &earlier {
+            Some(earlier) => {
+                let write = self.write;
+                let by = Writer { user, write, now };
+                let units = Units::Before(&earlier.book);
+                store.tell_open_units(by, units, session).await?
+            }
+            None => Vec::new(),
+        };
+        Ok(Begun {
+            book: row.book,
+            raised,
+        })
     }
 }

@@ -5,7 +5,8 @@ use mongodb::ClientSession;
 use serde::{Deserialize, Serialize};
 use tradinx_core::{AccountId, PositionKey};
 
-use crate::alerts::{About, Alert, AlertChanges, AlertKind, SavedAlert, Solved};
+use crate::alerts::{Alert, AlertChanges, AlertKind, Cause, SavedAlert, Solved};
+use crate::open::{is_about_the_same, KINDS};
 
 use super::error::DUPLICATE_KEY;
 use super::rows::{bson_date, date};
@@ -18,6 +19,10 @@ struct Part {
     copy_id: Option<String>,
     setup_id: Option<String>,
     text: String,
+    units: Option<i64>,
+    cause: Option<Cause>,
+    /// The call that raised it.
+    write: ObjectId,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -88,10 +93,71 @@ impl Store {
         for solved in &changes.solved {
             self.solve(user, solved, write, now, session).await?;
         }
-        for alert in &changes.raised {
+        self.change_each(user, &changes.raised, write, now, session)
+            .await
+    }
+
+    /// Raises these, or ends those that are about 0 units.
+    pub(super) async fn change_each(
+        &self,
+        user: &str,
+        alerts: &[Alert],
+        write: ObjectId,
+        now: DateTime<Utc>,
+        session: &mut ClientSession,
+    ) -> Result<(), Failure> {
+        for alert in alerts {
             self.write_alert(user, alert, write, now, session).await?;
         }
         Ok(())
+    }
+
+    /// The open alerts about units of a setup, each of its parts as one.
+    pub(super) async fn alerts_about_units(
+        &self,
+        user: &str,
+        setup_id: &str,
+        session: &mut ClientSession,
+    ) -> Result<Vec<Alert>, Failure> {
+        let kinds = KINDS.iter().map(to_bson).collect::<Result<Vec<_>, _>>()?;
+        let filter = doc! { "user": user, "is_open": true, "kind": { "$in": kinds } };
+        let rows = self.alert_rows(filter, session).await?;
+        let parts = rows
+            .iter()
+            .flat_map(|row| row.parts.iter().map(|part| part.alert(row)));
+        let own = parts.filter(|alert| alert.setup_id.as_deref() == Some(setup_id));
+        // Those about lost entries have the same kind as those about lost exits.
+        Ok(own.filter(Alert::is_worked_out).collect())
+    }
+
+    /// What the call with this mark has raised and is still open.
+    pub(super) async fn raised_by(
+        &self,
+        user: &str,
+        write: ObjectId,
+        session: &mut ClientSession,
+    ) -> Result<Vec<Alert>, Failure> {
+        let filter = doc! { "user": user, "is_open": true };
+        let rows = self.alert_rows(filter, session).await?;
+        let own = rows.iter().flat_map(|row| {
+            let own = row.parts.iter().filter(|part| part.write == write);
+            own.map(|part| part.alert(row))
+        });
+        Ok(own.collect())
+    }
+
+    async fn alert_rows(
+        &self,
+        filter: Document,
+        session: &mut ClientSession,
+    ) -> Result<Vec<AlertRow>, Failure> {
+        let alerts = self.alerts();
+        let mut cursor = alerts.find(filter).session(&mut *session).await?;
+        let mut rows = Vec::new();
+        while let Some(row) = cursor.next(&mut *session).await {
+            rows.push(row?);
+        }
+        Ok(rows)
     }
 
     async fn solve(
@@ -102,26 +168,34 @@ impl Store {
         now: DateTime<Utc>,
         session: &mut ClientSession,
     ) -> Result<(), Failure> {
-        let alerts = self.alerts();
-        let find = alerts.find(solved_filter(user, solved)?);
-        let mut cursor = find.session(&mut *session).await?;
-        let mut rows = Vec::new();
-        while let Some(row) = cursor.next(&mut *session).await {
-            rows.push(row?);
-        }
-        for row in rows {
+        let filter = solved_filter(user, solved)?;
+        for row in self.alert_rows(filter, session).await? {
             let is_open = |part: &&Part| !is_solved(part, solved);
             let left: Vec<Part> = row.parts.iter().filter(is_open).cloned().collect();
-            if left == row.parts {
-                continue;
-            }
-            let change = match left.is_empty() {
-                true => doc! { "is_open": false, "closed_at": bson_date(now), "write": write },
-                false => doc! { "parts": to_bson(&left)?, "write": write },
-            };
-            let update = alerts.update_one(doc! { "_id": row.id }, doc! { "$set": change });
-            update.session(&mut *session).await?;
+            self.keep(&row, &left, write, now, session).await?;
         }
+        Ok(())
+    }
+
+    /// Ends all other parts of the row.
+    async fn keep(
+        &self,
+        row: &AlertRow,
+        left: &[Part],
+        write: ObjectId,
+        now: DateTime<Utc>,
+        session: &mut ClientSession,
+    ) -> Result<(), Failure> {
+        if left == row.parts {
+            return Ok(());
+        }
+        let change = match left.is_empty() {
+            true => doc! { "is_open": false, "closed_at": bson_date(now), "write": write },
+            false => doc! { "parts": to_bson(&left)?, "write": write },
+        };
+        let alerts = self.alerts();
+        let update = alerts.update_one(doc! { "_id": row.id }, doc! { "$set": change });
+        update.session(session).await?;
         Ok(())
     }
 
@@ -143,7 +217,19 @@ impl Store {
         let alerts = self.alerts();
         let open = alerts.find_one(same.clone());
         let open = open.session(&mut *session).await?;
-        let parts = with_part(open.map_or_else(Vec::new, |row| row.parts), alert);
+        let others = open
+            .as_ref()
+            .map_or_else(Vec::new, |row| others(row, alert));
+        if alert.is_over() {
+            return match open {
+                Some(row) => self.keep(&row, &others, write, now, session).await,
+                None => Ok(()),
+            };
+        }
+        let parts: Vec<Part> = others
+            .into_iter()
+            .chain([Part::new(alert, write)])
+            .collect();
         let new = doc! {
             "$set": {
                 "parts": to_bson(&parts)?,
@@ -193,20 +279,36 @@ impl Work for SaveAlerts<'_> {
     }
 }
 
-/// The parts with a new one, which takes the place of an older one about the
-/// same.
-fn with_part(parts: Vec<Part>, alert: &Alert) -> Vec<Part> {
-    let is_other = |part: &Part| match alert.kind.about() {
-        About::Copy => part.copy_id != alert.copy_id,
-        About::Setup => part.setup_id != alert.setup_id,
-        About::Account => false,
-    };
-    let new = Part {
-        copy_id: alert.copy_id.clone(),
-        setup_id: alert.setup_id.clone(),
-        text: alert.text.clone(),
-    };
-    parts.into_iter().filter(is_other).chain([new]).collect()
+/// The parts that this alert does not take the place of.
+fn others(row: &AlertRow, alert: &Alert) -> Vec<Part> {
+    let is_other = |part: &&Part| !is_about_the_same(&part.alert(row), alert);
+    row.parts.iter().filter(is_other).cloned().collect()
+}
+
+impl Part {
+    fn new(alert: &Alert, write: ObjectId) -> Part {
+        Part {
+            copy_id: alert.copy_id.clone(),
+            setup_id: alert.setup_id.clone(),
+            text: alert.text.clone(),
+            units: alert.units,
+            cause: alert.cause.clone(),
+            write,
+        }
+    }
+
+    fn alert(&self, row: &AlertRow) -> Alert {
+        Alert {
+            kind: row.kind,
+            setup_id: self.setup_id.clone(),
+            account: row.account.clone(),
+            key: row.key.clone(),
+            copy_id: self.copy_id.clone(),
+            text: self.text.clone(),
+            units: self.units,
+            cause: self.cause.clone(),
+        }
+    }
 }
 
 fn is_solved(part: &Part, solved: &Solved) -> bool {
@@ -243,6 +345,8 @@ fn saved(row: AlertRow) -> SavedAlert {
             setup_id: newest.and_then(|part| part.setup_id.clone()),
             copy_id: newest.and_then(|part| part.copy_id.clone()),
             text: texts.join("\n"),
+            units: row.parts.iter().map(|part| part.units).sum(),
+            cause: newest.and_then(|part| part.cause.clone()),
             account: row.account,
             key: row.key,
         },

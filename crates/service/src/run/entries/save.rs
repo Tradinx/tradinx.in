@@ -87,8 +87,7 @@ async fn end_once(
         alerts: Some(alerts),
         ..CopyChange::new(before, after)
     };
-    let save = ctx.store.save_change(&ctx.lease, &ctx.user, &change);
-    save.await?;
+    ctx.save(&change).await?;
     Ok(after.clone())
 }
 

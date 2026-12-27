@@ -16,6 +16,8 @@ fn alert(kind: AlertKind) -> Alert {
         key: Some(key("I1")),
         copy_id: Some("C1".into()),
         text: "The first text.".into(),
+        units: None,
+        cause: None,
     }
 }
 

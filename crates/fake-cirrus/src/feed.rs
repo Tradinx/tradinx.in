@@ -78,13 +78,22 @@ impl FakeCirrus {
         };
     }
 
-    /// The order book of the broker leaves out the orders of `PlaceUnseen` as
-    /// well, so reading it anew does not bring them.
+    /// The order book of the broker leaves out the orders of `PlaceUnseen` and
+    /// `RestUnseen` as well, so reading it anew does not bring them.
     pub fn leave_out_orders(&self) {
         self.world().is_book_short = true;
     }
 
-    /// Cirrus lists the orders that `PlaceUnseen` left out.
+    /// The same for one that was listed until now.
+    pub fn leave_out_order(&self, order_tag: &str) {
+        self.leave_out_orders();
+        self.change(|world| {
+            let index = world.tagged(order_tag);
+            world.orders[index].is_unseen = true;
+        });
+    }
+
+    /// Cirrus lists the orders that were left out.
     pub fn show_orders(&self) {
         self.show_some(usize::MAX);
     }

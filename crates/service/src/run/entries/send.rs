@@ -22,7 +22,7 @@ use super::super::Ctx;
 use super::check::Checked;
 use super::request::Request;
 use super::save::{find, skip};
-use crate::store::StoreError;
+use crate::store::{CopyChange, StoreError};
 use crate::tokens::TokenError;
 
 /// The number of the request that carries all followers of a fill. An entry
@@ -268,10 +268,7 @@ impl<'a> Sending<'a> {
             sent_at: Some(ctx.clock.now()),
             ..copy.clone()
         };
-        let save = ctx
-            .store
-            .save_copy(&ctx.lease, &ctx.user, copy, &sent, None);
-        save.await?;
+        ctx.save(&CopyChange::new(copy, &sent)).await?;
         Ok(sent)
     }
 

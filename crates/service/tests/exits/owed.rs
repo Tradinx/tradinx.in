@@ -12,7 +12,7 @@ use crate::desk::*;
 use crate::endings::a_third;
 use crate::room::*;
 
-fn stop(setup: &mut Setup) {
+pub fn stop(setup: &mut Setup) {
     setup.followers[0].state = FollowerState::Stopped;
 }
 
@@ -35,8 +35,11 @@ async fn an_unknown_exit_names_all_units_that_are_owed() {
     assert_eq!(end(&exit), (CopyState::Unknown, 75, 0));
     assert_eq!(room.desk.held("F1").await, 150);
     assert!(room.open_exits().await.is_empty(), "no new exit at once");
-    let text = room.text_of(AlertKind::UnknownResult).await;
-    assert!(text.contains("150 units of I1 in account F1"), "{text}");
+    // Those of the exit may be sold, and the others are not.
+    for kind in [AlertKind::UnknownResult, AlertKind::ExitNeeded] {
+        let text = room.text_of(kind).await;
+        assert!(text.contains("75 units of I1 in account F1"), "{text}");
+    }
 
     room.fake().show_orders();
     room.tell().await;
@@ -54,7 +57,8 @@ async fn an_unknown_exit_names_all_units_that_are_owed() {
     assert!(room.alerts().await.is_empty());
 }
 
-/// The end of a later exit says nothing about them while none is sold.
+/// The next exit takes them too. Nobody knows its end, so there is one alert
+/// that they may be sold, and none that they are not.
 #[tokio::test]
 async fn units_of_a_failed_exit_are_needed_until_they_are_sold() {
     let room = Room::holding("needed_until", &["F1"], 150).await;
@@ -68,8 +72,9 @@ async fn units_of_a_failed_exit_are_needed_until_they_are_sold() {
     let exit = room.sell("3", 75).await.remove(0);
 
     assert_eq!(end(&exit), (CopyState::Unknown, 150, 0));
-    let kinds = [AlertKind::ExitNeeded, AlertKind::UnknownResult];
-    assert_eq!(room.alert_kinds().await, kinds);
+    assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
+    let text = room.text_of(AlertKind::UnknownResult).await;
+    assert!(text.contains(" 150 units of I1 in account F1"), "{text}");
 
     room.fake().show_orders();
     room.tell().await;
@@ -158,7 +163,8 @@ async fn a_dropped_exit_names_what_the_lead_has_closed() {
     assert!(room.exits().is_empty());
 }
 
-/// The close of the first one counts for the second as well.
+/// The second one would take the units of the first as well, so nothing is told
+/// before that one is dropped too.
 #[tokio::test]
 async fn exits_that_are_dropped_one_after_the_other_name_all_units() {
     let room = Room::holding("dropped_twice", &["F1"], 225).await;
@@ -166,8 +172,7 @@ async fn exits_that_are_dropped_one_after_the_other_name_all_units() {
     let second = room.desk.lead("3", Side::Sell, 75).await;
     room.desk.change_setup(stop).await;
     room.run(&first).await;
-    let text = room.text_of(AlertKind::ExitNeeded).await;
-    assert!(text.contains(" 75 units of I1 in account F1"), "{text}");
+    assert!(room.alerts().await.is_empty());
     room.run(&second).await;
     let text = room.text_of(AlertKind::ExitNeeded).await;
     assert!(text.contains(" 150 units of I1 in account F1"), "{text}");
@@ -179,6 +184,20 @@ async fn a_dropped_exit_names_the_one_lot_that_is_due() {
     let room = Room::with("dropped_lot", a_third()).await;
     room.open(450).await;
     sold_and_stopped(&room, "2").await;
+    let text = room.text_of(AlertKind::ExitNeeded).await;
+    assert!(text.contains(" 75 units of I1 in account F1"), "{text}");
+}
+
+/// The same for an exit that Cirrus refuses.
+#[tokio::test]
+async fn a_failed_exit_names_the_one_lot_that_is_due() {
+    let room = Room::with("failed_lot", a_third()).await;
+    room.open(450).await;
+    let code = "invalid_request";
+    room.fake()
+        .script(Behaviour::RefuseTimes { code, times: 1 });
+    let exit = room.sell("2", 75).await.remove(0);
+    assert_eq!(end(&exit), (CopyState::Rejected, 75, 0));
     let text = room.text_of(AlertKind::ExitNeeded).await;
     assert!(text.contains(" 75 units of I1 in account F1"), "{text}");
 }

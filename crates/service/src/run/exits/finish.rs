@@ -2,14 +2,14 @@
 //! alerts are saved in one step.
 
 use tradinx_core::{
-    catch_up, on_copy_ended, on_exit_dropped, on_exit_unknown, on_units_gone, plan_exit, Book,
-    CatchUp, Copy, CopyState, Setup,
+    catch_up, on_copy_ended, on_exit_dropped, on_exit_failed, on_exit_unknown, on_units_gone,
+    plan_exit, Book, CatchUp, Copy, CopyState, Setup,
 };
 
 use super::super::entries::save::{find, Tries};
 use super::super::Ctx;
-use super::ending::{ended, is_exiting, is_seen_as_now, Ending};
-use super::told::{at_the_end, Left};
+use super::ending::{ended, ended_without_book, is_exiting, is_seen_as_now, Ending};
+use super::told::at_the_end;
 use crate::store::{CopyChange, StoreError};
 
 pub enum Finished {
@@ -58,40 +58,32 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
     if book.as_ref().is_some_and(is_outdated) {
         return Ok(Finished::LookAgain);
     }
-    let after = ended(copy, ending);
+    let after = match book.is_some() {
+        true => ended(copy, ending),
+        false => ended_without_book(copy, ending),
+    };
     let written_off = match &book {
         Some(book) if ending.are_units_gone() => in_doubt(book, copy),
         _ => Vec::new(),
     };
-    let rest = rest_of(book.as_ref(), copy);
     let (book, next) = match book {
         Some(book) => next_of(ctx, copy, ending, book, setup.as_ref()),
         None => (None, None),
     };
-    let left = book.as_ref();
-    let left = left.map(|book| Left::of(book, &after, setup.as_ref()));
-    let alerts = at_the_end(&after, ending, (left.as_ref(), rest), &written_off);
+    let alerts = at_the_end(&after, ending, book.as_ref());
+    let cause = ending.cause();
     let change = CopyChange {
         book: book.as_ref(),
         setup: setup.as_ref().filter(|_| next.is_some()),
         exit: next.as_ref(),
         alerts: Some(&alerts),
+        cause: cause.as_ref(),
+        written_off: &written_off,
         ..CopyChange::new(copy, &after)
     };
-    ctx.store
-        .save_change(&ctx.lease, &ctx.user, &change)
-        .await?;
+    ctx.save(&change).await?;
     alerts.raised.iter().for_each(|alert| ctx.tell(alert));
     Ok(Finished::Ended(next.map(Box::new)))
-}
-
-/// The units of an exit that have not filled. One that ends before its units
-/// were worked out has those that it would have got. None when nobody can say.
-fn rest_of(book: Option<&Book>, copy: &Copy) -> Option<i64> {
-    match copy.state {
-        CopyState::Pending => book.map(|book| plan_exit(book, copy).1),
-        _ => Some(copy.units - copy.filled_units),
-    }
 }
 
 /// The exits of this position that nobody knows the end of.
@@ -118,7 +110,7 @@ fn next_of(
     };
     let (book, next) = match ending {
         Ending::Unknown => (on_exit_unknown(&book, copy), None),
-        Ending::Failed { .. } => (on_copy_ended(&book, &copy.id), None),
+        Ending::Failed { .. } => (on_exit_failed(&book, copy), None),
         Ending::Dropped(_) => (on_exit_dropped(&book, copy), None),
         _ => with_next(ctx, copy, &book, setup),
     };

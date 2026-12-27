@@ -80,6 +80,7 @@ fn full_held() -> Held {
             ),
             ("20270115-2".to_string(), dec!(12.50)),
         ],
+        missed: vec![("20270115-3".to_string(), dec!(12.50))],
         fills: 7,
     }
 }
@@ -95,6 +96,8 @@ fn full_exiting() -> Exiting {
             parts: Vec::new(),
             is_flat: true,
         }),
+        units: 25,
+        is_one_lot: true,
     }
 }
 
@@ -320,9 +323,8 @@ pub async fn begin_again(
 ) -> Result<Book, StoreError> {
     let setup = running();
     let store = &db.store;
-    store
-        .create_book(lease, USER, &setup, old_version, book)
-        .await
+    let begun = store.create_book(lease, USER, &setup, old_version, book);
+    begun.await.map(|begun| begun.book)
 }
 
 pub async fn saved_book(db: &TestDb) -> Book {

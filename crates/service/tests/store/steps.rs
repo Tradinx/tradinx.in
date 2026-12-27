@@ -26,7 +26,7 @@ async fn fill_copies_and_book_are_saved_together() {
     assert!(is_untouched(&db, &book).await);
 
     db.refuse_inserts("copies", false).await;
-    assert_eq!(save().await, Ok(Saved::New));
+    assert_eq!(save().await, Ok(Saved::New(vec![])));
     assert!(is_saved_once(&db, &book, &step).await);
 }
 
@@ -34,7 +34,7 @@ async fn fill_copies_and_book_are_saved_together() {
 async fn the_same_fill_twice_is_a_repeat() {
     let (db, lease, book) = turned_on("repeat").await;
     let first = step(&book, "f1", 15);
-    assert_eq!(save(&db, &lease, &first).await, Saved::New);
+    assert_eq!(save(&db, &lease, &first).await, Saved::New(vec![]));
 
     assert_eq!(save(&db, &lease, &first).await, Saved::Repeat);
     assert!(is_saved_once(&db, &book, &first).await);
@@ -42,7 +42,7 @@ async fn the_same_fill_twice_is_a_repeat() {
     // Also when the book has moved on, and when it is worked out again.
     let next = saved_book(&db).await;
     let second = step(&next, "f2", 25);
-    assert_eq!(save(&db, &lease, &second).await, Saved::New);
+    assert_eq!(save(&db, &lease, &second).await, Saved::New(vec![]));
     let after = saved_book(&db).await;
     let again = step(&after, "f1", 35);
     assert_eq!(save(&db, &lease, &first).await, Saved::Repeat);
@@ -58,7 +58,7 @@ async fn a_step_without_a_fill_can_be_repeated_too() {
         fill: None,
         ..step(&book, "f1", 15)
     };
-    assert_eq!(save(&db, &lease, &with_copies).await, Saved::New);
+    assert_eq!(save(&db, &lease, &with_copies).await, Saved::New(vec![]));
     assert_eq!(save(&db, &lease, &with_copies).await, Saved::Repeat);
     assert_eq!(db.count("copies").await, 2);
 
@@ -68,7 +68,7 @@ async fn a_step_without_a_fill_can_be_repeated_too() {
         copies: Vec::new(),
         ..step(&next, "f2", 25)
     };
-    assert_eq!(save(&db, &lease, &only_book).await, Saved::New);
+    assert_eq!(save(&db, &lease, &only_book).await, Saved::New(vec![]));
     assert_eq!(save(&db, &lease, &only_book).await, Saved::Repeat);
     let saved = saved_book(&db).await;
     assert_eq!(saved.version, book.version + 2);
@@ -130,7 +130,7 @@ async fn steps_saved_at_the_same_moment_take_effect_once() {
         let results = saved_at_once(same.clone(), same).await;
         let is_once = matches!(
             results,
-            (Ok(Saved::New), Ok(Saved::Repeat)) | (Ok(Saved::Repeat), Ok(Saved::New))
+            (Ok(Saved::New(_)), Ok(Saved::Repeat)) | (Ok(Saved::Repeat), Ok(Saved::New(_)))
         );
         assert!(is_once, "{results:?}");
 
@@ -140,8 +140,8 @@ async fn steps_saved_at_the_same_moment_take_effect_once() {
         let results = saved_at_once(one, two).await;
         let is_one_refused = matches!(
             results,
-            (Ok(Saved::New), Err(StoreError::Conflict))
-                | (Err(StoreError::Conflict), Ok(Saved::New))
+            (Ok(Saved::New(_)), Err(StoreError::Conflict))
+                | (Err(StoreError::Conflict), Ok(Saved::New(_)))
         );
         assert!(is_one_refused, "{results:?}");
         book = saved_book(&db).await;
@@ -166,7 +166,7 @@ async fn a_fill_of_another_user_does_not_count() {
 
     let other = db.store.save_step(&lease, "U2", &setup, 0, &step).await;
 
-    assert_eq!(other, Ok(Saved::New));
+    assert_eq!(other, Ok(Saved::New(vec![])));
     assert_eq!(db.count("fills").await, 2);
     let copies = db.store.open_copies("U2").await.unwrap();
     assert_eq!(copies, step.copies);
@@ -314,7 +314,7 @@ async fn a_step_and_a_change_of_the_setup_at_the_same_moment_take_turns() {
             db.store.change_setup(USER, &setup, &changed)
         );
         assert_eq!(change, Ok(()));
-        let is_saved = saved == Ok(Saved::New);
+        let is_saved = saved == Ok(Saved::New(vec![]));
         assert!(is_saved || saved == Err(StoreError::Conflict), "{saved:?}");
         let after = saved_book(&db).await;
         assert_eq!(after.version, book.version + u64::from(is_saved));

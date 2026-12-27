@@ -27,7 +27,7 @@ async fn a_lost_connection_is_tried_again() {
     let saved = save(&db, &lease, &step).await;
     db.stop_failing(turn).await;
 
-    assert_eq!(saved, Saved::New);
+    assert_eq!(saved, Saved::New(vec![]));
     assert!(is_saved_once(&db, &book, &step).await);
 }
 
@@ -46,7 +46,7 @@ async fn an_interrupted_transaction_leaves_nothing() {
 
     assert_eq!(failed, Err(StoreError::Unavailable));
     assert!(is_untouched(&db, &book).await);
-    assert_eq!(save(&db, &lease, &step).await, Saved::New);
+    assert_eq!(save(&db, &lease, &step).await, Saved::New(vec![]));
 }
 
 #[tokio::test]
@@ -63,7 +63,7 @@ async fn a_commit_that_is_never_confirmed_is_looked_up() {
         .await;
     db.stop_failing(turn).await;
 
-    assert_eq!(saved, Ok(Saved::New));
+    assert_eq!(saved, Ok(Saved::New(vec![])));
     assert!(is_saved_once(&db, &book, &step).await);
 }
 
@@ -84,7 +84,7 @@ async fn a_commit_that_never_arrives_is_not_called_saved() {
     assert!(is_untouched(&db, &book).await);
     // MongoDB would keep a transaction without a commit open for a minute, and
     // the book locked. The look for the result has ended it.
-    assert_eq!(save(&db, &lease, &step).await, Saved::New);
+    assert_eq!(save(&db, &lease, &step).await, Saved::New(vec![]));
 }
 
 /// The first commit does not arrive, and then the computer sleeps. Without a
@@ -137,7 +137,7 @@ async fn no_old_step_lands_after_a_change_of_the_setup() {
     let (saved, (changed, seen)) = tokio::join!(saving, change);
     db.stop_failing(turn).await;
 
-    assert_eq!((saved, changed), (Ok(Saved::New), Ok(())));
+    assert_eq!((saved, changed), (Ok(Saved::New(vec![])), Ok(())));
     assert_eq!(seen, step.copies);
 }
 
@@ -157,7 +157,7 @@ async fn an_own_commit_that_is_found_later_is_new() {
         .await;
     db.stop_failing(turn).await;
 
-    assert_eq!(saved, Ok(Saved::New));
+    assert_eq!(saved, Ok(Saved::New(vec![])));
     assert!(is_saved_once(&db, &book, &step).await);
 }
 

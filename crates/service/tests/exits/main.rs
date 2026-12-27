@@ -15,6 +15,7 @@ mod lost;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;
+mod open;
 mod order;
 mod owed;
 mod positions;

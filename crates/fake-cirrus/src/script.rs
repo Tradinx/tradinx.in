@@ -29,6 +29,8 @@ pub enum Behaviour {
     /// the order is in no list until Cirrus reads the order book anew, or until
     /// `FakeCirrus::show_orders`.
     PlaceUnseen,
+    /// The same, and the order stays open at the broker.
+    RestUnseen,
     /// The exit is done, but a stop could not be removed and may still fire.
     LeaveProtection,
     /// Do what is asked, and answer only after this long.

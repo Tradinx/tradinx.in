@@ -75,7 +75,8 @@ async fn save(ctx: &Ctx, read: &Situation<'_>, change: &Change) -> Result<(), St
         setup: read.setup.filter(|_| change.is_late),
         exit: change.exit.as_ref(),
         alerts: Some(&change.alerts),
+        cause: change.cause.as_ref(),
         ..CopyChange::new(read.copy, &change.copy)
     };
-    ctx.store.save_change(&ctx.lease, &ctx.user, &change).await
+    ctx.save(&change).await
 }

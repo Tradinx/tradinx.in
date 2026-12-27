@@ -13,7 +13,7 @@ use super::known::Known;
 use super::market::Markets;
 use crate::alerts::Alert;
 use crate::clock::Clock;
-use crate::store::{Lease, Store};
+use crate::store::{CopyChange, Lease, Store, StoreError};
 use crate::tokens::Tokens;
 
 /// The same for all users.
@@ -109,6 +109,15 @@ impl Ctx {
             }
         }
         self.tell(&alert);
+    }
+
+    /// Saves a change of a copy with everything that belongs to it, and tells
+    /// the alerts about open units that it leads to. Those of the change itself
+    /// are for the caller to tell.
+    pub(super) async fn save(&self, change: &CopyChange<'_>) -> Result<(), StoreError> {
+        let save = self.store.save_change(&self.lease, &self.user, change);
+        save.await?.iter().for_each(|alert| self.tell(alert));
+        Ok(())
     }
 
     /// Tells an alert that is saved.

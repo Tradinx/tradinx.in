@@ -237,7 +237,7 @@ fn add_to_book(world: &mut World, terms: &Terms<'_>, plan: &Plan<'_>, price: Dec
 fn reach_broker(world: &mut World, plan: &Plan<'_>, index: usize) {
     world.placed += 1;
     match plan.behaviour {
-        Some(Behaviour::RestUnfilled) => {}
+        Some(Behaviour::RestUnfilled | Behaviour::RestUnseen) => {}
         Some(Behaviour::FillPart(units)) => world.fill(index, *units),
         _ => world.fill(index, plan.quantity),
     }

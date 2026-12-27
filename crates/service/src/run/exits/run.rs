@@ -126,11 +126,12 @@ async fn run_to_the_end(ctx: &Ctx, id: &str) -> Option<Copy> {
 async fn work(ctx: &Ctx, id: &str) -> Result<Finished, StoreError> {
     let exit = find(ctx, id).await?;
     if exit.state == CopyState::Pending {
+        // Also before one that is dropped: what still fills would be open too.
+        settle_before(ctx, &exit).await?;
         let setup = ctx.store.setup(&ctx.user, &exit.setup_id).await?;
         if let Some(reason) = why_dropped(&exit, setup.as_ref()) {
             return finish(ctx, &exit, Ending::Dropped(reason)).await;
         }
-        settle_before(ctx, &exit).await?;
         if let Some(finished) = plan(ctx, &exit).await? {
             return Ok(finished);
         }
