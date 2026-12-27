@@ -124,10 +124,26 @@ impl Place<'_> {
 /// More of this exit has filled, and `units` of that were not to be exited any
 /// more.
 pub fn too_much(exit: &Copy, units: i64) -> Alert {
+    let what = closed_too_many(exit, units);
+    let text = format!("{what} Check the position in your broker's app.");
+    exited_too_much(exit, text)
+}
+
+/// The same when the units come off no book, so nothing knows that they are gone.
+pub(super) fn too_much_beyond(exit: &Copy, units: i64) -> Alert {
+    let text = format!(
+        "{} The setup does not count them, so the next exit can sell as many again. Compare that \
+         with the position in your broker's app.",
+        closed_too_many(exit, units)
+    );
+    exited_too_much(exit, text)
+}
+
+fn closed_too_many(exit: &Copy, units: i64) -> String {
     let of = |units| units_at(&exit.follower, &exit.key, units);
     // Everything else had filled before it was taken for never placed.
     let after_all = exit.filled_units - (exit.units - exit.never_placed);
-    let what = match exit.never_placed {
+    match exit.never_placed {
         0 => format!(
             "An order of an exit filled after its units had been exited or were gone. {} were \
              closed that should have stayed.",
@@ -138,11 +154,7 @@ pub fn too_much(exit: &Copy, units: i64) -> Alert {
              or all of them had been exited already or were not copied.",
             of(after_all)
         ),
-    };
-    exited_too_much(
-        exit,
-        format!("{what} Check the position in your broker's app."),
-    )
+    }
 }
 
 /// The account was seen empty, so its order may have filled before that. When it

@@ -13,6 +13,9 @@ use crate::found_gone::told_as_unclear;
 use crate::lost::FORGOTTEN;
 use crate::room::*;
 
+/// Only said when no book has counted the units.
+const SELLS_AS_MANY_AGAIN: &str = "the next exit can sell as many again";
+
 fn refuse_cancels(room: &Room) {
     let reason = "broker_rejected";
     (0..400).for_each(|_| room.fake().script(Behaviour::RefuseCancel { reason }));
@@ -58,6 +61,7 @@ async fn they_stay_once_it_has_filled(room: &Room) {
     assert_eq!(room.alert_kinds().await, [AlertKind::ExitedTooMuch]);
     let text = room.text_of(AlertKind::ExitedTooMuch).await;
     assert!(text.contains("75 units of I1 in account F1"), "{text}");
+    assert!(!text.contains(SELLS_AS_MANY_AGAIN), "{text}");
     assert_eq!(room.desk.held("F1").await, 0);
 
     room.desk.pass(10).await;
@@ -413,6 +417,9 @@ async fn an_open_order_of_an_earlier_book_is_told_as_well() {
 
     let text = room.text_of(AlertKind::ExitedTooMuch).await;
     assert!(text.contains("75 units of I1 in account F1"), "{text}");
+    // The book of now does not know of it.
+    assert!(text.contains(SELLS_AS_MANY_AGAIN), "{text}");
+    assert!(text.contains("Compare"), "{text}");
     assert!(!room.alert_kinds().await.contains(&AlertKind::UnknownResult));
 }
 

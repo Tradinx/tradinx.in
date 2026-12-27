@@ -4,8 +4,8 @@
 use tradinx_core::{Book, Copy, CopyState};
 
 use super::late::units_left;
-use super::texts::maybe_too_much;
-use super::{is_about_the_same, is_change, of_the_book, place, too_much};
+use super::texts::{maybe_too_much, too_much_beyond};
+use super::{is_about_the_same, is_change, of_the_book, place};
 use crate::alerts::{Alert, AlertKind};
 
 /// The book begins anew. What the one before still owes gets alerts that no
@@ -59,7 +59,7 @@ pub fn of_units_beyond(exit: &Copy, (units, unclear): (i64, i64), open: &[Alert]
     let all = exit.closed_too_many - units.min(told);
     let over = match unclear > 0 {
         true => Some(maybe_too_much(exit, all)),
-        false => (units > told).then(|| too_much(exit, all)),
+        false => (units > told).then(|| too_much_beyond(exit, all)),
     };
     left.into_iter().chain(over).collect()
 }
