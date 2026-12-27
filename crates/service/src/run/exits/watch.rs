@@ -36,7 +36,8 @@ pub async fn watch(ctx: &Ctx, copy_id: &str) -> Result<Counted, StoreError> {
     }
 }
 
-async fn cancel_all(ctx: &Ctx, copy: &Copy, progress: &Progress) {
+/// Not more often than a cancel needs.
+pub async fn cancel_all(ctx: &Ctx, copy: &Copy, progress: &Progress) {
     let every = |_| ctx.timings.cancel_every;
     let now = ctx.clock.now();
     if ctx.known.cancel_now(&copy.id, now, every).is_none() {

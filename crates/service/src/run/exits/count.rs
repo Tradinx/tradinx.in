@@ -13,10 +13,11 @@ use super::super::Ctx;
 use super::finish::with_next;
 use super::progress::{is_counted, is_of, is_same_order, names_of, progress, updated, Progress};
 use super::run::start_exit;
+use super::still_open::{filled_since, in_steps, still_open, told};
 use super::told::over;
 use crate::alerts::{AlertChanges, Cause};
 use crate::india;
-use crate::open::{late, too_much};
+use crate::open::{late, too_much, Late};
 use crate::store::{CopyChange, StoreError};
 
 /// An exit as it is saved, with what is known of its orders. Both come from the
@@ -58,13 +59,21 @@ async fn count_once(
 ) -> Result<Counted, StoreError> {
     let before = find(ctx, copy_id).await?;
     let changed = change(&before);
-    let progress = progress(&changed, &ctx.known.orders(&before.follower));
+    let orders = ctx.known.orders(&before.follower);
+    let progress = progress(&changed, &orders);
     let stand_in = stand_in(ctx, &before, &progress).await?;
     let after = updated(&changed, &progress, progress.average_price(stand_in));
-    let copy = match after == before {
-        true => before,
-        false => save_known(ctx, &before, after).await?,
+    let after = match before.is_written_off {
+        true => Copy {
+            still_open: still_open(&after, &orders),
+            ..after
+        },
+        false => after,
     };
+    let mut copy = before;
+    for after in in_steps(&copy, after) {
+        copy = save_known(ctx, &copy, after).await?;
+    }
     Ok(Counted { copy, progress })
 }
 
@@ -89,23 +98,28 @@ pub async fn save_known(ctx: &Ctx, before: &Copy, after: Copy) -> Result<Copy, S
     let is_of_this_book = ctx.store.is_of_current_book(&ctx.user, before).await?;
     // Only a price that is corrected changes the book after that.
     let is_new = after.filled_units > before.filled_units || is_settled(before, &after);
-    let news = match is_of_this_book && !(before.is_written_off && is_new) {
+    let is_explained = before.is_written_off && is_new && filled_since(before, &after) == 0;
+    let open = told(before, &after);
+    let news = match is_of_this_book && !is_explained {
         true => news(ctx, before, after, &book, setup.as_ref()),
         false => without_book(ctx, before, after, is_of_this_book).await?,
+    };
+    let alerts = AlertChanges {
+        solved: open.solved.into_iter().chain(news.alerts.solved).collect(),
+        raised: open.raised.into_iter().chain(news.alerts.raised).collect(),
     };
     let change = CopyChange {
         book: news.book.as_ref(),
         setup: setup.as_ref().filter(|_| news.next.is_some()),
         exit: news.next.as_ref(),
-        alerts: Some(&news.alerts),
+        alerts: Some(&alerts),
         cause: Some(&Cause::Late(0)),
         others: &news.others,
         beyond: news.beyond,
         ..CopyChange::new(before, &news.copy)
     };
     ctx.save(&change).await?;
-    let raised = news.alerts.raised.iter();
-    raised.for_each(|alert| ctx.tell(alert));
+    alerts.raised.iter().for_each(|alert| ctx.tell(alert));
     if let Some(next) = &news.next {
         start_exit(ctx, next);
     }
@@ -131,7 +145,16 @@ async fn without_book(
         is_left_behind: before.is_left_behind || is_behind,
         ..after
     };
-    let late = late(before, after, &others);
+    // No exit had what an order has filled since the units were gone.
+    let new = filled_since(before, &after);
+    let late = match new > 0 {
+        true => Late {
+            copy: after,
+            others: Vec::new(),
+            beyond: new,
+        },
+        false => late(before, after, &others),
+    };
     Ok(News {
         copy: late.copy,
         book: None,

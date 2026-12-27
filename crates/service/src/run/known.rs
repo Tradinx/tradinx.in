@@ -85,7 +85,10 @@ impl Known {
             true => before_snapshot(&before, orders, today),
             false => before.clone(),
         };
-        let own = orders.iter().filter(|row| is_own(row, own_app));
+        // One that was ours stays ours, also when Cirrus lists it without the app.
+        let is_ours =
+            |row: &&OrderData| is_own(row, own_app) || before.contains_key(&row.order_tag);
+        let own = orders.iter().filter(is_ours);
         let after = own.fold(kept, with_row);
         let changed = changed_tags(&before, &after);
         inner.rows.insert(account.clone(), after);

@@ -4,9 +4,11 @@ use std::future::Future;
 
 use tradinx_core::{Copy, CopyKind, CopyState};
 
+use super::super::entries::feed::read_orders;
 use super::super::entries::save::find;
 use super::super::entries::send_entries;
 use super::super::Ctx;
+use super::ask::is_too_late;
 use super::ending::{why_dropped, Ending};
 use super::finish::{ended_before, finish, Finished};
 use super::lanes::{Entered, Turn};
@@ -141,5 +143,15 @@ async fn work(ctx: &Ctx, id: &str) -> Result<Finished, StoreError> {
         return ended_before(ctx, &exit).await;
     }
     let ending = send(ctx, id).await?;
-    finish(ctx, id, ending).await
+    if !ending.are_units_gone() || read_orders(ctx, &exit.follower).await {
+        return finish(ctx, id, ending).await;
+    }
+    // An order that can still fill may be open, and then it is not why the
+    // units are gone.
+    let exit = find(ctx, id).await?;
+    if exit.tries.last().is_none_or(|last| is_too_late(ctx, last)) {
+        return finish(ctx, id, Ending::Unknown).await;
+    }
+    ctx.clock.pause(ctx.timings.read_every).await;
+    Ok(Finished::LookAgain)
 }

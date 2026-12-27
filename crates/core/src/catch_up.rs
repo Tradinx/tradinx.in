@@ -91,6 +91,7 @@ fn exit(
         refused: Vec::new(),
         tries: Vec::new(),
         is_written_off: false,
+        still_open: Vec::new(),
         found_gone: 0,
         closed_late: 0,
         never_placed: 0,

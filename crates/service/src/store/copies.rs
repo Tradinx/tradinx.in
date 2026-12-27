@@ -138,6 +138,22 @@ impl Store {
         self.sorted_copies(filter).await
     }
 
+    /// The exits of one follower of today whose units left the book without them.
+    pub async fn exits_written_off(
+        &self,
+        user: &str,
+        follower: &AccountId,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Copy>, StoreError> {
+        let filter = doc! {
+            "user": user,
+            "copy.follower": &follower.0,
+            "copy.is_written_off": true,
+            "created_at": { "$gte": bson_date(india::midnight(now)) },
+        };
+        self.sorted_copies(filter).await
+    }
+
     /// The other exits of today for the position of this one whose units are in
     /// no book: those that found units gone, and those of an earlier book.
     pub async fn exits_without_book(
@@ -328,8 +344,9 @@ impl Work for SaveCopy<'_> {
                 .replace_book(self.user, book, self.write, &mut *session)
                 .await?;
         }
-        self.write_off(store, session).await?;
+        // They are compared with what was read, so nothing is marked before.
         let others = self.write_others(store, session).await?;
+        self.write_off(store, session).await?;
         if let Some(exit) = self.change.exit {
             let version = self.book.as_ref().map_or(0, |book| book.version);
             let row = CopyRow::new(self.user, exit, (version, 0), self.write);

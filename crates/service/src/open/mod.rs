@@ -20,7 +20,7 @@ use tradinx_core::{open_units, AccountId, Book, Copy, CopyKind, PositionKey, Set
 pub use behind::{of_an_earlier_exit, of_the_book_before, of_units_beyond};
 use cause::cause_and_units;
 pub use cause::Cause;
-pub use late::{late, units_left};
+pub use late::{late, units_left, Late};
 use texts::Place;
 pub use texts::{too_much, units_at};
 

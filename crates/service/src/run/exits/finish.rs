@@ -10,7 +10,9 @@ use super::super::entries::save::Tries;
 use super::super::Ctx;
 use super::count::count_exit;
 use super::ending::{ended_in_book, ended_without_book, is_exiting, is_seen_as_now, Ending};
+use super::still_open::{others_open, told};
 use super::told::at_the_end;
+use crate::alerts::AlertChanges;
 use crate::store::{CopyChange, StoreError};
 
 pub enum Finished {
@@ -51,6 +53,10 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
     // The last units can fill while it is given up.
     let is_done = copy.units > 0 && copy.filled_units >= copy.units;
     let ending = if is_done { &Ending::Done } else { ending };
+    let others = match ending.are_units_gone() {
+        true => others_open(ctx, copy).await?,
+        false => Vec::new(),
+    };
     let setup = ctx.store.setup(&ctx.user, &copy.setup_id).await?;
     let book = ctx.store.book(&ctx.user, &copy.setup_id).await?;
     // Another book knows nothing of this exit.
@@ -69,6 +75,12 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
         None => (None, None),
     };
     let alerts = at_the_end(&after, ending, book.as_ref());
+    let open = others.iter().map(|(before, after)| told(before, after));
+    let raised = alerts.raised.into_iter();
+    let alerts = AlertChanges {
+        raised: raised.chain(open.flat_map(|told| told.raised)).collect(),
+        ..alerts
+    };
     let cause = ending.cause();
     let change = CopyChange {
         book: book.as_ref(),
@@ -77,6 +89,7 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
         alerts: Some(&alerts),
         cause: cause.as_ref(),
         is_write_off,
+        others: &others,
         ..CopyChange::new(copy, &after)
     };
     ctx.save(&change).await?;

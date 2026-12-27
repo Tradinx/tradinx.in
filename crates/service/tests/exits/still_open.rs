@@ -1,0 +1,340 @@
+//! Orders that can still fill after the account was seen empty. They are not
+//! why it was empty, and what they fill then closes units that came later.
+
+use tradinx::alerts::AlertKind;
+use tradinx::run::exits::run_copies;
+use tradinx_cirrus::OrderData;
+use tradinx_core::{Copy, CopyState, Side, SkipReason};
+use tradinx_fake_cirrus::{Behaviour, FakeOrder, Gate};
+
+use crate::endings::begun_again;
+use crate::lost::FORGOTTEN;
+use crate::room::*;
+
+fn refuse_cancels(room: &Room) {
+    let reason = "broker_rejected";
+    (0..400).for_each(|_| room.fake().script(Behaviour::RefuseCancel { reason }));
+}
+
+/// The first order of this app that sells.
+fn old_order(room: &Room) -> FakeOrder {
+    let mut sells = room.sells("F1").into_iter();
+    sells.find(|row| row.app.is_some()).unwrap()
+}
+
+/// The copied units are sold by hand, long enough ago for the broker to know.
+async fn sold_by_hand(room: &Room, units: i64) {
+    room.by_hand("F1", Side::Sell, units);
+    room.tell().await;
+    room.desk.pass(10).await;
+}
+
+/// The lead buys 75, which are copied, and the user buys 75 of their own.
+async fn both_buy(room: &Room) {
+    let bought = room.desk.lead("5", Side::Buy, 75).await;
+    room.run(&bought).await;
+    room.by_hand("F1", Side::Buy, 75);
+    room.tell().await;
+    assert_eq!(room.position("F1"), 150);
+    assert_eq!(room.desk.held("F1").await, 75);
+}
+
+async fn heard(room: &Room) {
+    room.tell().await;
+    room.follow_for(3).await;
+}
+
+/// The old order fills, and the lead sells what it has bought.
+async fn the_units_of_the_user_stay(room: &Room) {
+    assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
+    room.fake().fill(&old_order(room).order_tag, 75);
+    heard(room).await;
+    assert_eq!(room.alert_kinds().await, [AlertKind::ExitedTooMuch]);
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    assert!(text.contains("75 units of I1 in account F1"), "{text}");
+    assert_eq!(room.desk.held("F1").await, 0);
+
+    room.desk.pass(10).await;
+    room.sell("6", 75).await;
+
+    assert_eq!((room.sold("F1"), room.position("F1")), (75, 75));
+    assert_eq!(room.alert_kinds().await, [AlertKind::ExitedTooMuch]);
+}
+
+/// F1 holds 75. The order of their exit rests at the broker, and nobody has
+/// seen it: the exit was settled as never placed. The next one was refused once,
+/// and meanwhile the user has sold the 75. Then both buy again.
+async fn resting_unseen(name: &str) -> (Room, Copy) {
+    partly_filled_unseen(name, 0).await
+}
+
+/// The same with an order that has filled `filled` more units unseen.
+async fn partly_filled_unseen(name: &str, filled: i64) -> (Room, Copy) {
+    let units = 75 + filled;
+    let room = Room::holding(name, &["F1"], units).await;
+    room.desk.pass(10).await;
+    room.fake().script(Behaviour::RestUnseen);
+    let lost = room.sell("2", units).await.remove(0);
+    room.fake().leave_out_orders();
+    room.fake().fill(&old_order(&room).order_tag, filled);
+    assert_eq!(end(&lost), (CopyState::Unknown, units, 0));
+    let code = "rate_limited";
+    room.fake()
+        .script(Behaviour::RefuseTimes { code, times: 1 });
+    let held = room.hold_after_next_exit();
+    room.desk.pass(FORGOTTEN).await;
+    let settled = room.follow_until_known(&lost.id).await;
+    assert_eq!(end(&settled), (CopyState::Rejected, units, 0));
+    held.reached().await;
+    sold_by_hand(&room, 75).await;
+    held.let_go();
+    room.follow_to_the_end().await;
+    let next = room.desk.copy(&format!("{}:next", lost.id)).await;
+    assert_eq!(next.reason, Some(SkipReason::AlreadyFlat));
+    assert_eq!(room.desk.held("F1").await, 0);
+    refuse_cancels(&room);
+    both_buy(&room).await;
+    (room, lost)
+}
+
+#[tokio::test]
+async fn an_order_that_was_seen_open_does_not_explain_an_empty_account() {
+    let (room, _) = resting_unseen("rests_unseen").await;
+    room.fake().show_orders();
+    heard(&room).await;
+    the_units_of_the_user_stay(&room).await;
+}
+
+#[tokio::test]
+async fn an_order_that_was_seen_open_is_remembered_after_a_restart() {
+    let (mut room, _) = resting_unseen("rests_restart").await;
+    room.fake().show_orders();
+    heard(&room).await;
+    room.restart();
+    the_units_of_the_user_stay(&room).await;
+}
+
+/// F1 holds 150. The order for 75 of them rests, and the broker does not cancel
+/// it.
+async fn resting(name: &str) -> (Room, Copy) {
+    let room = Room::holding(name, &["F1"], 150).await;
+    room.desk.pass(10).await;
+    refuse_cancels(&room);
+    room.fake().script(Behaviour::RestUnfilled);
+    let lost = room.sell("2", 75).await.remove(0);
+    assert_eq!(end(&lost), (CopyState::Unknown, 75, 0));
+    (room, lost)
+}
+
+/// The next exit finds the account empty.
+async fn found_empty(room: &Room) {
+    let exit = room.sell("3", 75).await.remove(0);
+    assert_eq!(exit.reason, Some(SkipReason::AlreadyFlat));
+    assert_eq!(room.desk.held("F1").await, 0);
+}
+
+#[tokio::test]
+async fn an_order_that_is_known_to_be_open_is_told_until_it_is_over() {
+    let (room, _) = resting("rests_known").await;
+    assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
+    sold_by_hand(&room, 150).await;
+    found_empty(&room).await;
+    assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
+    let cancels = room.desk.cancels();
+    both_buy(&room).await;
+    room.desk.pass(60).await;
+    heard(&room).await;
+    assert!(room.desk.cancels() > cancels, "it goes on trying");
+    the_units_of_the_user_stay(&room).await;
+}
+
+/// What it had filled when it was seen first is why the account was empty.
+#[tokio::test]
+async fn only_what_an_open_order_fills_later_is_new() {
+    let (room, lost) = partly_filled_unseen("rests_partly", 75).await;
+    room.fake().show_orders();
+    heard(&room).await;
+    let seen = room.desk.copy(&lost.id).await;
+    assert_eq!(seen.filled_units, 75);
+    assert_eq!(room.desk.held("F1").await, 75);
+    let text = room.text_of(AlertKind::UnknownResult).await;
+    assert!(text.contains("75 units of I1 in account F1"), "{text}");
+
+    room.fake().fill(&old_order(&room).order_tag, 75);
+    heard(&room).await;
+
+    assert_eq!(room.desk.held("F1").await, 0);
+    room.text_of(AlertKind::ExitedTooMuch).await;
+    room.desk.pass(10).await;
+    room.sell("6", 75).await;
+    assert_eq!((room.sold("F1"), room.position("F1")), (150, 75));
+}
+
+/// The broker makes two orders out of it, and the second fills.
+#[tokio::test]
+async fn the_parts_of_an_open_order_are_the_same_order() {
+    let (room, _) = resting_unseen("rests_split").await;
+    room.fake().show_orders();
+    heard(&room).await;
+    let second = room.fake().split(&old_order(&room).order_tag, 25);
+
+    room.fake().fill(&second, 50);
+    heard(&room).await;
+
+    assert_eq!(room.desk.held("F1").await, 25);
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    assert!(text.contains("50 units of I1 in account F1"), "{text}");
+    let text = room.text_of(AlertKind::UnknownResult).await;
+    assert!(text.contains("25 units of I1 in account F1"), "{text}");
+}
+
+/// The user has made the order larger in the app of the broker.
+#[tokio::test]
+async fn an_open_order_can_become_larger() {
+    let (room, lost) = resting_unseen("rests_larger").await;
+    room.fake().show_orders();
+    heard(&room).await;
+    let old = old_order(&room).order_tag;
+    let mut rows = room.desk.rows("F1").await.into_iter();
+    let row = rows.find(|row| row.order_tag == old).unwrap();
+    let larger = OrderData {
+        quantity: 150,
+        filled_qty: 1,
+        ..row
+    };
+    room.silence_feed();
+    room.desk.update("F1", larger).await;
+
+    assert_eq!(room.desk.copy(&lost.id).await.filled_units, 1);
+    let text = room.text_of(AlertKind::UnknownResult).await;
+    assert!(text.contains("149 units of I1 in account F1"), "{text}");
+}
+
+#[tokio::test]
+async fn an_order_that_is_cancelled_at_last_ends_the_alert() {
+    let (room, _) = resting_unseen("rests_cancelled").await;
+    room.fake().clear_script();
+    room.fake().show_orders();
+    heard(&room).await;
+    room.desk.pass(10).await;
+    heard(&room).await;
+
+    assert!(room.desk.cancels() > 0);
+    assert!(room.alerts().await.is_empty());
+    room.sell("6", 75).await;
+    assert_eq!((room.sold("F1"), room.position("F1")), (75, 75));
+}
+
+/// Cirrus lists the order without the app that placed it, from the moment on
+/// when the account is found empty.
+#[tokio::test]
+async fn an_order_that_is_known_is_still_known_without_its_app() {
+    let (room, _) = resting("rests_no_app").await;
+    sold_by_hand(&room, 150).await;
+    let old = old_order(&room).order_tag;
+    room.fake().forget_app(&old);
+    found_empty(&room).await;
+    both_buy(&room).await;
+    assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
+
+    room.fake().fill(&old, 75);
+    heard(&room).await;
+
+    room.text_of(AlertKind::ExitedTooMuch).await;
+    room.desk.pass(10).await;
+    room.sell("6", 75).await;
+    assert_eq!(room.position("F1"), 75);
+}
+
+/// Nothing is written off while nobody can say which orders are open.
+#[tokio::test]
+async fn units_are_written_off_only_after_the_orders_were_read() {
+    for (name, times, reason) in [
+        ("few", 3, Some(SkipReason::AlreadyFlat)),
+        ("many", 9999, None),
+    ] {
+        let room = Room::holding(&format!("rests_unread_{name}"), &["F1"], 75).await;
+        sold_by_hand(&room, 75).await;
+        let code = "service_unavailable";
+        room.fake().script(Behaviour::RefuseReads { code, times });
+
+        let exit = room.sell("2", 75).await.remove(0);
+
+        assert_eq!(exit.reason, reason, "{name}");
+        let (held, alerts) = match reason {
+            Some(_) => (0, vec![]),
+            None => (75, vec![AlertKind::UnknownResult]),
+        };
+        assert_eq!(room.desk.held("F1").await, held, "{name}");
+        assert_eq!(room.alert_kinds().await, alerts, "{name}");
+        room.fake().clear_script();
+        room.desk.pass(FORGOTTEN).await;
+        room.follow_until_known(&exit.id).await;
+        room.follow_to_the_end().await;
+        assert_eq!(room.desk.held("F1").await, 0, "{name}");
+        assert!(room.alerts().await.is_empty(), "{name}");
+    }
+}
+
+/// The setup was turned on again in between, so the exit with the open order is
+/// of an earlier book, and so is the one that finds the account empty.
+#[tokio::test]
+async fn an_open_order_of_an_earlier_book_is_told_as_well() {
+    let (room, _) = resting("rests_earlier").await;
+    sold_by_hand(&room, 150).await;
+    let copies = room.desk.lead("3", Side::Sell, 75).await;
+    let gate = Gate::new();
+    // Only an exit takes this, and not a cancel before it.
+    room.fake().clear_script();
+    room.fake().script(Behaviour::HoldAnswer(gate.clone()));
+    let running = run_copies(&room.desk.ctx, &copies);
+    gate.reached().await;
+    refuse_cancels(&room);
+    begun_again(
+        &room,
+        &[(Side::Buy, 150), (Side::Sell, 75), (Side::Sell, 75)],
+    )
+    .await;
+    gate.open();
+    let exit = in_time(running).await.remove(0);
+    assert_eq!(exit.reason, Some(SkipReason::AlreadyFlat));
+    assert!(room.alert_kinds().await.contains(&AlertKind::UnknownResult));
+
+    room.by_hand("F1", Side::Buy, 75);
+    room.fake().fill(&old_order(&room).order_tag, 75);
+    heard(&room).await;
+
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    assert!(text.contains("75 units of I1 in account F1"), "{text}");
+    assert!(!room.alert_kinds().await.contains(&AlertKind::UnknownResult));
+}
+
+/// Two exits have no answer, and both orders rest. Nobody can say which is
+/// whose, and once the account is empty that makes no difference.
+#[tokio::test]
+async fn open_orders_that_fit_several_lost_exits_are_told_too() {
+    let room = Room::holding("rests_two", &["F1"], 225).await;
+    room.desk.pass(10).await;
+    for number in ["2", "3"] {
+        room.fake().script(Behaviour::RestUnseen);
+        let lost = room.sell(number, 75).await.remove(0);
+        assert_eq!(end(&lost), (CopyState::Unknown, 75, 0));
+    }
+    room.fake().clear_script();
+    refuse_cancels(&room);
+    sold_by_hand(&room, 225).await;
+    room.fake().show_orders();
+    heard(&room).await;
+    let exit = room.sell("4", 75).await.remove(0);
+    assert_eq!(exit.reason, Some(SkipReason::AlreadyFlat));
+    both_buy(&room).await;
+    heard(&room).await;
+    let text = room.text_of(AlertKind::UnknownResult).await;
+    assert_eq!(text.matches("75 units of I1 in account F1").count(), 2);
+
+    room.fake().fill(&old_order(&room).order_tag, 75);
+    heard(&room).await;
+
+    room.text_of(AlertKind::ExitedTooMuch).await;
+    assert_eq!(room.desk.held("F1").await, 0);
+}

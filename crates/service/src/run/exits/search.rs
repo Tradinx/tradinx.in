@@ -1,6 +1,7 @@
 //! Finding the orders of a request that nobody answered. An exit has no tag of
 //! ours, so only what Cirrus and the broker wrote down can tell.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -61,10 +62,14 @@ async fn look(ctx: &Ctx, copy: &Copy) -> Result<Found, StoreError> {
         return Ok(Found::Nothing);
     };
     let mut found = candidates(ctx, copy, last).await?;
+    // The oldest is the last.
+    found.sort_by_key(|(_, whole)| Reverse(whole.created_at));
     let Some((tag, whole)) = found.pop() else {
         return Ok(Found::Nothing);
     };
-    if !found.is_empty() || is_wanted_by_others(ctx, copy, &whole).await? {
+    // Once the units are gone it makes no difference which exit has which order.
+    let is_unclear = !found.is_empty() && !copy.is_written_off;
+    if is_unclear || is_wanted_by_others(ctx, copy, &whole).await? {
         return Ok(Found::Several);
     }
     Ok(Found::One(Answer::found(tag, whole.units)))
@@ -139,7 +144,9 @@ pub async fn is_wanted_by_others(
         let is_open = other.tries.last().is_some_and(|last| {
             !last.is_answered && whole.created_at >= last.sent_at - CLOCKS_DIFFER_BY
         });
-        other.id != copy.id && other.key == copy.key && other.side == copy.side && is_open
+        let are_both_gone = copy.is_written_off && other.is_written_off;
+        let is_like = other.id != copy.id && other.key == copy.key && other.side == copy.side;
+        is_like && is_open && !are_both_gone
     };
     Ok(watched.await?.iter().any(could_be))
 }

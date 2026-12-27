@@ -68,6 +68,19 @@ pub struct ExitTry {
     pub has_protection_left: bool,
 }
 
+/// An order that was still open when the account had been seen without the units
+/// of its exit. So it is not why they were gone, and what it fills from then on
+/// closes other units.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StillOpen {
+    /// That of the whole order, when the broker has split it.
+    pub order_tag: String,
+    /// What it had filled when it was looked at last.
+    pub filled_units: i64,
+    /// What it can still fill. 0 once it is over.
+    pub open_units: i64,
+}
+
 /// An order for one follower, or the reason why there is none.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Copy {
@@ -103,6 +116,9 @@ pub struct Copy {
     /// what is found of it later changes no book.
     #[serde(default)]
     pub is_written_off: bool,
+    /// Of an exit that is written off.
+    #[serde(default)]
+    pub still_open: Vec<StillOpen>,
     /// Units that this exit found gone from the account, and that left the book
     /// with it. Orders that show up later can explain them.
     #[serde(default)]

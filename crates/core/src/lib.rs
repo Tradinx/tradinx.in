@@ -26,7 +26,7 @@ mod types;
 pub use average::on_average_changed;
 pub use book::{Book, Exiting, Held, LeadOrder, LeadProgress, Planned, Waiting};
 pub use catch_up::{catch_up, CatchUp};
-pub use copy::{Copy, CopyKind, CopyState, ExitTry, Refused};
+pub use copy::{Copy, CopyKind, CopyState, ExitTry, Refused, StillOpen};
 pub use doubt::{closable, on_exit_dropped, on_exit_failed, on_exit_unknown, owed_units, InDoubt};
 pub use entry::{
     check_delay, check_entry, check_state, entry_lots, limit_price, Conditions, Exposure,

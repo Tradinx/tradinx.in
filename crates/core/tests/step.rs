@@ -121,6 +121,7 @@ fn a_new_copy_leaves_the_service_fields_empty() {
         refused: vec![],
         tries: vec![],
         is_written_off: false,
+        still_open: Vec::new(),
         found_gone: 0,
         closed_late: 0,
         never_placed: 0,

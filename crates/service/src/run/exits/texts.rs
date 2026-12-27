@@ -45,6 +45,18 @@ pub fn turned(copy: &Copy, was_sent: bool) -> Alert {
     alert(copy, AlertKind::PositionTurned, text)
 }
 
+/// `units` can still fill, although the account had none of the copied units any
+/// more.
+pub fn still_open(copy: &Copy, units: i64) -> Alert {
+    let text = format!(
+        "An order of an exit is still open at the broker, although its units are not in the \
+         account any more. It can still close {}, which would not be copied ones. It is \
+         cancelled as soon as the broker allows that. Cancel it in your broker's app if you can.",
+        units_of(copy, units)
+    );
+    alert(copy, AlertKind::UnknownResult, text)
+}
+
 pub fn protection_left(copy: &Copy) -> Alert {
     let text = format!(
         "{} was exited in account {}, but Cirrus could not remove a stop or target of it. It may \

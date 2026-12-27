@@ -10,6 +10,7 @@
 //!    exit that nobody knows the end of are in doubt, and wait until it is known.
 //! 5. `follow_exits` picks up exits that nobody runs, and looks for the orders
 //!    of those that nobody knows the end of, or that were taken for never placed.
+//!    It cancels those that can still fill although their units are gone.
 //!    Call it every second, for each account on its own.
 
 mod after_all;
@@ -31,6 +32,7 @@ mod save;
 mod search;
 mod send;
 mod settle;
+mod still_open;
 mod texts;
 mod told;
 mod watch;
