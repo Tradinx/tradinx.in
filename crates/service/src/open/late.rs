@@ -54,11 +54,9 @@ impl Late {
     /// them. So the order is why, or it has filled only since. `before` is the
     /// exit that has filled more.
     pub fn not_told(&self, before: &Copy, is_told: impl Fn(&Copy) -> bool) -> i64 {
-        let is_over = |exit: &Copy| {
-            let is_open = matches!(exit.state, CopyState::Pending | CopyState::Sent);
-            let is_gone = exit.is_written_off || exit.found_gone > 0;
-            !is_open && !is_gone && !is_told(exit)
-        };
+        // Those that were found gone count as explained.
+        let is_gone = |exit: &Copy| exit.is_written_off || exit.found_gone > 0;
+        let is_over = |exit: &Copy| !is_gone(exit) && !is_told(exit);
         let taken = |(exit, after): &(Copy, Copy)| after.closed_late - exit.closed_late;
         let of_others: i64 = self.others.iter().map(taken).sum();
         let new = self.copy.filled_units - before.filled_units;
