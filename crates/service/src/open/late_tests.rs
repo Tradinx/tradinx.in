@@ -55,6 +55,25 @@ fn units_are_taken_once_and_first_from_who_certainly_has_none() {
     assert_eq!(taken(&third), (vec![], 75));
 }
 
+/// Those that were found gone are explained already.
+#[test]
+fn units_left_behind_are_unclear_once_no_alert_names_them() {
+    let before = settled(0);
+    let of_others = late(&before, settled(150), &[left(), gone(75)]);
+    assert_eq!(taken(&of_others), (vec![("gone", 75), ("left", 75)], 0));
+    assert_eq!(of_others.explained, 75);
+    assert_eq!(of_others.not_told(&before, |_| false), 75);
+    assert_eq!(of_others.not_told(&before, |exit| exit.id == "left"), 0);
+
+    let filled = Copy {
+        filled_units: 75,
+        ..left()
+    };
+    let own = late(&left(), filled, &[]);
+    assert_eq!(own.not_told(&left(), |_| false), 75);
+    assert_eq!(own.not_told(&left(), |_| true), 0);
+}
+
 #[test]
 fn exits_that_can_still_close_their_units_come_last() {
     let running = Copy {
