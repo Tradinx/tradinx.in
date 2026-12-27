@@ -11,8 +11,8 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
     catch_up, exit_units, holds_other_side, on_copy_ended, on_exit_dropped, on_exit_failed,
-    on_exit_unknown, on_late_fill, on_units_gone, open_units, plan_exit, Book, CatchUp, Copy,
-    CopyKind, CopyState, FollowerState, LeadOrder, OpenUnits, Setup, Side,
+    on_exit_unknown, on_late_fill, on_units_gone, open_units, plan_exit, units_too_many, Book,
+    CatchUp, Copy, CopyKind, CopyState, FollowerState, LeadOrder, OpenUnits, Setup, Side,
 };
 
 use crate::common::*;
@@ -114,6 +114,12 @@ impl Lead {
         self.net += units;
         closed
     }
+
+    /// The orders that it still holds units of.
+    fn with_units(&self) -> impl Iterator<Item = &str> {
+        let orders = self.orders.iter().filter(|order| order.left > 0);
+        orders.map(|order| order.id.as_str())
+    }
 }
 
 /// An exit that is not over.
@@ -145,6 +151,11 @@ impl Position {
     /// True while an exit is not worked out.
     fn is_waiting(&self) -> bool {
         self.exits.values().any(|exit| exit.units.is_none())
+    }
+
+    /// True while the order of two closes is open, see `is_between`.
+    fn is_open_to_doubt(&self) -> bool {
+        self.is_between && self.is_waiting()
     }
 
     /// What the follower should still have, when the lead's closes of exits that
@@ -195,6 +206,8 @@ struct World {
     lost: Vec<(Copy, i64)>,
     late: Vec<Copy>,
     names: usize,
+    /// See `is_beyond_the_model`.
+    had_one_lot: bool,
 }
 
 fn place(copy: &Copy) -> Place {
@@ -222,6 +235,7 @@ impl World {
             lost: Vec::new(),
             late: Vec::new(),
             names: 0,
+            had_one_lot: false,
         }
     }
 
@@ -317,6 +331,9 @@ impl World {
 
     /// An exit stays first in line until it is over.
     fn work_out(&mut self, exit: Copy) -> Checked {
+        let (planned, _) = plan_exit(&self.book, &exit);
+        // Also of one that is dropped: its lot was due all the same.
+        self.had_one_lot |= planned.exiting.iter().any(|exit| exit.is_one_lot);
         if !self.setup.is_copying(&exit.follower) {
             self.book = on_exit_dropped(&self.book, &exit);
             self.position(&exit).exits.remove(&exit.id);
@@ -365,10 +382,26 @@ impl World {
 
     /// So many units of the exit fill. Never more than there are.
     fn close(&mut self, exit: &Copy, units: i64) {
+        let id = place(exit);
+        let owed = self.positions[&id].not_of_the_lead(&self.leads[id.1]);
+        if !self.positions[&id].is_open_to_doubt() {
+            let is_against = self.positions[&id].net * exit.side.sign() < 0;
+            let owed = if is_against { owed } else { 0 };
+            assert_eq!(
+                units_too_many(&self.book, exit, units),
+                (units - owed).max(0)
+            );
+        }
         self.book = fill(&self.book, exit, units);
-        let position = self.position(exit);
+        let lead = &self.leads[id.1];
+        let left: Vec<&str> = lead.with_units().collect();
+        let position = self.positions.get_mut(&id).unwrap();
         let held = (-position.net * exit.side.sign()).max(0);
         position.net += exit.side.sign() * units.min(held);
+        if position.net == 0 {
+            // It is ahead of its share in those that the lead still holds.
+            position.filled.retain(|id, _| left.contains(&id.as_str()));
+        }
     }
 
     /// It is over, and the next one is given when something is owed.
@@ -415,7 +448,7 @@ impl World {
     /// A single lot that was due makes the shares smaller, which the model does
     /// not know. It takes closes that were missed for that to come up here.
     fn is_beyond_the_model(&self) -> bool {
-        self.book.exiting.iter().any(|exit| exit.is_one_lot)
+        self.had_one_lot
     }
 
     fn check(&self) -> Checked {
@@ -427,7 +460,7 @@ impl World {
             let doubt = in_doubt(position, all);
             let doubted: i64 = doubt.iter().map(|(_, units)| *units).sum();
             let rest = all - doubted;
-            if position.is_between && position.is_waiting() {
+            if position.is_open_to_doubt() {
                 continue;
             }
             prop_assert_eq!(&open.in_doubt, &doubt, "in doubt at {:?}", at);

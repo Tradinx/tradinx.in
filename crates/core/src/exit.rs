@@ -8,7 +8,7 @@ use crate::layers::Part;
 
 /// Decimals that count when owed units are turned into lots. A third is not
 /// exact, so three of them come out just under one.
-const OWED_DECIMALS: u32 = 12;
+pub(crate) const OWED_DECIMALS: u32 = 12;
 
 /// What one update closed of the lead's position.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

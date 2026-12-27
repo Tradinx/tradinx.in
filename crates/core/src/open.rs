@@ -1,15 +1,18 @@
 //! Copied units that the lead does not hold any more, by who takes care of them.
 
+use rust_decimal::prelude::ToPrimitive;
+use rust_decimal::Decimal;
+
 use crate::book::{Book, Exiting, Held};
-use crate::doubt::owed_units;
-use crate::exit::exit_units;
-use crate::held::{closing_side, shares_of_the_lead};
+use crate::copy::Copy;
+use crate::exit::OWED_DECIMALS;
+use crate::held::{closing_side, shares_of_the_lead, shares_sum};
 use crate::setup::Setup;
 use crate::step::has_left;
 use crate::types::{AccountId, PositionKey, Side};
 
 /// Together these are all units that a follower holds of a position and the
-/// lead does not, in whole lots. No unit is in two of them.
+/// lead does not. No unit is in two of them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OpenUnits {
     /// Those that an exit on its way takes care of.
@@ -37,10 +40,10 @@ pub fn open_units(
     let (Some(row), Some(side)) = (row, closing_side(book, account, key)) else {
         return OpenUnits::default();
     };
-    let all = not_of_the_lead(book, row, side);
+    let all = beyond(book, row, side, shares_of_the_lead(row));
     let in_doubt = in_doubt(book, row, side, all);
     let doubt: i64 = in_doubt.iter().map(|(_, units)| *units).sum();
-    let owed = (owed_units(book, account, key) - doubt).max(0);
+    let owed = (beyond(book, row, side, shares_sum(row)) - doubt).max(0);
     let exits = book.exiting.iter();
     let exits = exits.filter(|exit| is_of(row, &exit.account, &exit.key));
     let is_copying = setup.is_some_and(|setup| setup.is_copying(account));
@@ -49,10 +52,11 @@ pub fn open_units(
         .filter(|exit| is_copying || exit.side == side)
         .collect();
     let takes_all = |exit: &&Exiting| is_copying || exit.to_take.is_some();
-    let exiting = match exits.iter().any(takes_all) {
-        true => owed,
-        false => owed.min(exits.iter().map(|exit| exit.units).sum()),
-    };
+    let next = if exits.iter().any(takes_all) { owed } else { 0 };
+    // These go in any case, also when a late fill has closed what was owed.
+    let planned = exits.iter().filter(|exit| exit.side == side);
+    let planned: i64 = planned.map(|exit| exit.units).sum();
+    let exiting = next.max(planned).min(all - doubt);
     OpenUnits {
         exiting,
         in_doubt,
@@ -64,13 +68,34 @@ fn is_of(row: &Held, account: &AccountId, key: &PositionKey) -> bool {
     row.account == *account && row.key == *key
 }
 
-/// All units of the row that the lead does not hold, in whole lots.
-fn not_of_the_lead(book: &Book, row: &Held, side: Side) -> i64 {
+/// How many more units of an exit have filled, once `filled_units` of it have,
+/// than the lead did not hold by then. Another exit had closed them, or they
+/// were never copied.
+pub fn units_too_many(book: &Book, exit: &Copy, filled_units: i64) -> i64 {
+    let (account, key) = (&exit.follower, &exit.key);
+    let mut exits = book.exiting.iter();
+    let lot = exits.find(|row| row.copy_id == exit.id && row.is_one_lot);
+    let row = book.held_by(account, key);
+    let side = closing_side(book, account, key).filter(|side| *side == exit.side);
+    let open = row.zip(side).map_or(0, |(row, side)| {
+        beyond(book, row, side, shares_of_the_lead(row))
+    });
+    let owed = open.max(lot.map_or(0, |lot| lot.units));
+    (filled_units - exit.filled_units - owed).max(0)
+}
+
+/// The units of the row without the whole lots that `kept` needs. All of them
+/// once the lead has left the side.
+fn beyond(book: &Book, row: &Held, side: Side, kept: Decimal) -> i64 {
     let held = row.units.abs();
-    match has_left(book.net(&row.key), side) {
-        true => held,
-        false => exit_units(held, shares_of_the_lead(row), row.lot_size, false),
+    if has_left(book.net(&row.key), side) {
+        return held;
     }
+    let lot = row.lot_size.max(1);
+    let kept = kept.round_dp(OWED_DECIMALS);
+    let lots = (kept / Decimal::from(lot)).ceil().to_i64();
+    let kept = lots.and_then(|lots| lots.checked_mul(lot));
+    (held - kept.unwrap_or(held)).max(0)
 }
 
 /// Never more than `most` together: what is not held any more is not open.
