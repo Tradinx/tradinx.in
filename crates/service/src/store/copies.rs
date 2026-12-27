@@ -10,7 +10,7 @@ use crate::india;
 use crate::open::News;
 
 use super::books::next;
-use super::open::{Units, Writer};
+use super::open::{Bookless, Units, Writer};
 use super::rows::{bson_date, by_id, check_size, CopyRow};
 use super::transaction::{Failure, Work};
 use super::{all, limited, Lease, Store, StoreError};
@@ -138,6 +138,34 @@ impl Store {
         self.sorted_copies(filter).await
     }
 
+    /// The other exits of today for the position of this one whose units are in
+    /// no book: those that found units gone, and those of an earlier book.
+    pub async fn exits_without_book(
+        &self,
+        user: &str,
+        exit: &Copy,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Copy>, StoreError> {
+        let books = self.books();
+        let book = limited(async { books.find_one(by_id(user, &exit.setup_id)).await });
+        let is_earlier = match book.await? {
+            Some(book) => doc! { "version": { "$lte": to_bson(&book.began_at)? } },
+            None => doc! {},
+        };
+        let any = [doc! { "copy.found_gone": { "$gt": 0 } }, is_earlier];
+        let filter = doc! {
+            "user": user,
+            "setup_id": &exit.setup_id,
+            "copy.id": { "$ne": &exit.id },
+            "copy.follower": &exit.follower.0,
+            "copy.key": to_bson(&exit.key)?,
+            "copy.kind.Exit": { "$exists": true },
+            "created_at": { "$gte": bson_date(india::midnight(now)) },
+            "$or": any.to_vec(),
+        };
+        self.sorted_copies(filter).await
+    }
+
     /// The entries that were given for a fill of the lead, in a fixed order: a
     /// later one never comes before those that were there.
     pub async fn entries_of(&self, user: &str, fill_id: &str) -> Result<Vec<Copy>, StoreError> {
@@ -183,8 +211,15 @@ pub struct CopyChange<'a> {
     pub alerts: Option<&'a AlertChanges>,
     /// Why units of this position are open now that nothing closes.
     pub cause: Option<&'a Cause>,
-    /// The IDs of lost exits whose units leave the book with this.
-    pub written_off: &'a [String],
+    /// The account was seen without the units of this position, so they leave the
+    /// book with this. No exit of the position that has ended, or that nobody
+    /// knows the end of, changes the book any more.
+    pub is_write_off: bool,
+    /// Other exits that change with this one, each as it was read and as it is
+    /// now.
+    pub others: &'a [(Copy, Copy)],
+    /// Units that `after` has closed and that no exit had.
+    pub beyond: i64,
 }
 
 impl<'a> CopyChange<'a> {
@@ -198,7 +233,9 @@ impl<'a> CopyChange<'a> {
             exit: None,
             alerts: None,
             cause: None,
-            written_off: &[],
+            is_write_off: false,
+            others: &[],
+            beyond: 0,
         }
     }
 }
@@ -292,6 +329,7 @@ impl Work for SaveCopy<'_> {
                 .await?;
         }
         self.write_off(store, session).await?;
+        let others = self.write_others(store, session).await?;
         if let Some(exit) = self.change.exit {
             let version = self.book.as_ref().map_or(0, |book| book.version);
             let row = CopyRow::new(self.user, exit, (version, 0), self.write);
@@ -301,28 +339,66 @@ impl Work for SaveCopy<'_> {
             let write = store.write_alerts(self.user, alerts, self.write, now, session);
             write.await?;
         }
-        self.tell_open_units(store, row.version, session, now).await
+        let versions = (row.version, &others[..]);
+        self.tell_open_units(store, versions, session, now).await
     }
 }
 
 impl SaveCopy<'_> {
-    /// Whoever finds the end of these later must know that no book has their
-    /// units any more.
+    /// Whoever finds more of these later must know that no book has their units
+    /// any more. Those of an earlier book know it, and one that is not worked out
+    /// yet can be for units that are copied later.
     async fn write_off(&self, store: &Store, session: &mut ClientSession) -> Result<(), Failure> {
-        for id in self.change.written_off {
-            let copies = store.copies();
-            let mark = doc! { "$set": { "copy.is_written_off": true } };
-            let update = copies.update_one(by_id(self.user, id), mark);
-            update.session(&mut *session).await?;
-        }
+        let (copy, setup_id) = (self.change.after, &self.change.after.setup_id);
+        let book = store.book_row(self.user, setup_id, session).await?;
+        let Some(book) = book.filter(|_| self.change.is_write_off) else {
+            return Ok(());
+        };
+        let exits = doc! {
+            "user": self.user,
+            "setup_id": setup_id,
+            "copy.follower": &copy.follower.0,
+            "copy.key": to_bson(&copy.key)?,
+            "copy.kind.Exit": { "$exists": true },
+            "copy.is_written_off": false,
+            "state": { "$not": is_open()? },
+            "version": { "$gt": to_bson(&book.began_at)? },
+        };
+        let mark = doc! { "$set": { "copy.is_written_off": true } };
+        let copies = store.copies();
+        let update = copies.update_many(exits, mark);
+        update.session(&mut *session).await?;
         Ok(())
     }
 
-    /// `version` is the one of the copy.
+    /// Gives the version of each.
+    async fn write_others(
+        &self,
+        store: &Store,
+        session: &mut ClientSession,
+    ) -> Result<Vec<u64>, Failure> {
+        let mut versions = Vec::new();
+        for (before, after) in self.change.others {
+            let row = store.copy_row(self.user, &before.id, session).await?;
+            let row = row.filter(|row| row.copy == *before);
+            versions.push(row.ok_or(StoreError::Conflict)?.version);
+            let change = doc! { "$set": {
+                "state": to_bson(&after.state)?,
+                "copy": to_bson(after)?,
+                "write": self.write,
+            } };
+            let copies = store.copies();
+            let update = copies.update_one(by_id(self.user, &after.id), change);
+            update.session(&mut *session).await?;
+        }
+        Ok(versions)
+    }
+
+    /// The versions are those of the copy and of the others.
     async fn tell_open_units(
         &self,
         store: &Store,
-        version: u64,
+        (version, others): (u64, &[u64]),
         session: &mut ClientSession,
         now: DateTime<Utc>,
     ) -> Result<Vec<Alert>, Failure> {
@@ -333,8 +409,18 @@ impl SaveCopy<'_> {
             now,
         };
         let Some(book) = &self.book else {
-            let copies = (before, copy);
-            return store.tell_earlier_exit(by, copies, version, session).await;
+            let bookless = |(before, after), version| Bookless {
+                before,
+                after,
+                version,
+            };
+            let pairs = self.change.others.iter().zip(others);
+            let others: Vec<Bookless<'_>> = pairs
+                .map(|((before, after), version)| bookless((before, after), *version))
+                .collect();
+            let (exit, rest) = (bookless((before, copy), version), self.change.beyond);
+            let tell = store.tell_without_book(by, exit, (&others, rest), session);
+            return tell.await;
         };
         let news = self.change.cause.map(|cause| News { copy, cause });
         let units = Units::Book { book, news };

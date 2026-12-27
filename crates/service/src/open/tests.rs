@@ -42,7 +42,7 @@ fn owes(units: i64) -> Book {
 }
 
 /// An exit of 150 units that nobody knows the end of.
-fn exit() -> Copy {
+pub(super) fn exit() -> Copy {
     Copy {
         id: "C1".into(),
         setup_id: "S1".into(),
@@ -72,6 +72,8 @@ fn exit() -> Copy {
         created_at: Default::default(),
         sent_at: None,
         is_written_off: false,
+        found_gone: 0,
+        closed_late: 0,
         never_placed: 0,
         closed_too_many: 0,
         is_left_behind: false,
@@ -254,28 +256,46 @@ fn units_that_are_written_off_are_not_left_behind() {
     assert_eq!(told(true), []);
 }
 
-/// It had ended in its own book, which left 75 units open.
+/// Exits had ended in the earlier book, which left 75 units open.
 #[test]
 fn a_late_order_takes_what_the_earlier_book_had_left() {
-    let before = Copy {
+    let settled = Copy {
         state: CopyState::Rejected,
         never_placed: 150,
+        filled_units: 150,
         ..exit()
     };
     let open = of_the_book_before(&owes(75), &[]);
-    let changed = |filled_units| {
-        let filled = Copy {
-            filled_units,
-            ..before.clone()
-        };
-        of_an_earlier_exit(&before, &filled, &open)
-    };
+    let changed = |units| of_units_beyond(&settled, units, &open);
+    assert_eq!(summary(&changed(50)), [(LeftBehind, None, Some(25))]);
     assert_eq!(summary(&changed(75)), [(LeftBehind, None, Some(0))]);
     let wanted = [
         (LeftBehind, None, Some(0)),
         (ExitedTooMuch, Some("C1"), None),
     ];
     assert_eq!(summary(&changed(150)), wanted);
+}
+
+/// The alert of an exit that left 150 units goes down when an order of another
+/// one has closed some of them.
+#[test]
+fn an_alert_goes_down_with_what_others_have_closed() {
+    let left = settled(&exit(), 0);
+    let open = [place("S1", &account(), &key()).behind(Some("C1"), Some(150))];
+    let closed = |closed_late| Copy {
+        closed_late,
+        ..left.clone()
+    };
+    let changed = |units| of_an_earlier_exit(&left, &closed(units), &open);
+    assert_eq!(summary(&changed(50)), [(LeftBehind, Some("C1"), Some(100))]);
+    assert_eq!(summary(&changed(150)), [(LeftBehind, Some("C1"), Some(0))]);
+    // It is still on its way, and has nothing left to close when it ends.
+    let sent = Copy {
+        state: CopyState::Sent,
+        is_left_behind: false,
+        ..closed(150)
+    };
+    assert_eq!(of_an_earlier_exit(&sent, &closed(150), &[]), []);
 }
 
 /// Two setups can copy into the same account.

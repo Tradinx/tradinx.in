@@ -3,6 +3,7 @@
 
 use tradinx_core::{Book, Copy, CopyState};
 
+use super::late::units_left;
 use super::{is_about_the_same, is_change, of_the_book, place, too_much};
 use crate::alerts::{Alert, AlertKind};
 
@@ -45,24 +46,25 @@ fn earlier(same: &Alert, open: &[Alert]) -> i64 {
     told.and_then(|alert| alert.units).unwrap_or(0)
 }
 
+/// An exit that no book has has filled `units` that no exit had, see
+/// `super::late`. What was open without an exit when the setup was turned on
+/// again has one alert for all. Beyond that it was too much.
+pub fn of_units_beyond(exit: &Copy, units: i64, open: &[Alert]) -> Vec<Alert> {
+    let place = place(&exit.setup_id, &exit.follower, &exit.key);
+    let told = earlier(&place.behind(None, None), open);
+    let left = (told > 0 && units > 0).then(|| place.behind(None, Some((told - units).max(0))));
+    let over = (units > told).then(|| too_much(exit, units - told));
+    left.into_iter().chain(over).collect()
+}
+
 /// An exit of an earlier book has changed. What it did not close is named by an
 /// alert of its own, once it is over.
 pub fn of_an_earlier_exit(before: &Copy, after: &Copy, open: &[Alert]) -> Vec<Alert> {
     let place = place(&after.setup_id, &after.follower, &after.key);
-    let new = after.filled_units - before.filled_units;
-    if new > 0 && !names_its_own(before) {
-        // It had ended before the setup was turned on again, and what was open
-        // then has one alert for all.
-        let told = earlier(&place.behind(None, None), open);
-        let left = (told > 0).then(|| place.behind(None, Some((told - new).max(0))));
-        let over = (new > told).then(|| too_much(after, new - told));
-        return left.into_iter().chain(over).collect();
-    }
+    let new = closed(after) - closed(before);
     let was = behind(before);
     // The alert can name fewer than the exit had: the others were not open.
-    let own = open.iter().find(|alert| {
-        alert.kind == AlertKind::LeftBehind && alert.copy_id.as_ref() == Some(&after.id)
-    });
+    let own = own_alert(after, open);
     let told = own.and_then(|own| own.units);
     let is = behind(after).map(|units| told.map_or(units, |told| units.min((told - new).max(0))));
     let alert = match after.state {
@@ -75,9 +77,16 @@ pub fn of_an_earlier_exit(before: &Copy, after: &Copy, open: &[Alert]) -> Vec<Al
     is_news.then_some(alert).into_iter().collect()
 }
 
-fn names_its_own(exit: &Copy) -> bool {
-    let is_over = !matches!(exit.state, CopyState::Pending | CopyState::Sent);
-    !is_over || exit.state == CopyState::Unknown || exit.is_left_behind || exit.is_written_off
+fn own_alert<'a>(exit: &Copy, open: &'a [Alert]) -> Option<&'a Alert> {
+    let mut open = open.iter();
+    open.find(|alert| {
+        alert.kind == AlertKind::LeftBehind && alert.copy_id.as_ref() == Some(&exit.id)
+    })
+}
+
+/// By its own orders and by late ones of others.
+fn closed(exit: &Copy) -> i64 {
+    exit.filled_units + exit.closed_late
 }
 
 /// Units that the exit of an earlier book leaves open. None when that was never
@@ -88,5 +97,5 @@ fn behind(exit: &Copy) -> Option<i64> {
     if is_open || !is_own || exit.is_written_off {
         return Some(0);
     }
-    (exit.units > 0).then(|| exit.units - exit.filled_units)
+    (exit.units > 0).then(|| units_left(exit, exit.units))
 }

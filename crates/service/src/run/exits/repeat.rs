@@ -6,6 +6,7 @@ use tradinx_core::{units_due, Copy, ExitTry};
 
 use super::super::entries::count::book_of;
 use super::super::entries::feed::read_orders;
+use super::super::entries::save::find;
 use super::super::hours::Market;
 use super::super::market::market_of;
 use super::answer::{Answer, Asked};
@@ -85,9 +86,11 @@ impl Sending<'_> {
         market: Option<Market>,
     ) -> Result<Asked, StoreError> {
         let others = others_counted(self.ctx, copy).await?;
+        // A late order can have closed its units since the last time.
+        let copy = &find(self.ctx, &copy.id).await?;
         let book = book_of(self.ctx, copy).await?;
         let asked = copy.tries.last().map_or(0, |last| last.units);
-        // A late order can have closed them since. The same request cannot ask
+        // The same request cannot ask
         // for fewer, so only the order book tells what became of the first one.
         if is_exiting(&book, copy) && asked > units_due(&book, copy) {
             return Ok(Asked::NoAnswer);

@@ -1,10 +1,11 @@
 //! Why an exit ends, and what its copy says then.
 
-use tradinx_core::{Book, Copy, CopyState, FollowerState, Setup, SetupState, SkipReason};
+use tradinx_core::{Book, Copy, CopyState, ExitTry, FollowerState, Setup, SetupState, SkipReason};
 
 use super::answer::{then, Then};
 use super::progress::Progress;
 use crate::alerts::{AlertKind, Cause};
+use crate::open::units_left;
 
 pub enum Ending {
     /// All of it filled.
@@ -60,9 +61,13 @@ pub fn fills_of(book: &Book, copy: &Copy) -> u64 {
 
 /// True when no fill was counted since the last try. Otherwise what Cirrus said
 /// of the position then is not about all units that are in the book now.
+///
+/// An exit of an earlier book speaks only for its own units. They had filled
+/// before it was sent, whatever the book of now has counted.
 pub fn is_seen_as_now(book: &Book, copy: &Copy) -> bool {
     let last = copy.tries.last();
-    last.is_some_and(|last| last.fills == fills_of(book, copy))
+    let is_same = |last: &ExitTry| last.fills == fills_of(book, copy);
+    !is_exiting(book, copy) || last.is_some_and(is_same)
 }
 
 /// Why the exits of this copy's follower are not sent any more. A pause only
@@ -118,7 +123,7 @@ pub fn after_try(
 }
 
 /// The copy with its end.
-pub fn ended(copy: &Copy, ending: &Ending) -> Copy {
+fn ended(copy: &Copy, ending: &Ending) -> Copy {
     let is_partly = copy.filled_units > 0;
     let unsent = match ending {
         Ending::Failed { .. } => CopyState::Rejected,
@@ -147,6 +152,21 @@ pub fn ended(copy: &Copy, ending: &Ending) -> Copy {
     }
 }
 
+/// The same with what leaves `book`, which has it. When the account was seen
+/// without its units, all that is held of the position goes.
+pub fn ended_in_book(copy: &Copy, ending: &Ending, book: &Book) -> Copy {
+    let copy = ended(copy, ending);
+    if !ending.are_units_gone() {
+        return copy;
+    }
+    let held = book.held_by(&copy.follower, &copy.key);
+    Copy {
+        is_written_off: true,
+        found_gone: held.map_or(0, |row| row.units.abs()),
+        ..copy
+    }
+}
+
 /// The same for an exit of an earlier book. The copy itself says what became of
 /// its units, as no book does.
 pub fn ended_without_book(copy: &Copy, ending: &Ending) -> Copy {
@@ -155,6 +175,11 @@ pub fn ended_without_book(copy: &Copy, ending: &Ending) -> Copy {
     Copy {
         is_left_behind: !are_gone,
         is_written_off: copy.is_written_off || are_gone,
+        found_gone: if are_gone {
+            units_left(copy, copy.units)
+        } else {
+            0
+        },
         ..ended(copy, ending)
     }
 }
@@ -197,6 +222,7 @@ mod tests {
             let after = ended_without_book(&exit(), &ending);
             let is = (after.is_left_behind, after.is_written_off);
             assert_eq!(is, (are_left, !are_left));
+            assert_eq!(after.found_gone, if are_left { 0 } else { 150 });
         }
     }
 }

@@ -41,6 +41,8 @@ fn entry(units: i64) -> Copy {
         created_at: at(),
         sent_at: Some(at()),
         is_written_off: false,
+        found_gone: 0,
+        closed_late: 0,
         never_placed: 0,
         closed_too_many: 0,
         is_left_behind: false,

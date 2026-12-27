@@ -77,7 +77,7 @@ pub fn is_counted(copy: &Copy, rows: &[OrderData]) -> bool {
 pub fn is_still_due(copy: &Copy, rows: &[OrderData]) -> bool {
     let filled = progress(copy, rows).filled_units.max(copy.filled_units);
     let last = copy.tries.last();
-    last.is_some_and(|last| filled + last.units <= copy.units)
+    last.is_some_and(|last| filled + copy.closed_late + last.units <= copy.units)
 }
 
 /// The names under which the order can be in a try: its tag and its ID, and

@@ -16,7 +16,7 @@ use super::run::start_exit;
 use super::told::over;
 use crate::alerts::{AlertChanges, Cause};
 use crate::india;
-use crate::open::too_much;
+use crate::open::{late, too_much};
 use crate::store::{CopyChange, StoreError};
 
 /// An exit as it is saved, with what is known of its orders. Both come from the
@@ -75,6 +75,9 @@ struct News {
     book: Option<Book>,
     next: Option<Copy>,
     alerts: AlertChanges,
+    /// See `CopyChange`.
+    others: Vec<(Copy, Copy)>,
+    beyond: i64,
 }
 
 /// Saves what has become known of an exit in one step with the book and the
@@ -84,9 +87,11 @@ pub async fn save_known(ctx: &Ctx, before: &Copy, after: Copy) -> Result<Copy, S
     let setup = ctx.store.setup(&ctx.user, &before.setup_id).await?;
     let book = book_of(ctx, before).await?;
     let is_of_this_book = ctx.store.is_of_current_book(&ctx.user, before).await?;
-    let news = match is_of_this_book && !before.is_written_off {
+    // Only a price that is corrected changes the book after that.
+    let is_new = after.filled_units > before.filled_units || is_settled(before, &after);
+    let news = match is_of_this_book && !(before.is_written_off && is_new) {
         true => news(ctx, before, after, &book, setup.as_ref()),
-        false => without_book(before, after, is_of_this_book),
+        false => without_book(ctx, before, after, is_of_this_book).await?,
     };
     let change = CopyChange {
         book: news.book.as_ref(),
@@ -94,6 +99,8 @@ pub async fn save_known(ctx: &Ctx, before: &Copy, after: Copy) -> Result<Copy, S
         exit: news.next.as_ref(),
         alerts: Some(&news.alerts),
         cause: Some(&Cause::Late(0)),
+        others: &news.others,
+        beyond: news.beyond,
         ..CopyChange::new(before, &news.copy)
     };
     ctx.save(&change).await?;
@@ -109,18 +116,30 @@ fn is_settled(before: &Copy, after: &Copy) -> bool {
     before.state == CopyState::Unknown && after.state != CopyState::Unknown
 }
 
-/// Of an exit whose units no book has.
-fn without_book(before: &Copy, after: Copy, is_of_this_book: bool) -> News {
+/// Of an exit whose units no book has. What it has filled is taken from the
+/// exits that had those units since.
+async fn without_book(
+    ctx: &Ctx,
+    before: &Copy,
+    after: Copy,
+    is_of_this_book: bool,
+) -> Result<News, StoreError> {
+    let now = ctx.clock.now();
+    let others = ctx.store.exits_without_book(&ctx.user, before, now).await?;
     let is_behind = !is_of_this_book && is_settled(before, &after);
-    News {
-        copy: Copy {
-            is_left_behind: before.is_left_behind || is_behind,
-            ..after
-        },
+    let after = Copy {
+        is_left_behind: before.is_left_behind || is_behind,
+        ..after
+    };
+    let late = late(before, after, &others);
+    Ok(News {
+        copy: late.copy,
         book: None,
         next: None,
         alerts: AlertChanges::default(),
-    }
+        others: late.others,
+        beyond: late.beyond,
+    })
 }
 
 fn news(ctx: &Ctx, before: &Copy, copy: Copy, book: &Book, setup: Option<&Setup>) -> News {
@@ -154,6 +173,8 @@ fn news(ctx: &Ctx, before: &Copy, copy: Copy, book: &Book, setup: Option<&Setup>
         copy,
         book: new,
         next,
+        others: Vec::new(),
+        beyond: 0,
     }
 }
 

@@ -6,7 +6,9 @@ use mongodb::ClientSession;
 use tradinx_core::{Book, Copy, Setup};
 
 use crate::alerts::Alert;
-use crate::open::{is_about_units, of_an_earlier_exit, of_the_book, of_the_book_before, News};
+use crate::open::{
+    is_about_units, of_an_earlier_exit, of_the_book, of_the_book_before, of_units_beyond, News,
+};
 
 use super::transaction::Failure;
 use super::Store;
@@ -22,6 +24,16 @@ pub(super) enum Units<'a> {
     Before(&'a Book),
     /// An exit that this book does not know.
     Exit { before: &'a Copy, after: &'a Copy },
+    /// So many that an exit has closed, and that no exit had.
+    Beyond { exit: &'a Copy, units: i64 },
+}
+
+/// An exit that is saved without a book, with the version it was given at.
+#[derive(Clone, Copy)]
+pub(super) struct Bookless<'a> {
+    pub before: &'a Copy,
+    pub after: &'a Copy,
+    pub version: u64,
 }
 
 /// Who saves, and when.
@@ -44,6 +56,7 @@ impl Store {
         let setup_id = match &units {
             Units::Book { book, .. } | Units::Before(book) => &book.setup_id,
             Units::Exit { after, .. } => &after.setup_id,
+            Units::Beyond { exit, .. } => &exit.setup_id,
         };
         let open = self.alerts_about_units(by.user, setup_id, session).await?;
         let changed = match units {
@@ -54,26 +67,48 @@ impl Store {
             }
             Units::Before(book) => of_the_book_before(book, &open),
             Units::Exit { before, after } => of_an_earlier_exit(before, after, &open),
+            Units::Beyond { exit, units } => of_units_beyond(exit, units, &open),
         };
         self.change_each(by.user, &changed, by.write, by.now, session)
             .await?;
         Ok(changed.into_iter().filter(|one| !one.is_over()).collect())
     }
 
-    /// The same for an exit that was saved without a book. One of the book of
-    /// now changes nothing then: its units have left the book before.
-    pub(super) async fn tell_earlier_exit(
+    /// The same for an exit that was saved without a book, and for the `others`
+    /// that its units were taken from. `beyond` are those that none of them had.
+    pub(super) async fn tell_without_book(
         &self,
         by: Writer<'_>,
-        (before, after): (&Copy, &Copy),
-        version: u64,
+        exit: Bookless<'_>,
+        (others, beyond): (&[Bookless<'_>], i64),
         session: &mut ClientSession,
     ) -> Result<Vec<Alert>, Failure> {
+        let mut told = Vec::new();
+        for one in [exit].iter().chain(others) {
+            told.extend(self.tell_earlier_exit(by, *one, session).await?);
+        }
+        if beyond > 0 {
+            let (exit, units) = (exit.after, beyond);
+            let units = Units::Beyond { exit, units };
+            told.extend(self.tell_open_units(by, units, session).await?);
+        }
+        Ok(told)
+    }
+
+    /// One of the book of now changes nothing: its units have left the book
+    /// before.
+    async fn tell_earlier_exit(
+        &self,
+        by: Writer<'_>,
+        exit: Bookless<'_>,
+        session: &mut ClientSession,
+    ) -> Result<Vec<Alert>, Failure> {
+        let (before, after) = (exit.before, exit.after);
         if !is_about_units(before, after) {
             return Ok(Vec::new());
         }
         let book = self.book_row(by.user, &after.setup_id, session).await?;
-        let is_earlier = book.is_none_or(|book| version <= book.began_at);
+        let is_earlier = book.is_none_or(|book| exit.version <= book.began_at);
         if !is_earlier && !after.is_left_behind {
             return Ok(Vec::new());
         }

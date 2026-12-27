@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use tradinx::alerts::{AlertKind, SavedAlert};
 use tradinx::clock::Clock;
@@ -23,6 +24,7 @@ use crate::world::USER;
 /// Far longer than any test works.
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 const HOLDER: &str = "A";
+const EXIT_PATH: &str = "/v1/positions/exit";
 
 type Act = Box<dyn FnOnce(&FakeCirrus) + Send>;
 
@@ -40,9 +42,42 @@ struct Feed {
     lease: Lease,
     /// When another copy of the service takes over.
     lease_ends_at: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
+    /// Who waits first after so many requests to exit is held.
+    hold: Mutex<Option<(usize, Held)>>,
+}
+
+/// Somebody who waits, until the test lets them go.
+#[derive(Clone)]
+pub struct Held {
+    reached: Arc<Semaphore>,
+    let_go: Arc<Semaphore>,
+}
+
+impl Held {
+    pub async fn reached(&self) {
+        in_time(self.reached.acquire()).await.unwrap().forget();
+    }
+
+    pub fn let_go(&self) {
+        self.let_go.add_permits(1);
+    }
 }
 
 impl Feed {
+    async fn hold(&self) {
+        let requests = self.fake.requests();
+        let exits = requests.iter().filter(|row| row.path == EXIT_PATH);
+        let requests = exits.count();
+        let held = {
+            let mut hold = self.hold.lock().unwrap();
+            hold.take_if(|(after, _)| requests >= *after)
+        };
+        if let Some((_, held)) = held {
+            held.reached.add_permits(1);
+            held.let_go.acquire().await.unwrap().forget();
+        }
+    }
+
     async fn bring(&self) {
         let now = self.clock.now();
         let due: Vec<Act> = {
@@ -110,6 +145,7 @@ fn waits_with(desk: &mut Desk, feed: &Arc<Feed>) -> Arc<AtomicBool> {
             if stopped.load(Ordering::SeqCst) {
                 pending::<()>().await;
             }
+            feed.hold().await;
             feed.bring().await;
         }
     });
@@ -142,6 +178,7 @@ impl Room {
             followers,
             is_silent: AtomicBool::new(false),
             acts: Mutex::default(),
+            hold: Mutex::default(),
         });
         let is_stopped = waits_with(&mut desk, &feed);
         *feed.ctx.lock().unwrap() = Some(desk.ctx.clone());
@@ -239,6 +276,18 @@ impl Room {
         self.feed.acts.lock().unwrap().push((at, Box::new(act)));
     }
 
+    /// Whoever waits first after the next request to exit goes on only when the
+    /// test says so.
+    pub fn hold_after_next_exit(&self) -> Held {
+        let held = Held {
+            reached: Arc::new(Semaphore::new(0)),
+            let_go: Arc::new(Semaphore::new(0)),
+        };
+        let next = self.exits().len() + 1;
+        *self.feed.hold.lock().unwrap() = Some((next, held.clone()));
+        held
+    }
+
     /// Runs copies to their end.
     pub async fn run(&self, copies: &[Copy]) -> Vec<Copy> {
         self.desk.renew_lease().await;
@@ -300,7 +349,7 @@ impl Room {
 
     /// The requests that exit positions.
     pub fn exits(&self) -> Vec<Recorded> {
-        self.desk.requests_to("POST", "/v1/positions/exit")
+        self.desk.requests_to("POST", EXIT_PATH)
     }
 
     pub fn refreshes(&self) -> usize {

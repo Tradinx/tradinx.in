@@ -10,15 +10,17 @@
 
 mod behind;
 mod cause;
+mod late;
 #[cfg(test)]
 mod tests;
 mod texts;
 
 use tradinx_core::{open_units, AccountId, Book, Copy, CopyKind, PositionKey, Setup};
 
-pub use behind::{of_an_earlier_exit, of_the_book_before};
+pub use behind::{of_an_earlier_exit, of_the_book_before, of_units_beyond};
 use cause::cause_and_units;
 pub use cause::Cause;
+pub use late::{late, units_left};
 use texts::Place;
 pub use texts::{too_much, units_at};
 
@@ -138,5 +140,6 @@ pub(crate) fn is_about_the_same(one: &Alert, other: &Alert) -> bool {
 /// True when a save that leaves the book as it is can change what is open.
 pub fn is_about_units(before: &Copy, after: &Copy) -> bool {
     let is_exit = matches!(after.kind, CopyKind::Exit { .. });
-    is_exit && (before.state != after.state || before.filled_units != after.filled_units)
+    let units = |copy: &Copy| (copy.filled_units, copy.closed_late);
+    is_exit && (before.state != after.state || units(before) != units(after))
 }

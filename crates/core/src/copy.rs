@@ -98,11 +98,19 @@ pub struct Copy {
     /// Of an exit, the first one first. The place is in the key of the request.
     #[serde(default)]
     pub tries: Vec<ExitTry>,
-    /// True for an exit that had no known result when the account was seen
-    /// without its units. They left the book then, so what is found of it later
-    /// changes only this copy.
+    /// True for an exit that was over, or had no known result, when the account
+    /// was seen without the units of its position. They left the book then, so
+    /// what is found of it later changes no book.
     #[serde(default)]
     pub is_written_off: bool,
+    /// Units that this exit found gone from the account, and that left the book
+    /// with it. Orders that show up later can explain them.
+    #[serde(default)]
+    pub found_gone: i64,
+    /// Of the units that this exit found gone, or that it was for and no book
+    /// has any more, those that a late order of another exit has closed.
+    #[serde(default)]
+    pub closed_late: i64,
     /// Units of an exit that were taken for never placed, because nothing of
     /// them had shown up for too long. Their orders can still do so.
     #[serde(default)]

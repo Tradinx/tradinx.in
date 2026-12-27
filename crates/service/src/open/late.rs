@@ -1,0 +1,87 @@
+//! Whose units an order has closed that shows up after all, when no book has the
+//! units of its exit any more.
+//!
+//! The units were somebody's: another exit of the position has found them gone,
+//! was for them, or is still on its way for them. Each unit is taken from one of
+//! those, and only what nobody had was closed too much.
+
+use tradinx_core::{Copy, CopyState};
+
+/// An exit that has filled more, and the others that its units are taken from.
+pub struct Late {
+    pub copy: Copy,
+    /// Each as it was and as it is now.
+    pub others: Vec<(Copy, Copy)>,
+    /// Units that none of them had.
+    pub beyond: i64,
+}
+
+/// `others` are the exits of the same position whose units are in no book. The
+/// exit has its own units first.
+pub fn late(before: &Copy, after: Copy, others: &[Copy]) -> Late {
+    let new = after.filled_units - before.filled_units;
+    let own = new.min(open_units_of(before));
+    // Its own fills count for what it is for, but not for what it found gone.
+    let is_gone = before.is_written_off || before.found_gone > 0;
+    let copy = Copy {
+        closed_late: before.closed_late + if is_gone { own } else { 0 },
+        ..after
+    };
+    let mut in_order: Vec<&Copy> = others.iter().collect();
+    in_order.sort_by_key(|exit| place_in_line(exit));
+    let start = (new - own, Vec::new());
+    let (beyond, others) = in_order.into_iter().fold(start, |(left, others), exit| {
+        let units = left.min(open_units_of(exit));
+        let taken = (units > 0).then(|| (exit.clone(), with_closed(exit, units)));
+        (left - units, others.into_iter().chain(taken).collect())
+    });
+    Late {
+        copy,
+        others,
+        beyond,
+    }
+}
+
+fn with_closed(exit: &Copy, units: i64) -> Copy {
+    Copy {
+        closed_late: exit.closed_late + units,
+        ..exit.clone()
+    }
+}
+
+/// What is certainly gone or open comes before what an exit may still close
+/// itself.
+fn place_in_line(exit: &Copy) -> u8 {
+    match exit.state {
+        _ if exit.found_gone > 0 => 0,
+        CopyState::Unknown => 3,
+        CopyState::Pending | CopyState::Sent => 2,
+        _ => 1,
+    }
+}
+
+/// Units of an exit that is in no book, which nobody is known to have closed.
+fn open_units_of(exit: &Copy) -> i64 {
+    if exit.is_written_off || exit.found_gone > 0 {
+        return (exit.found_gone - exit.closed_late).max(0);
+    }
+    let is_over = !matches!(
+        exit.state,
+        CopyState::Pending | CopyState::Sent | CopyState::Unknown
+    );
+    match exit.units {
+        _ if is_over && !exit.is_left_behind => 0,
+        // Nobody has worked out how many it is for.
+        0 => i64::MAX,
+        units => units_left(exit, units),
+    }
+}
+
+/// Those of the `units` that an exit is for which nothing has closed.
+pub fn units_left(exit: &Copy, units: i64) -> i64 {
+    (units - exit.filled_units - exit.closed_late).max(0)
+}
+
+#[cfg(test)]
+#[path = "late_tests.rs"]
+mod tests;

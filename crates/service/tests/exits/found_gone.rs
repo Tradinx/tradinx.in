@@ -1,0 +1,273 @@
+//! Orders that show up when their units have left the book already: the account
+//! was seen without them, or an exit of an earlier book had them.
+
+use rust_decimal_macros::dec;
+use tradinx::alerts::AlertKind;
+use tradinx::run::exits::run_copies;
+use tradinx_cirrus::OrderData;
+use tradinx_core::{Copy, CopyState, Side, SkipReason};
+use tradinx_fake_cirrus::{Behaviour, Gate};
+
+use crate::desk::*;
+use crate::endings::turned_on_again;
+use crate::lost::{never_placed, FORGOTTEN};
+use crate::room::*;
+
+const RATE_LIMITED: Behaviour = Behaviour::RefuseTimes {
+    code: "rate_limited",
+    times: 1,
+};
+
+/// F1 holds 75 copied units and `own` of the user. The exit of the copied ones
+/// fills, and nobody knows it.
+async fn filled_unseen(name: &str, own: i64) -> (Room, Copy) {
+    let room = Room::holding(name, &["F1"], 75).await;
+    if own > 0 {
+        room.by_hand("F1", Side::Buy, own);
+        room.tell().await;
+    }
+    room.desk.pass(10).await;
+    room.fake().script(Behaviour::PlaceUnseen);
+    let lost = room.sell("2", 75).await.remove(0);
+    room.fake().leave_out_orders();
+    assert_eq!(end(&lost), (CopyState::Unknown, 75, 0));
+    (room, lost)
+}
+
+async fn settled(room: &Room, lost: &Copy) {
+    room.desk.pass(FORGOTTEN).await;
+    let settled = room.follow_until_known(&lost.id).await;
+    assert_eq!(end(&settled), (CopyState::Rejected, 75, 0));
+}
+
+async fn shows_up(room: &Room, lost: &Copy) {
+    room.fake().show_orders();
+    room.tell().await;
+    room.follow_for(3).await;
+    let found = room.desk.copy(&lost.id).await;
+    assert_eq!(end(&found), (CopyState::Copied, 75, 75));
+}
+
+/// The next exit found nothing in the account, because the lost one had filled.
+#[tokio::test]
+async fn an_order_that_explains_an_empty_account_was_not_too_much() {
+    let (room, lost) = filled_unseen("gone_explained", 0).await;
+    settled(&room, &lost).await;
+    room.follow_to_the_end().await;
+    assert_eq!((room.sold("F1"), room.desk.held("F1").await), (75, 0));
+
+    shows_up(&room, &lost).await;
+
+    assert!(room.alerts().await.is_empty());
+    assert_eq!(room.desk.held("F1").await, 0);
+}
+
+#[tokio::test]
+async fn an_order_from_before_the_account_was_empty_takes_no_new_units() {
+    let (room, lost) = filled_unseen("gone_bought", 0).await;
+    settled(&room, &lost).await;
+    room.follow_to_the_end().await;
+    let bought = room.desk.lead("3", Side::Buy, 75).await;
+    room.run(&bought).await;
+    room.tell().await;
+    assert_eq!(room.desk.held("F1").await, 75);
+
+    shows_up(&room, &lost).await;
+
+    assert_eq!(room.desk.held("F1").await, 75);
+    assert!(room.alerts().await.is_empty());
+    room.desk.pass(10).await;
+    room.sell("4", 75).await;
+    assert_eq!((room.sold("F1"), room.position("F1")), (150, 0));
+    assert_eq!(room.desk.held("F1").await, 0);
+    assert!(room.alerts().await.is_empty());
+}
+
+/// Two exits of the same 75 units have filled, and the account is empty. Only 75
+/// of the 150 are explained by that.
+#[tokio::test]
+async fn an_empty_account_explains_only_the_units_that_were_copied() {
+    let (room, first) = filled_unseen("gone_twice", 75).await;
+    let requests = room.exits().len();
+    room.fake().script(Behaviour::PlaceUnseen);
+    settled(&room, &first).await;
+    room.follow_to_the_end().await;
+    assert!(room.exits().len() > requests);
+    let second = room.desk.copy(&format!("{}:next", first.id)).await;
+    assert_eq!(end(&second), (CopyState::Unknown, 75, 0));
+    room.fake().leave_out_orders();
+    settled(&room, &second).await;
+    room.follow_to_the_end().await;
+    assert_eq!((room.position("F1"), room.desk.held("F1").await), (0, 0));
+    assert!(room.alerts().await.is_empty());
+
+    shows_up(&room, &first).await;
+
+    let second = room.desk.copy(&second.id).await;
+    assert_eq!(end(&second), (CopyState::Copied, 75, 75));
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    assert!(text.contains("75 units of I1 in account F1"), "{text}");
+    assert_eq!(room.alerts().await[0].count, 1);
+}
+
+/// The first order of the exit was cancelled, and the next try finds nothing. So
+/// it was that order, and the broker says so later.
+#[tokio::test]
+async fn an_exit_that_found_nothing_takes_no_new_units_itself() {
+    let room = Room::holding("gone_itself", &["F1"], 75).await;
+    room.fake().script(Behaviour::RestUnfilled);
+    room.after(9, |fake| {
+        let product = key(INSTRUMENT).product;
+        fake.lead_fill("F1", INSTRUMENT, product, Side::Sell, 75, PRICE);
+    });
+    let exit = room.sell("2", 75).await.remove(0);
+    assert_eq!(exit.reason, Some(SkipReason::AlreadyFlat));
+    let bought = room.desk.lead("3", Side::Buy, 75).await;
+    room.run(&bought).await;
+
+    room.fake().fill_after_cancel(&exit.tries[0].order_tags[0]);
+    room.tell().await;
+    room.follow_for(3).await;
+
+    let exit = room.desk.copy(&exit.id).await;
+    assert_eq!(end(&exit), (CopyState::Copied, 75, 75));
+    assert_eq!(room.desk.held("F1").await, 75);
+    assert!(room.alerts().await.is_empty());
+}
+
+/// Its units were counted before the account was seen empty.
+#[tokio::test]
+async fn a_late_price_still_corrects_the_result_once_the_account_is_empty() {
+    let room = Room::holding("gone_price", &["F1"], 150).await;
+    let sold = room.sell("2", 75).await.remove(0);
+    room.by_hand("F1", Side::Sell, 75);
+    room.tell().await;
+    room.desk.pass(10).await;
+    let last = room.sell("3", 75).await.remove(0);
+    assert_eq!(last.reason, Some(SkipReason::AlreadyFlat));
+    let result = async || room.desk.book().await.held.remove(0).realised_today;
+    let before = result().await;
+    let mut rows = room.desk.rows("F1").await.into_iter();
+    let is_its = |row: &OrderData| row.order_tag == sold.tries[0].order_tags[0];
+    let row = rows.find(is_its).unwrap();
+
+    let dearer = sold.average_price.unwrap() + dec!(1);
+    let row = OrderData {
+        average_price: Some(dearer),
+        broker_updated_at: row
+            .broker_updated_at
+            .map(|at| at + chrono::TimeDelta::seconds(1)),
+        ..row
+    };
+    room.desk.update("F1", row).await;
+
+    assert_eq!(result().await - before, dec!(75));
+}
+
+/// The user has 75 of their own. The next exit was refused once and waits when
+/// the setup is turned on again.
+async fn next_exit_waits(name: &str, answer: Behaviour) -> (Room, Copy, Held) {
+    let (room, lost) = filled_unseen(name, 75).await;
+    room.fake().script(answer);
+    let held = room.hold_after_next_exit();
+    settled(&room, &lost).await;
+    held.reached().await;
+    room.fake().clear_script();
+    turned_on_again(&room, 75).await;
+    (room, lost, held)
+}
+
+async fn only_the_copied_units_were_sold(room: &Room) {
+    assert_eq!((room.sold("F1"), room.position("F1")), (75, 75));
+    let alerts = room.alerts().await;
+    assert!(alerts.is_empty(), "{alerts:?}");
+}
+
+#[tokio::test]
+async fn an_order_exits_what_the_next_exit_has_left_behind() {
+    let (room, lost, held) = next_exit_waits("gone_next_ended", RATE_LIMITED).await;
+    held.let_go();
+    room.follow_to_the_end().await;
+    let next = room.desk.copy(&format!("{}:next", lost.id)).await;
+    assert_eq!(next.reason, Some(SkipReason::TurnedOnAgain));
+    let text = room.text_of(AlertKind::LeftBehind).await;
+    assert!(text.contains(" 75 units of I1 in account F1"), "{text}");
+
+    shows_up(&room, &lost).await;
+
+    only_the_copied_units_were_sold(&room).await;
+}
+
+#[tokio::test]
+async fn an_order_exits_what_the_next_exit_is_still_on_its_way_for() {
+    let (room, lost, held) = next_exit_waits("gone_next_runs", RATE_LIMITED).await;
+
+    shows_up(&room, &lost).await;
+    assert!(room.alerts().await.is_empty());
+    held.let_go();
+    room.follow_to_the_end().await;
+
+    let next = room.desk.copy(&format!("{}:next", lost.id)).await;
+    assert_eq!(next.reason, Some(SkipReason::TurnedOnAgain));
+    only_the_copied_units_were_sold(&room).await;
+}
+
+/// Nobody has answered the request of the next exit, and it never reached the
+/// broker. When it was repeated now, it would sell what the user has bought.
+#[tokio::test]
+async fn an_exit_of_an_earlier_book_is_not_repeated_once_its_units_are_sold() {
+    let (room, lost, held) = next_exit_waits("gone_next_repeats", never_placed()).await;
+
+    shows_up(&room, &lost).await;
+    held.let_go();
+    room.follow_to_the_end().await;
+
+    only_the_copied_units_were_sold(&room).await;
+}
+
+/// The setup is turned on again while an exit asks, and the account is empty.
+/// This is the exit.
+async fn flat_after_turning_on(room: &Room, copies: &[Copy]) -> Copy {
+    let gate = Gate::new();
+    room.fake().script(Behaviour::HoldAnswer(gate.clone()));
+    let running = run_copies(&room.desk.ctx, copies);
+    gate.reached().await;
+    turned_on_again(room, 75).await;
+    gate.open();
+    in_time(running).await.remove(0)
+}
+
+#[tokio::test]
+async fn units_that_are_gone_are_not_left_behind_by_an_earlier_book() {
+    let room = Room::holding("gone_behind", &["F1"], 75).await;
+    room.by_hand("F1", Side::Sell, 75);
+    room.tell().await;
+    room.desk.pass(10).await;
+    let copies = room.desk.lead("2", Side::Sell, 75).await;
+
+    let exit = flat_after_turning_on(&room, &copies).await;
+
+    assert_eq!(room.exits().len(), 1);
+    assert_eq!(end(&exit), (CopyState::Skipped, 75, 0));
+    assert_eq!(exit.reason, Some(SkipReason::AlreadyFlat));
+    assert!(room.alerts().await.is_empty());
+}
+
+/// The exit that finds the account empty is of an earlier book, and the lost one
+/// is why.
+#[tokio::test]
+async fn an_order_explains_what_an_exit_of_an_earlier_book_has_found_gone() {
+    let (room, lost) = filled_unseen("gone_behind_found", 0).await;
+    let gate = Gate::new();
+    room.fake().script(Behaviour::HoldAnswer(gate.clone()));
+    settled(&room, &lost).await;
+    gate.reached().await;
+    turned_on_again(&room, 75).await;
+    gate.open();
+    room.follow_to_the_end().await;
+    assert!(room.alerts().await.is_empty());
+
+    shows_up(&room, &lost).await;
+
+    assert!(room.alerts().await.is_empty());
+}

@@ -3,8 +3,8 @@
 
 use mongodb::bson::doc;
 use tradinx::alerts::{Alert, AlertKind};
-use tradinx::store::{CopyChange, Lease, Saved, Store};
-use tradinx_core::{Book, Copy, CopyState, Step};
+use tradinx::store::{CopyChange, Lease, Saved, Store, StoreError};
+use tradinx_core::{Book, Copy, CopyKind, CopyState, Share, Step};
 
 use crate::copies::{counted, filled, with_copies};
 use crate::mongo::TestDb;
@@ -146,32 +146,165 @@ async fn a_change_that_was_saved_before_raises_nothing() {
     assert_eq!(save_it().await, Ok(vec![]));
 }
 
+fn as_exit(copy: &Copy) -> Copy {
+    let share = Share {
+        parts: Vec::new(),
+        is_flat: true,
+    };
+    Copy {
+        kind: CopyKind::Exit { share },
+        ..copy.clone()
+    }
+}
+
+/// The first copy of the step as an exit in this state.
+async fn in_state(db: &TestDb, lease: &Lease, exit: &Copy, state: CopyState) -> Copy {
+    let after = Copy {
+        state,
+        ..as_exit(exit)
+    };
+    let saved = db.store.save_copy(lease, USER, exit, &after, None).await;
+    saved.unwrap();
+    after
+}
+
+async fn saved(db: &TestDb, copy: &Copy) -> Copy {
+    db.store.copy(USER, &copy.id).await.unwrap().unwrap()
+}
+
+/// Also those that ended long ago: their orders can fill all the same. One that
+/// is not worked out yet can be for units that are copied later.
 #[tokio::test]
-async fn lost_exits_are_written_off_with_the_book_or_not_at_all() {
-    let (db, lease, book, copies) = with_copies("open_written_off").await;
-    let store = &db.store;
+async fn exits_are_written_off_with_the_book_or_not_at_all() {
+    let states = [
+        (CopyState::Unknown, true),
+        (CopyState::Rejected, true),
+        (CopyState::PartlyCopied, true),
+        (CopyState::Pending, false),
+        (CopyState::Sent, false),
+    ];
+    for (state, is_over) in states {
+        let (db, lease, book, copies) = with_copies(&format!("open_off_{state:?}")).await;
+        let exit = in_state(&db, &lease, &copies[0], state).await;
+        let after = Copy {
+            state: CopyState::Skipped,
+            ..copies[1].clone()
+        };
+        let old = Book {
+            version: book.version - 1,
+            ..book.clone()
+        };
+        for (book, is_saved) in [(&old, false), (&book, true)] {
+            let change = CopyChange {
+                book: Some(book),
+                is_write_off: true,
+                ..CopyChange::new(&copies[1], &after)
+            };
+            let result = db.store.save_change(&lease, USER, &change).await;
+            assert_eq!(result.is_ok(), is_saved);
+            let wanted = Copy {
+                is_written_off: is_saved && is_over,
+                ..exit.clone()
+            };
+            assert_eq!(saved(&db, &exit).await, wanted);
+        }
+    }
+}
+
+/// The alerts about an exit of an earlier book need to know what it was for.
+#[tokio::test]
+async fn an_exit_of_an_earlier_book_is_not_written_off_with_this_one() {
+    let (db, lease, book, copies) = with_copies("open_off_earlier").await;
+    let lost = in_state(&db, &lease, &copies[0], CopyState::Unknown).await;
+    let (setup, new) = (running(), with_order(&empty_book("S1"), 10));
+    let begun = db
+        .store
+        .create_book(&lease, USER, &setup, Some(book.version), &new);
+    let book = begun.await.unwrap().book;
     let after = Copy {
         state: CopyState::Skipped,
         ..copies[1].clone()
     };
-    let lost = [copies[0].id.clone()];
-    let old = Book {
-        version: book.version - 1,
-        ..book.clone()
+    let change = CopyChange {
+        book: Some(&book),
+        is_write_off: true,
+        ..CopyChange::new(&copies[1], &after)
     };
-    for (book, is_saved) in [(&old, false), (&book, true)] {
+    db.store.save_change(&lease, USER, &change).await.unwrap();
+    assert_eq!(saved(&db, &lost).await, lost);
+}
+
+/// What a late order has closed is saved with the exit that had the units.
+#[tokio::test]
+async fn others_change_with_an_exit_or_nothing_does() {
+    let (db, lease, _, copies) = with_copies("open_others").await;
+    let (exit, late) = (&copies[1], filled(&copies[1], 10));
+    let closed = |closed_late| Copy {
+        closed_late,
+        ..copies[0].clone()
+    };
+    for (known, is_saved) in [(closed(5), false), (closed(0), true)] {
         let change = CopyChange {
-            book: Some(book),
-            written_off: &lost,
-            ..CopyChange::new(&copies[1], &after)
+            others: &[(known, closed(10))],
+            beyond: 3,
+            ..CopyChange::new(exit, &late)
         };
-        let saved = store.save_change(&lease, USER, &change).await;
-        assert_eq!(saved.is_ok(), is_saved);
-        let lost = store.copy(USER, &lost[0]).await.unwrap().unwrap();
-        let wanted = Copy {
-            is_written_off: is_saved,
-            ..copies[0].clone()
+        let result = db.store.save_change(&lease, USER, &change).await;
+        let raised = result.map(|raised| raised[0].kind);
+        let wanted = match is_saved {
+            true => Ok(AlertKind::ExitedTooMuch),
+            false => Err(StoreError::Conflict),
         };
-        assert_eq!(lost, wanted);
+        assert_eq!(raised, wanted);
+        let other = saved(&db, &copies[0]).await;
+        assert_eq!(other, closed(if is_saved { 10 } else { 0 }));
+        assert_eq!(saved(&db, exit).await == late, is_saved);
     }
+}
+
+/// Those that found units gone, and those of an earlier book.
+#[tokio::test]
+async fn exits_whose_units_are_in_no_book_are_found() {
+    let (db, lease, book, copies) = with_copies("open_bookless").await;
+    let store = &db.store;
+    let of = |id: &str| Copy {
+        id: id.into(),
+        ..copies[0].clone()
+    };
+    let found = async |of: Copy, at| {
+        let found = store.exits_without_book(USER, &of, at).await.unwrap();
+        found.into_iter().map(|copy| copy.id).collect::<Vec<_>>()
+    };
+    let (this, none) = (copies[0].id.clone(), Vec::<String>::new());
+    assert_eq!(found(of("X"), now()).await, none, "the book has them");
+
+    let gone = Copy {
+        found_gone: 5,
+        ..as_exit(&copies[0])
+    };
+    let saved = store.save_copy(&lease, USER, &copies[0], &gone, None);
+    saved.await.unwrap();
+    assert_eq!(found(of("X"), now()).await, std::slice::from_ref(&this));
+    let usual = as_exit(&copies[0]);
+    let saved = store.save_copy(&lease, USER, &gone, &usual, None);
+    saved.await.unwrap();
+    assert_eq!(found(of("X"), now()).await, none);
+    let (setup, new) = (running(), with_order(&empty_book("S1"), 10));
+    let begun = store.create_book(&lease, USER, &setup, Some(book.version), &new);
+    begun.await.unwrap();
+    assert_eq!(found(of("X"), now()).await, std::slice::from_ref(&this));
+
+    assert_eq!(found(of(&this), now()).await, none, "it is the exit itself");
+    let elsewhere = Copy {
+        follower: account("G"),
+        ..of("X")
+    };
+    assert_eq!(found(elsewhere, now()).await, none);
+    let other = Copy {
+        key: key("I9"),
+        ..of("X")
+    };
+    assert_eq!(found(other, now()).await, none);
+    let tomorrow = now() + chrono::TimeDelta::days(1);
+    assert_eq!(found(of("X"), tomorrow).await, none);
 }

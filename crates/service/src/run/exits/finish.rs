@@ -9,7 +9,7 @@ use tradinx_core::{
 use super::super::entries::save::Tries;
 use super::super::Ctx;
 use super::count::count_exit;
-use super::ending::{ended, ended_without_book, is_exiting, is_seen_as_now, Ending};
+use super::ending::{ended_in_book, ended_without_book, is_exiting, is_seen_as_now, Ending};
 use super::told::at_the_end;
 use crate::store::{CopyChange, StoreError};
 
@@ -59,14 +59,11 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
     if book.as_ref().is_some_and(is_outdated) {
         return Ok(Finished::LookAgain);
     }
-    let after = match book.is_some() {
-        true => ended(copy, ending),
-        false => ended_without_book(copy, ending),
+    let after = match &book {
+        Some(book) => ended_in_book(copy, ending, book),
+        None => ended_without_book(copy, ending),
     };
-    let written_off = match &book {
-        Some(book) if ending.are_units_gone() => in_doubt(book, copy),
-        _ => Vec::new(),
-    };
+    let is_write_off = book.is_some() && ending.are_units_gone();
     let (book, next) = match book {
         Some(book) => next_of(ctx, copy, ending, book, setup.as_ref()),
         None => (None, None),
@@ -79,19 +76,12 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
         exit: next.as_ref(),
         alerts: Some(&alerts),
         cause: cause.as_ref(),
-        written_off: &written_off,
+        is_write_off,
         ..CopyChange::new(copy, &after)
     };
     ctx.save(&change).await?;
     alerts.raised.iter().for_each(|alert| ctx.tell(alert));
     Ok(Finished::Ended(next.map(Box::new)))
-}
-
-/// The exits of this position that nobody knows the end of.
-fn in_doubt(book: &Book, copy: &Copy) -> Vec<String> {
-    let rows = book.in_doubt.iter();
-    let own = rows.filter(|row| row.account == copy.follower && row.key == copy.key);
-    own.map(|row| row.copy_id.clone()).collect()
 }
 
 /// The book after this exit, and what is due by then. An exit that failed
