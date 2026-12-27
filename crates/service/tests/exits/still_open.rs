@@ -2,7 +2,7 @@
 //! why it was empty, and what they fill then closes units that came later.
 
 use tradinx::alerts::AlertKind;
-use tradinx::run::exits::run_copies;
+use tradinx::run::exits::{follow_exits, run_copies};
 use tradinx_cirrus::OrderData;
 use tradinx_core::{Copy, CopyState, Side, SkipReason};
 use tradinx_fake_cirrus::{Behaviour, FakeOrder, Gate};
@@ -113,6 +113,26 @@ async fn an_order_that_was_seen_open_is_remembered_after_a_restart() {
     heard(&room).await;
     room.restart();
     the_units_of_the_user_stay(&room).await;
+}
+
+/// The feed is down, so only the order book tells that it has filled.
+#[tokio::test]
+async fn an_open_order_is_looked_at_while_the_feed_is_down() {
+    let (room, lost) = resting_unseen("rests_no_feed").await;
+    room.fake().show_orders();
+    heard(&room).await;
+    assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
+    room.lose_feed();
+    room.fake().fill(&old_order(&room).order_tag, 75);
+
+    room.desk.pass(60).await;
+    room.desk.renew_lease().await;
+    for _ in 0..3 {
+        follow_exits(&room.desk.ctx, &lost.follower, false).await;
+    }
+
+    assert_eq!(room.desk.held("F1").await, 0);
+    assert_eq!(room.alert_kinds().await, [AlertKind::ExitedTooMuch]);
 }
 
 /// F1 holds 150. The order for 75 of them rests, and the broker does not cancel

@@ -76,18 +76,18 @@ async fn an_order_from_before_the_account_was_empty_takes_no_new_units() {
     let (room, lost) = filled_unseen("gone_bought", 0).await;
     settled(&room, &lost).await;
     room.follow_to_the_end().await;
-    let bought = room.desk.lead("3", Side::Buy, 75).await;
+    let bought = room.desk.lead("3", Side::Buy, 150).await;
     room.run(&bought).await;
     room.tell().await;
-    assert_eq!(room.desk.held("F1").await, 75);
+    assert_eq!(room.desk.held("F1").await, 150);
 
     shows_up(&room, &lost).await;
 
-    assert_eq!(room.desk.held("F1").await, 75);
+    assert_eq!(room.desk.held("F1").await, 150);
     told_as_unclear(&room, 75).await;
     room.desk.pass(10).await;
-    room.sell("4", 75).await;
-    assert_eq!((room.sold("F1"), room.position("F1")), (150, 0));
+    room.sell("4", 150).await;
+    assert_eq!((room.sold("F1"), room.position("F1")), (225, 0));
     assert_eq!(room.desk.held("F1").await, 0);
     told_as_unclear(&room, 75).await;
 }
@@ -318,18 +318,15 @@ async fn an_empty_account_has_nothing_left_behind_whichever_exit_finds_it() {
     assert_eq!(room.alert_kinds().await, []);
 }
 
-/// The units that the lost exit was for were left behind, and later the account
-/// was empty. So its order may have closed what was bought after that.
-#[tokio::test]
-async fn an_order_of_units_that_are_not_left_behind_any_more_is_told() {
-    let (room, lost) = filled_unseen("gone_since", 0).await;
-    turned_on_again(&room, 75).await;
-    settled(&room, &lost).await;
+/// F1 has copied and exited 75 more since the setup was turned on again, and the
+/// exit found nothing: the user had sold all of the position. Then F1 copies
+/// another 75.
+async fn emptied_and_bought_again(room: &Room) {
     room.text_of(AlertKind::LeftBehind).await;
     let bought = room.desk.lead("3", Side::Buy, 75).await;
     room.run(&bought).await;
     room.tell_apart().await;
-    room.by_hand("F1", Side::Sell, 75);
+    room.by_hand("F1", Side::Sell, room.position("F1"));
     room.tell().await;
     room.desk.pass(10).await;
     let flat = room.sell("4", 75).await.remove(0);
@@ -339,11 +336,59 @@ async fn an_order_of_units_that_are_not_left_behind_any_more_is_told() {
     room.run(&bought).await;
     room.tell().await;
     assert_eq!(room.desk.held("F1").await, 75);
+}
+
+/// The units that the lost exit was for were left behind, and later the account
+/// was empty. So its order may have closed what was bought after that.
+#[tokio::test]
+async fn an_order_of_units_that_are_not_left_behind_any_more_is_told() {
+    let (room, lost) = filled_unseen("gone_since", 0).await;
+    turned_on_again(&room, 75).await;
+    settled(&room, &lost).await;
+    emptied_and_bought_again(&room).await;
 
     shows_up(&room, &lost).await;
 
     assert_eq!(room.desk.held("F1").await, 75);
     told_as_unclear(&room, 75).await;
+}
+
+/// The same when the next exit had left them behind.
+#[tokio::test]
+async fn an_order_of_units_that_the_next_exit_had_left_behind_is_told() {
+    let (room, lost, held) = next_exit_waits("gone_next_since", RATE_LIMITED).await;
+    held.let_go();
+    room.follow_to_the_end().await;
+    emptied_and_bought_again(&room).await;
+
+    shows_up(&room, &lost).await;
+
+    assert_eq!(room.desk.held("F1").await, 75);
+    told_as_unclear(&room, 75).await;
+}
+
+/// The alert says that they are still there, so it was those that the order has
+/// closed and not what was bought since.
+#[tokio::test]
+async fn an_order_of_units_that_are_still_left_behind_is_clear() {
+    let (own, first) = filled_unseen("gone_told", 75).await;
+    turned_on_again(&own, 75).await;
+    settled(&own, &first).await;
+    let (others, second, held) = next_exit_waits("gone_next_told", RATE_LIMITED).await;
+    held.let_go();
+    others.follow_to_the_end().await;
+    for (room, lost) in [(own, first), (others, second)] {
+        room.text_of(AlertKind::LeftBehind).await;
+        let bought = room.desk.lead("3", Side::Buy, 75).await;
+        room.run(&bought).await;
+        room.tell().await;
+        assert_eq!(room.desk.held("F1").await, 75);
+
+        shows_up(&room, &lost).await;
+
+        assert_eq!((room.sold("F1"), room.position("F1")), (75, 150));
+        assert_eq!(room.alert_kinds().await, []);
+    }
 }
 
 /// The next exit was refused once, or has no answer, and waits when the order of
