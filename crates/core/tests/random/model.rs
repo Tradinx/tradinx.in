@@ -127,6 +127,8 @@ pub struct Model {
     leads: BTreeMap<PositionKey, Lead>,
     seen: BTreeMap<String, i64>,
     done: BTreeSet<String>,
+    /// Lead orders that have closed something of the lead.
+    closing: BTreeSet<String>,
     rows: BTreeMap<Id, Row>,
     /// Exits that are not settled, by copy ID.
     open: BTreeMap<String, (Id, Close)>,
@@ -176,6 +178,7 @@ impl Model {
             leads: leads.collect(),
             seen: BTreeMap::new(),
             done: BTreeSet::new(),
+            closing: BTreeSet::new(),
             rows: BTreeMap::new(),
             open: BTreeMap::new(),
             entries: BTreeMap::new(),
@@ -295,6 +298,10 @@ impl Model {
             (is_against && left < then).then(|| (order.clone(), (then - left, then)))
         });
         let side = -update.side.sign();
+        let has_closed = new > 0 && is_against;
+        if has_closed {
+            self.closing.insert(order.clone());
+        }
         Change {
             close: Close {
                 order: order.clone(),
@@ -303,7 +310,7 @@ impl Model {
                 is_full: lead.held_side() != side,
             },
             has_filled: new > 0,
-            has_closed: new > 0 && is_against,
+            has_closed,
             is_ending: update.state.is_final() && self.done.insert(order),
             lead_before: before.held_side(),
             lead: lead.held_side(),
@@ -370,7 +377,10 @@ impl Model {
         prop_assert!(!is_owing, "owes {}, but has no exit", row.owed());
         let order = &change.close.order;
         let is_first = row.took.contains(order) && !row.exited.contains(order);
-        let is_end = change.is_ending && !change.has_filled && is_against;
+        // An exit of an order that only opened was for what was left behind. When
+        // it fails, the end of the order gives no other one.
+        let is_closing = self.closing.contains(order);
+        let is_end = change.is_ending && !change.has_filled && is_against && is_closing;
         prop_assert!(!is_end || !is_first || is_leaving, "no exit at the end");
         Ok(())
     }

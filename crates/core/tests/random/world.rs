@@ -327,7 +327,8 @@ impl World {
         }
         self.model.compare(&self.book)?;
         let id = (copy.follower, copy.key);
-        if is_exit && self.owing.remove(&id) {
+        // What is due by then follows every exit that did not fail.
+        if is_exit && (self.owing.remove(&id) || units == sent) {
             self.catch_up(id)?;
         }
         Ok((sent > 0).then_some(units))

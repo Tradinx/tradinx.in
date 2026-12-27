@@ -12,7 +12,7 @@ use rust_decimal_macros::dec;
 use tradinx_core::{
     catch_up, on_copy_ended, on_exit_dropped, on_exit_failed, on_exit_unknown, on_late_fill,
     on_units_gone, open_units, owed_units, plan_exit, units_due, units_too_many, Book, CatchUp,
-    Copy, LeadOrder, OpenUnits, Setup, Side,
+    Copy, CopyKind, LeadOrder, OpenUnits, Setup, SetupState, Side,
 };
 use Side::{Buy, Sell};
 
@@ -345,4 +345,37 @@ fn a_lost_exit_before_the_lot_stays_in_doubt_once_the_lot_is_sold() {
     assert_eq!(found.held[0].shares, normal.held[0].shares);
     // And when it was never placed, it still goes.
     assert_eq!(open(&on_copy_ended(&book, &first.id)).left, 75);
+}
+
+/// The lead leaves while copying is off, and turns with an order that only
+/// opens. The exit for the lot that F still holds fails. The end of that order
+/// asks for no other one, but the lot stays open and goes with the next order.
+#[test]
+fn a_lot_left_behind_is_not_asked_for_again_when_an_opening_order_ends() {
+    let off = Setup {
+        state: SetupState::Off,
+        ..a_third()
+    };
+    let book = run(&lead_holds(0), &a_third(), &[lots("A", Buy, 3)]);
+    let (book, exit) = sold(&book, "B");
+    assert_eq!((exit.units, held_by_f(&book)), (75, 75));
+    let book = on_exit_failed(&book, &exit);
+    let book = step(&book, &off, &lots("C", Sell, 2)).book;
+    let opening = LeadOrder {
+        lot_size: LOT,
+        ..order("D", Sell, LOT)
+    };
+    let turned = step(&book, &a_third(), &opening);
+    let (book, exit) = planned(&turned.book, &turned.copies[0]);
+    assert_eq!(exit.units, 75);
+    let book = on_exit_failed(&book, &exit);
+
+    let end = step(&book, &a_third(), &ended(opening));
+
+    let is_exit = |copy: &&Copy| matches!(copy.kind, CopyKind::Exit { .. });
+    assert_eq!(end.copies.iter().find(is_exit), None);
+    assert_eq!((open(&end.book).left, owed(&end.book)), (75, 75));
+    let (book, exit) = sold(&end.book, "E");
+    assert_eq!(exit.units, 75);
+    assert_eq!(held_by_f(&filled(&book, &exit)), 0);
 }

@@ -180,8 +180,14 @@ impl Position {
     }
 
     /// The lead closed something, and there is an exit for it, or nothing to
-    /// exit.
-    pub fn take(&mut self, closes: &Closes) {
+    /// exit. When it has left the side with that, nothing is asked for any more.
+    /// That goes for the other side too, which was sold before the lead did.
+    pub fn take(&mut self, closes: &Closes, has_left: bool) {
+        if has_left {
+            self.asked.clear();
+            self.filled.clear();
+            return;
+        }
         for (id, (closed, before)) in closes {
             if let Some(units) = self.asked.get_mut(id) {
                 *units = *units * Decimal::from(before - closed) / Decimal::from(*before);
@@ -199,10 +205,7 @@ impl Position {
         let is_all = is_flat && self.net.signum() != side.sign();
         let has_closed =
             is_all && !self.asked.is_empty() || closes.keys().any(|id| self.asked.contains_key(id));
-        self.take(&closes);
-        if is_all {
-            self.asked.clear();
-        }
+        self.take(&closes, is_all);
         let doubted: i64 = self.lost_against().iter().map(|(_, units)| *units).sum();
         let free = (self.against(side) - doubted).max(0);
         let is_free = |due: &&Due| due.by.is_none();

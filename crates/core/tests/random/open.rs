@@ -167,6 +167,7 @@ impl World {
         let lead = self.leads.get_mut(key_id).unwrap();
         let before = lead.net;
         let closed = lead.trade(id, side.sign() * units);
+        let is_flat = lead.net * side.sign() >= 0;
         for ((follower, _), position) in self.positions.iter_mut().filter(|(at, _)| at.1 == key_id)
         {
             let exits = step
@@ -180,7 +181,7 @@ impl World {
             position.has_missed |= is_alone && !is_copying;
             position.is_between = position.is_waiting() && (position.is_between || is_alone);
             if is_alone && (is_copying || position.against(side) == 0) {
-                position.take(&closed);
+                position.take(&closed, is_flat && position.net == 0);
             }
         }
         for copy in step.copies {

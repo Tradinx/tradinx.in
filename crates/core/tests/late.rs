@@ -6,8 +6,9 @@ use common::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    catch_up, on_copy_ended, on_late_fill, plan_exit, Book, CatchUp, Copy, CopyKind, CopyState,
-    Follower, FollowerState, HoldsLess, LateFill, PositionKey, Setup, SetupState, Share, Side,
+    catch_up, on_copy_ended, on_exit_failed, on_late_fill, on_units_gone, plan_exit, Book, CatchUp,
+    Copy, CopyKind, CopyState, Follower, FollowerState, HoldsLess, LateFill, PositionKey, Setup,
+    SetupState, Share, Side,
 };
 use Side::{Buy, Sell};
 
@@ -348,4 +349,40 @@ fn a_late_fill_that_crosses_nothing_is_no_loss() {
     let (book, entry) = given_up(100);
     assert_eq!(late_fill(&book, &entry, 100).holds_less, None);
     assert_eq!(late_fill(&book, &entry, 0).holds_less, None);
+}
+
+/// The exit of the units on the old side fails, and they leave the account some
+/// other way. The lead is flat before the entry for the new side has filled. So
+/// the next exit is for the wrong side, and its end leads to the right one.
+#[test]
+fn an_exit_that_comes_too_late_for_its_side_leads_to_one_for_the_other() {
+    let setup = one_to_one();
+    let book = run(&lead_holds(0), &setup, &[ended(order("A", Side::Buy, 75))]);
+    let turned = step(&book, &setup, &ended(order("B", Side::Sell, 225)));
+    let [exit, entry] = &turned.copies[..] else {
+        panic!("{:?}", turned.copies);
+    };
+    let (book, units) = plan_exit(&turned.book, exit);
+    assert_eq!(units, 75);
+    let book = on_exit_failed(&book, exit);
+    let back = step(&book, &setup, &ended(order("C", Side::Buy, 150)));
+    let [old] = &back.copies[..] else {
+        panic!("{:?}", back.copies);
+    };
+    let book = on_units_gone(&back.book, &account("F"), &key("I1"), 0);
+    let book = settle(&book, entry);
+    assert_eq!((held_by_f(&book), old.side), (-150, Side::Sell));
+
+    let (book, units) = plan_exit(&book, old);
+    let book = on_copy_ended(&book, &old.id);
+
+    assert_eq!(units, 0);
+    let next = catch_up(&book, &setup, &account("F"), &key("I1"), "next", now());
+    let CatchUp::Exit(next) = next else {
+        panic!("{next:?}");
+    };
+    assert_eq!(
+        (next.1.side, plan_exit(&next.0, &next.1).1),
+        (Side::Buy, 150)
+    );
 }
