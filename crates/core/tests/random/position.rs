@@ -422,7 +422,8 @@ impl Position {
     }
 
     /// Of `units` the exit's own go first. `others` more were not planned: then
-    /// those go first that no other exit has.
+    /// those go first that no other exit has, and then
+    /// those of the exit that was lost last.
     fn take_due(&mut self, id: &str, units: i64, others: i64) {
         let is_own = |due: &Due| due.by.as_deref() == Some(id);
         let mut left = units - others;
@@ -430,7 +431,12 @@ impl Position {
             left -= due.take(left);
         }
         let mut left = others;
-        self.due.sort_by_key(|due| due.by.is_some());
+        let lost: Vec<&str> = self.lost.iter().map(|lost| lost.id.as_str()).collect();
+        self.due.sort_by_key(|due| {
+            let by = due.by.as_deref()?;
+            let place = lost.iter().rev().position(|lost| *lost == by);
+            Some(place.unwrap_or(lost.len()))
+        });
         for due in &mut self.due {
             left -= due.take(left);
         }

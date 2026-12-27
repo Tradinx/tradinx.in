@@ -254,3 +254,15 @@ fn a_lot_that_another_order_has_closed_is_not_due_for_the_one_in_doubt() {
 
     assert_eq!(due(&closed_by_another(&book)), [(0, 0)]);
 }
+
+#[test]
+fn no_more_is_due_of_an_exit_than_it_has_units() {
+    let lost = [
+        ("first", 150, 0, 0),
+        ("second", LOT, LOT, 0),
+        ("third", LOT, LOT, 0),
+    ];
+    let book = with_a_lot_due(150, &lost);
+
+    assert_eq!(due(&on_copy_ended(&book, "first")), [(LOT, 0), (LOT, 0)]);
+}
