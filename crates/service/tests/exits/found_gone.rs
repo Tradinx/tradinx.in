@@ -345,3 +345,27 @@ async fn an_order_of_units_that_are_not_left_behind_any_more_is_told() {
     assert_eq!(room.desk.held("F1").await, 75);
     told_as_unclear(&room, 75).await;
 }
+
+/// The next exit was refused once, or has no answer, and waits when the order of
+/// the lost one arrives. Nobody has said yet whose it is.
+#[tokio::test]
+async fn an_order_that_no_exit_has_yet_is_looked_for_before_the_next_try() {
+    let answers = [("refused", RATE_LIMITED), ("unanswered", never_placed())];
+    for (name, answer) in answers {
+        let (room, lost) = filled_unseen(&format!("gone_next_{name}"), 75).await;
+        room.fake().script(answer);
+        let held = room.hold_after_next_exit();
+        settled(&room, &lost).await;
+        held.reached().await;
+        room.fake().clear_script();
+        room.fake().show_orders();
+        room.tell().await;
+
+        held.let_go();
+        room.ends_by_itself(&format!("{}:next", lost.id)).await;
+
+        assert_eq!(room.sold("F1"), 75, "{name}");
+        only_the_copied_units_were_sold(&room).await;
+        assert_eq!(room.desk.held("F1").await, 0, "{name}");
+    }
+}

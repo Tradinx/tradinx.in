@@ -10,6 +10,7 @@ use tradinx_core::{
 use super::super::entries::count::{book_of, count as count_entry};
 use super::super::entries::save::{find, Tries};
 use super::super::Ctx;
+use super::after_all::search_settled;
 use super::finish::with_next;
 use super::progress::{is_counted, is_of, is_same_order, names_of, progress, updated, Progress};
 use super::run::start_exit;
@@ -280,6 +281,8 @@ pub async fn count_order(ctx: &Ctx, account: &AccountId, tag: &str) -> Result<()
 /// known of them. An order of one that ended can still fill, and the next exit
 /// must not sell those units again.
 pub async fn others_counted(ctx: &Ctx, exit: &Copy) -> Result<Vec<Copy>, StoreError> {
+    // Nobody has the orders of a settled exit until they are looked for.
+    search_settled(ctx, &exit.follower).await?;
     let orders = ctx.known.orders(&exit.follower);
     let like = orders.iter().filter(|row| is_same_order(exit, row));
     let names: Vec<&str> = like.flat_map(names_of).collect();

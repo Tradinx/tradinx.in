@@ -333,6 +333,17 @@ impl Room {
         in_time(known).await
     }
 
+    /// Waits for the end of an exit that runs, without following any.
+    pub async fn ends_by_itself(&self, copy_id: &str) {
+        let is_open = |copy: Copy| matches!(copy.state, CopyState::Pending | CopyState::Sent);
+        let ends = async {
+            while is_open(self.desk.copy(copy_id).await) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        in_time(ends).await;
+    }
+
     /// Follows the exits for as long as something could still come of it.
     pub async fn follow_for(&self, rounds: u32) {
         for _ in 0..rounds {
