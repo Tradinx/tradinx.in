@@ -130,7 +130,7 @@ async fn work(ctx: &Ctx, id: &str) -> Result<Finished, StoreError> {
         settle_before(ctx, &exit).await?;
         let setup = ctx.store.setup(&ctx.user, &exit.setup_id).await?;
         if let Some(reason) = why_dropped(&exit, setup.as_ref()) {
-            return finish(ctx, &exit, Ending::Dropped(reason)).await;
+            return finish(ctx, id, Ending::Dropped(reason)).await;
         }
         if let Some(finished) = plan(ctx, &exit).await? {
             return Ok(finished);
@@ -140,6 +140,6 @@ async fn work(ctx: &Ctx, id: &str) -> Result<Finished, StoreError> {
     if exit.state != CopyState::Sent {
         return ended_before(ctx, &exit).await;
     }
-    let (exit, ending) = send(ctx, id).await?;
-    finish(ctx, &exit, ending).await
+    let ending = send(ctx, id).await?;
+    finish(ctx, id, ending).await
 }

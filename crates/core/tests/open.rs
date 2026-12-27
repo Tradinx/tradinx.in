@@ -6,7 +6,8 @@ use common::*;
 use rust_decimal_macros::dec;
 use tradinx_core::{
     on_exit_dropped, on_exit_failed, on_exit_unknown, on_late_fill, open_units, plan_exit,
-    units_too_many, Book, Copy, FollowerState, LeadOrder, OpenUnits, OrderState, Setup, Side,
+    units_due, units_too_many, Book, Copy, FollowerState, LeadOrder, OpenUnits, OrderState, Setup,
+    Side,
 };
 use Side::{Buy, Sell};
 
@@ -208,4 +209,48 @@ fn an_exit_for_the_other_side_takes_care_of_nothing() {
     assert_eq!(turned.held[0].units, -75);
     assert_eq!(open(&turned, &stopped()), left(75));
     assert_eq!(open(&turned, &one_to_one()), exiting(75), "the next one");
+}
+
+/// F holds three lots and the lead one, and both exits have their units. Then
+/// the first one closes two lots.
+#[test]
+fn nothing_is_due_once_a_late_order_has_closed_it() {
+    let (book, first) = sold(&holding(3), "B", 1);
+    let ended = on_exit_failed(&fill(&book, &first, 75), &first);
+    let (book, second) = sold(&ended, "C", 1);
+    assert_eq!((second.units, units_due(&book, &second)), (75, 75));
+    let first = Copy {
+        filled_units: 75,
+        average_price: Some(dec!(100)),
+        ..first
+    };
+    let book = fill(&book, &first, 150);
+    assert_eq!((held_by_f(&book), units_due(&book, &second)), (75, 0));
+    // Not even a part of what the lead holds.
+    let book = fill(&book, &second, 30);
+    assert_eq!(units_too_many(&book, &second, 75), 75);
+}
+
+#[test]
+fn units_in_doubt_are_not_due() {
+    let (book, first) = sold(&holding(3), "B", 1);
+    let book = on_exit_unknown(&book, &first);
+    let (book, second) = sold(&book, "C", 1);
+    assert_eq!(units_due(&book, &second), 75);
+}
+
+/// 25 units of the last entry never came, so what F keeps is no whole lot. One
+/// whole lot of the rest goes all the same.
+#[test]
+fn a_whole_lot_that_is_owed_is_due_beside_a_part_of_one() {
+    let third = setup(&[follower("F", times(dec!(0.34)))]);
+    let book = run(&lead_holds(0), &third, &[lots("A", Buy, 3)]);
+    let bought = step(&book, &third, &lots("B", Buy, 3));
+    let book = fill(&bought.book, &bought.copies[0], 25);
+    let sold = step(&book, &third, &lots("C", Sell, 3));
+    let exit = &sold.copies[0];
+    let (book, units) = plan_exit(&sold.book, exit);
+    assert_eq!((held_by_f(&book), units), (100, 75));
+    assert_eq!(units_due(&book, exit), 75);
+    assert_eq!(units_too_many(&book, exit, 75), 0);
 }

@@ -12,7 +12,7 @@ use super::super::entries::feed::read_orders;
 use super::super::Ctx;
 use super::answer::Answer;
 use super::count::count_with;
-use super::progress::{is_of, is_same_order};
+use super::progress::{is_of, is_same_order, names_of};
 use crate::store::StoreError;
 
 /// The clocks of two computers are never quite the same.
@@ -118,14 +118,7 @@ pub async fn is_known<'a>(
     rows: impl Iterator<Item = &'a OrderData>,
 ) -> Result<bool, StoreError> {
     for row in rows {
-        let from = row.split_from.as_ref();
-        let names = [
-            Some(row.order_tag.as_str()),
-            row.order_id.as_deref(),
-            from.map(|from| from.order_tag.as_str()),
-            from.and_then(|from| from.order_id.as_deref()),
-        ];
-        let names: Vec<&str> = names.into_iter().flatten().collect();
+        let names = names_of(row);
         let found = ctx.store.copies_by_order(&ctx.user, &copy.follower, &names);
         if found.await?.iter().any(|copy| is_of(copy, row)) {
             return Ok(true);

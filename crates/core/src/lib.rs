@@ -39,7 +39,7 @@ pub use held::{
     holds_other_side, on_copy_ended, on_copy_filled, on_late_fill, plan_exit, LateFill,
 };
 pub use layers::{Layer, Part};
-pub use open::{open_units, units_too_many, OpenUnits};
+pub use open::{open_units, units_due, units_too_many, OpenUnits};
 pub use pnl::{day_pnl, start_day};
 pub use secret::Secret;
 pub use setup::{validate, Follower, FollowerState, Setup, SetupError, SetupState, Size};

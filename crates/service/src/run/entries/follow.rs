@@ -8,6 +8,7 @@ use tradinx_core::{AccountId, Copy, CopyKind, CopyState, SkipReason};
 use super::super::known::has_passed;
 use super::super::login::with_login;
 use super::super::{texts, Ctx};
+use super::count::count;
 use super::counted::why_unfilled;
 use super::feed::{count_missed, read_orders};
 use super::matching::{match_entry, OpenOrder};
@@ -169,7 +170,8 @@ async fn give_up_all(ctx: &Ctx, account: &AccountId, lost: &[&Copy], is_read: bo
 /// After this the entry no longer holds up an exit. Its orders are still looked
 /// for until the end of the day.
 async fn give_up(ctx: &Ctx, copy: &Copy) -> Result<(), StoreError> {
-    let copy = find(ctx, &copy.id).await?;
+    // What has filled is counted first, or it would come late.
+    let copy = count(ctx, &copy.id, None).await?;
     if copy.state != CopyState::Sent || !open_orders(ctx, &copy).is_empty() {
         return Ok(());
     }

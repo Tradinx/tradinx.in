@@ -198,3 +198,39 @@ fn an_unknown_exit_stays_so_until_every_try_is_known() {
     assert_eq!(state(lost_part), CopyState::Unknown);
     assert_eq!(state(answered), CopyState::PartlyCopied);
 }
+
+/// Two tries for the same units have filled, and the exit is for 150.
+#[test]
+fn units_beyond_those_of_the_exit_count_with_their_price() {
+    let copy = sent(&["T1", "T2"], &[], 225);
+    let dear = OrderData {
+        average_price: Some(dec!(130)),
+        ..order("T2", 75, 75)
+    };
+    let progress = progress(&copy, &[order("T1", 150, 150), dear]);
+    let after = updated(&copy, &progress, progress.average_price(dec!(0)));
+    assert_eq!((after.units, after.filled_units), (150, 225));
+    assert_eq!(after.average_price, Some(dec!(110)));
+}
+
+/// 75 have filled, also before they are counted. The last try is for 75 more.
+#[test]
+fn a_try_is_due_only_while_its_units_are_left() {
+    let copy = |filled_units, units| Copy {
+        filled_units,
+        tries: vec![
+            sent(&["T1"], &[], 150).tries.remove(0),
+            ExitTry {
+                units,
+                ..ExitTry::default()
+            },
+        ],
+        ..exit()
+    };
+    let rows = |filled| [order("T1", 150, filled)];
+    assert!(is_still_due(&copy(75, 75), &rows(75)));
+    assert!(!is_still_due(&copy(75, 75), &rows(150)));
+    assert!(!is_still_due(&copy(75, 150), &rows(75)));
+    // The feed says nothing of the time before a restart.
+    assert!(!is_still_due(&copy(75, 150), &[]));
+}

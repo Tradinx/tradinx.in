@@ -2,14 +2,16 @@
 
 use std::time::Duration;
 
-use tradinx_core::{Copy, ExitTry};
+use tradinx_core::{units_due, Copy, ExitTry};
 
+use super::super::entries::count::book_of;
 use super::super::entries::feed::read_orders;
 use super::super::hours::Market;
 use super::super::market::market_of;
 use super::answer::{Answer, Asked};
 use super::ask::{is_too_late, Request};
-use super::ending::Ending;
+use super::count::others_counted;
+use super::ending::{is_exiting, Ending};
 use super::position::{may_be_turned, prove, Proof};
 use super::search::{search, Found};
 use super::send::{Round, Sending};
@@ -82,6 +84,14 @@ impl Sending<'_> {
         copy: &Copy,
         market: Option<Market>,
     ) -> Result<Asked, StoreError> {
+        let others = others_counted(self.ctx, copy).await?;
+        let book = book_of(self.ctx, copy).await?;
+        let asked = copy.tries.last().map_or(0, |last| last.units);
+        // A late order can have closed them since. The same request cannot ask
+        // for fewer, so only the order book tells what became of the first one.
+        if is_exiting(&book, copy) && asked > units_due(&book, copy) {
+            return Ok(Asked::NoAnswer);
+        }
         let must_prove = may_be_turned(self.ctx, copy);
         if must_prove && prove(self.ctx, copy).await != Proof::NotTurned {
             return Ok(Asked::NoAnswer);
@@ -92,6 +102,7 @@ impl Sending<'_> {
             market,
             is_repeat: true,
             is_proven: must_prove,
+            others: &others,
         };
         request.send(&mut self.login).await
     }

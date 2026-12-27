@@ -1,6 +1,7 @@
 //! Counting what exits have filled.
 
 use rust_decimal::Decimal;
+use tradinx_cirrus::OrderData;
 use tradinx_core::{
     on_average_changed, on_copy_filled, units_too_many, AccountId, Book, Copy, CopyKind, CopyState,
     Setup,
@@ -10,7 +11,7 @@ use super::super::entries::count::book_of;
 use super::super::entries::save::{find, Tries};
 use super::super::Ctx;
 use super::finish::with_next;
-use super::progress::{is_of, progress, updated, Progress};
+use super::progress::{is_counted, is_of, is_same_order, names_of, progress, updated, Progress};
 use super::run::start_exit;
 use super::told::over;
 use crate::alerts::{AlertChanges, Cause};
@@ -18,9 +19,18 @@ use crate::india;
 use crate::open::too_much;
 use crate::store::{CopyChange, StoreError};
 
+/// An exit as it is saved, with what is known of its orders. Both come from the
+/// same look at them, so the copy has all that has filled in `progress`.
+/// Whoever decides something about an exit must not look a second time: what
+/// arrived since then is not counted yet, and would be sold again.
+pub struct Counted {
+    pub copy: Copy,
+    pub progress: Progress,
+}
+
 /// Counts what is known of the orders of an exit. The same again changes
-/// nothing. Gives the copy as it is saved then.
-pub async fn count_exit(ctx: &Ctx, copy_id: &str) -> Result<Copy, StoreError> {
+/// nothing.
+pub async fn count_exit(ctx: &Ctx, copy_id: &str) -> Result<Counted, StoreError> {
     count_with(ctx, copy_id, Copy::clone).await
 }
 
@@ -31,7 +41,7 @@ pub async fn count_with(
     ctx: &Ctx,
     copy_id: &str,
     change: impl Fn(&Copy) -> Copy,
-) -> Result<Copy, StoreError> {
+) -> Result<Counted, StoreError> {
     let mut tries = Tries::default();
     loop {
         match count_once(ctx, copy_id, &change).await {
@@ -45,16 +55,17 @@ async fn count_once(
     ctx: &Ctx,
     copy_id: &str,
     change: impl Fn(&Copy) -> Copy,
-) -> Result<Copy, StoreError> {
+) -> Result<Counted, StoreError> {
     let before = find(ctx, copy_id).await?;
     let changed = change(&before);
     let progress = progress(&changed, &ctx.known.orders(&before.follower));
     let stand_in = stand_in(ctx, &before, &progress).await?;
     let after = updated(&changed, &progress, progress.average_price(stand_in));
-    match after == before {
-        true => Ok(before),
-        false => save_known(ctx, &before, after).await,
-    }
+    let copy = match after == before {
+        true => before,
+        false => save_known(ctx, &before, after).await?,
+    };
+    Ok(Counted { copy, progress })
 }
 
 /// What has become known of an exit, and what that changes.
@@ -129,7 +140,12 @@ fn news(ctx: &Ctx, before: &Copy, copy: Copy, book: &Book, setup: Option<&Setup>
         false => over(&copy, left),
     };
     let too_many = units_too_many(book, before, copy.filled_units);
-    let raised = (too_many > 0).then(|| too_much(&copy, too_many));
+    let copy = Copy {
+        closed_too_many: before.closed_too_many + too_many,
+        ..copy
+    };
+    // One alert for all of them, also when they fill one after the other.
+    let raised = (too_many > 0).then(|| too_much(&copy, copy.closed_too_many));
     News {
         alerts: AlertChanges {
             solved,
@@ -175,21 +191,42 @@ fn counted(ctx: &Ctx, before: &Copy, after: &Copy, book: &Book) -> Option<Book> 
 pub async fn count_order(ctx: &Ctx, account: &AccountId, tag: &str) -> Result<(), StoreError> {
     let orders = ctx.known.orders(account);
     let row = orders.iter().find(|row| row.order_tag == tag);
-    let from = row.and_then(|row| row.split_from.as_ref());
-    let id = row.and_then(|row| row.order_id.as_deref());
-    let names = [
-        Some(tag),
-        id,
-        from.map(|from| from.order_tag.as_str()),
-        from.and_then(|from| from.order_id.as_deref()),
-    ];
-    let names: Vec<&str> = names.into_iter().flatten().collect();
-    let found = ctx.store.copies_by_order(&ctx.user, account, &names);
-    let is_meant = |copy: &Copy| {
-        matches!(copy.kind, CopyKind::Exit { .. }) && orders.iter().any(|row| is_of(copy, row))
-    };
-    for copy in found.await?.iter().filter(|copy| is_meant(copy)) {
+    let names = row.map_or_else(|| vec![tag], names_of);
+    for copy in exits_of(ctx, account, &names, &orders).await? {
         count_exit(ctx, &copy.id).await?;
     }
     Ok(())
+}
+
+/// The other exits of the same setup and position, once all is counted that is
+/// known of them. An order of one that ended can still fill, and the next exit
+/// must not sell those units again.
+pub async fn others_counted(ctx: &Ctx, exit: &Copy) -> Result<Vec<Copy>, StoreError> {
+    let orders = ctx.known.orders(&exit.follower);
+    let like = orders.iter().filter(|row| is_same_order(exit, row));
+    let names: Vec<&str> = like.flat_map(names_of).collect();
+    let found = exits_of(ctx, &exit.follower, &names, &orders).await?;
+    let is_other = |copy: &Copy| copy.id != exit.id && copy.setup_id == exit.setup_id;
+    let mut others = Vec::new();
+    for copy in found.into_iter().filter(is_other) {
+        others.push(match is_counted(&copy, &orders) {
+            true => copy,
+            false => count_exit(ctx, &copy.id).await?.copy,
+        });
+    }
+    Ok(others)
+}
+
+/// The exits that one of `orders` with these names came from.
+async fn exits_of(
+    ctx: &Ctx,
+    account: &AccountId,
+    names: &[&str],
+    orders: &[OrderData],
+) -> Result<Vec<Copy>, StoreError> {
+    let found = ctx.store.copies_by_order(&ctx.user, account, names).await?;
+    let is_meant = |copy: &Copy| {
+        matches!(copy.kind, CopyKind::Exit { .. }) && orders.iter().any(|row| is_of(copy, row))
+    };
+    Ok(found.into_iter().filter(is_meant).collect())
 }

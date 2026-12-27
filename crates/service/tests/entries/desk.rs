@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::{Context, Waker};
 use std::time::Duration;
 
 use rust_decimal::Decimal;
@@ -297,6 +299,12 @@ impl Desk {
         take_orders(&self.ctx, &account(follower), &rows, true).await;
     }
 
+    /// The orders of the account are known from now on, and nobody has counted
+    /// them yet: the feed puts them in memory first.
+    pub fn make_known(&self, follower: &str) {
+        make_known(&self.ctx, self.fake(), follower);
+    }
+
     /// The feed brings one order.
     pub async fn update(&self, follower: &str, row: OrderData) {
         take_orders(&self.ctx, &account(follower), &[row], false).await;
@@ -366,6 +374,14 @@ impl Desk {
         }
         told
     }
+}
+
+pub fn make_known(ctx: &Ctx, fake: &FakeCirrus, follower: &str) {
+    let rows: Vec<OrderData> = serde_json::from_str(&fake.order_rows(follower)).unwrap();
+    let account = account(follower);
+    let taken = pin!(take_orders(ctx, &account, &rows, true));
+    // The first look puts them in memory, and nobody looks again.
+    let _ = taken.poll(&mut Context::from_waker(Waker::noop()));
 }
 
 pub fn states(copies: &[Copy]) -> Vec<CopyState> {

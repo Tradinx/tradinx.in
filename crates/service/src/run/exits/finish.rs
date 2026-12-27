@@ -6,8 +6,9 @@ use tradinx_core::{
     plan_exit, Book, CatchUp, Copy, CopyState, Setup,
 };
 
-use super::super::entries::save::{find, Tries};
+use super::super::entries::save::Tries;
 use super::super::Ctx;
+use super::count::count_exit;
 use super::ending::{ended, ended_without_book, is_exiting, is_seen_as_now, Ending};
 use super::told::at_the_end;
 use crate::store::{CopyChange, StoreError};
@@ -20,18 +21,18 @@ pub enum Finished {
     LookAgain,
 }
 
-/// Ends the exit, whatever is counted of it meanwhile.
-pub async fn finish(ctx: &Ctx, copy: &Copy, ending: Ending) -> Result<Finished, StoreError> {
+/// Ends the exit, whatever is counted of it meanwhile. What is known to have
+/// filled is counted first, so that it is not told as open.
+pub async fn finish(ctx: &Ctx, copy_id: &str, ending: Ending) -> Result<Finished, StoreError> {
     let mut tries = Tries::default();
-    let mut copy = copy.clone();
     loop {
+        let copy = count_exit(ctx, copy_id).await?.copy;
+        if !matches!(copy.state, CopyState::Pending | CopyState::Sent) {
+            return ended_before(ctx, &copy).await;
+        }
         match finish_once(ctx, &copy, &ending).await {
             Err(error) if tries.go_on(ctx, &error).await => {}
             result => return result,
-        }
-        copy = find(ctx, &copy.id).await?;
-        if !matches!(copy.state, CopyState::Pending | CopyState::Sent) {
-            return ended_before(ctx, &copy).await;
         }
     }
 }

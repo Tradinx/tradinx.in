@@ -13,6 +13,7 @@ use super::super::market::market_by_now;
 use super::super::Ctx;
 use super::answer::{asked, Asked, Refusal};
 use super::position::may_be_turned;
+use super::progress::{is_counted, is_still_due};
 use crate::store::StoreError;
 use crate::tokens::TokenError;
 
@@ -37,6 +38,9 @@ pub struct Request<'a> {
     pub is_repeat: bool,
     /// True when it was just proven that the position has not turned.
     pub is_proven: bool,
+    /// The other exits of the position, as they were when its units were looked
+    /// at.
+    pub others: &'a [Copy],
 }
 
 impl Request<'_> {
@@ -92,7 +96,11 @@ impl Request<'_> {
         // It can have turned, or the connection was lost, while the token was
         // fetched.
         let is_uncertain = !self.is_proven && may_be_turned(self.ctx, self.copy);
-        (is_too_late || is_uncertain).then(Refusal::not_certain)
+        // An earlier order can have filled more while this try was saved.
+        let orders = self.ctx.known.orders(&self.copy.follower);
+        let has_more = |exit: &Copy| !is_counted(exit, &orders);
+        let is_too_much = !is_still_due(self.copy, &orders) || self.others.iter().any(has_more);
+        (is_too_late || is_uncertain || is_too_much).then(Refusal::not_certain)
     }
 
     fn refused(&self, refusal: Refusal) -> Asked {

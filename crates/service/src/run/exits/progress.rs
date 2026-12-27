@@ -17,7 +17,8 @@ use crate::india;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Progress {
     pub open: Vec<OpenOrder>,
-    /// Never more than the units of the exit.
+    /// They can be more than the units of the exit, when an order that seemed to
+    /// be over has filled after all.
     pub filled_units: i64,
     /// The value of the filled units that have a price, and the number of those
     /// that have none. A market order has no price of its own to stand in.
@@ -30,15 +31,13 @@ pub struct Progress {
     /// The text for an order that the broker accepted and then refused.
     pub rejected: Option<String>,
     order_ids: Vec<String>,
-    /// Filled units, also when they are more than those of the exit.
-    units_in_orders: i64,
 }
 
 impl Progress {
     /// Over all filled units. `stand_in` is for those without a price.
     pub fn average_price(&self, stand_in: Decimal) -> Option<Decimal> {
         let value = self.value + stand_in * Decimal::from(self.unpriced_units);
-        let units = self.units_in_orders;
+        let units = self.filled_units;
         (units > 0).then(|| value / Decimal::from(units))
     }
 }
@@ -56,10 +55,9 @@ pub fn progress(copy: &Copy, orders: &[OrderData]) -> Progress {
     let rejected = rows.iter().find(|row| row.state == OrderState::Rejected);
     Progress {
         open: rows.iter().filter_map(open_order).collect(),
-        filled_units: filled.min(copy.units),
+        filled_units: filled,
         value: rows.iter().map(value).sum(),
         unpriced_units: rows.iter().filter(has_no_price).map(filled_of).sum(),
-        units_in_orders: filled,
         is_priced: rows
             .iter()
             .all(|row| filled_of(row) == 0 || price_of(row).is_some()),
@@ -72,6 +70,27 @@ pub fn progress(copy: &Copy, orders: &[OrderData]) -> Progress {
 /// True when the copy has all that its orders have filled.
 pub fn is_counted(copy: &Copy, rows: &[OrderData]) -> bool {
     progress(copy, rows).filled_units <= copy.filled_units
+}
+
+/// True when the last try asks for no more than what is left of the exit after
+/// all that is known, also when that is not counted yet.
+pub fn is_still_due(copy: &Copy, rows: &[OrderData]) -> bool {
+    let filled = progress(copy, rows).filled_units.max(copy.filled_units);
+    let last = copy.tries.last();
+    last.is_some_and(|last| filled + last.units <= copy.units)
+}
+
+/// The names under which the order can be in a try: its tag and its ID, and
+/// those of the order that it is a part of.
+pub fn names_of(row: &OrderData) -> Vec<&str> {
+    let from = row.split_from.as_ref();
+    let names = [
+        Some(row.order_tag.as_str()),
+        row.order_id.as_deref(),
+        from.map(|from| from.order_tag.as_str()),
+        from.and_then(|from| from.order_id.as_deref()),
+    ];
+    names.into_iter().flatten().collect()
 }
 
 /// True for an order that came out of one of its tries, and for a part of one.

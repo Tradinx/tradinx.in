@@ -368,6 +368,7 @@ impl<'a> Update<'a> {
             tries: Vec::new(),
             is_written_off: false,
             never_placed: 0,
+            closed_too_many: 0,
             is_left_behind: false,
             filled_units: 0,
             average_price: None,

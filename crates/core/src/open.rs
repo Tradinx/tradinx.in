@@ -5,8 +5,9 @@ use rust_decimal::Decimal;
 
 use crate::book::{Book, Exiting, Held};
 use crate::copy::Copy;
-use crate::exit::OWED_DECIMALS;
-use crate::held::{closing_side, shares_of_the_lead, shares_sum};
+use crate::doubt::closable;
+use crate::exit::{exit_units, OWED_DECIMALS};
+use crate::held::{closing_side, shares_of_the_lead, shares_sum, units_against};
 use crate::setup::Setup;
 use crate::step::has_left;
 use crate::types::{AccountId, PositionKey, Side};
@@ -72,16 +73,32 @@ fn is_of(row: &Held, account: &AccountId, key: &PositionKey) -> bool {
 /// than the lead did not hold by then. Another exit had closed them, or they
 /// were never copied.
 pub fn units_too_many(book: &Book, exit: &Copy, filled_units: i64) -> i64 {
-    let (account, key) = (&exit.follower, &exit.key);
+    let held = units_against(book, &exit.follower, &exit.key, exit.side);
+    let new = filled_units - exit.filled_units;
+    (new - not_of_the_lead(book, exit, held)).max(0)
+}
+
+/// Units that this exit may still sell: held from copying, not in doubt, and
+/// not held by the lead. A late order of an exit before it can have closed what
+/// it was planned for.
+pub fn units_due(book: &Book, exit: &Copy) -> i64 {
+    let free = closable(book, &exit.follower, &exit.key, exit.side);
+    not_of_the_lead(book, exit, free)
+}
+
+/// Those of `units`, which are held against this exit, that the lead does not
+/// hold. The one lot that an exit is for goes even when the lead holds a part of
+/// it.
+fn not_of_the_lead(book: &Book, exit: &Copy, units: i64) -> i64 {
+    let Some(row) = book.held_by(&exit.follower, &exit.key) else {
+        return 0;
+    };
     let mut exits = book.exiting.iter();
     let lot = exits.find(|row| row.copy_id == exit.id && row.is_one_lot);
-    let row = book.held_by(account, key);
-    let side = closing_side(book, account, key).filter(|side| *side == exit.side);
-    let open = row.zip(side).map_or(0, |(row, side)| {
-        beyond(book, row, side, shares_of_the_lead(row))
-    });
-    let owed = open.max(lot.map_or(0, |lot| lot.units));
-    (filled_units - exit.filled_units - owed).max(0)
+    let kept = shares_of_the_lead(row);
+    let open = beyond(book, row, exit.side, kept) - (row.units.abs() - units);
+    let open = open.max(exit_units(units, kept, row.lot_size, false));
+    open.max(lot.map_or(0, |lot| lot.units)).clamp(0, units)
 }
 
 /// The units of the row without the whole lots that `kept` needs. All of them

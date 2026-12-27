@@ -11,7 +11,9 @@ mod desk;
 mod endings;
 mod found;
 mod late;
+mod live;
 mod lost;
+mod meanwhile;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;

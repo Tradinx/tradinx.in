@@ -272,3 +272,18 @@ async fn an_entry_that_was_never_sent_is_settled_without_a_request() {
     assert_eq!(desk.send(&copies).await, [copy]);
     assert_eq!((desk.requests().len(), desk.cancels()), (0, 0));
 }
+
+/// It fills just before it would be given up, and nobody has counted that yet.
+#[tokio::test]
+async fn an_entry_that_is_known_to_have_filled_is_not_given_up() {
+    let (mut desk, sent, tag) = resting("known_filled", 75).await;
+    desk.pass(61).await;
+    desk.fake().fill(&tag, 75);
+    desk.make_known("F1");
+
+    desk.follow().await;
+
+    let copy = desk.copy(&sent.id).await;
+    assert_eq!((copy.state, copy.filled_units), (CopyState::Copied, 75));
+    assert_eq!((desk.held("F1").await, desk.told()), (75, vec![]));
+}

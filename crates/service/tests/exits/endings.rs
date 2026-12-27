@@ -104,7 +104,7 @@ async fn an_exit_on_its_way_is_followed_when_the_follower_stops() {
 }
 
 /// Options can be exited until 15:45 in India.
-fn trades_options(room: &Room) {
+pub fn trades_options(room: &Room) {
     room.fake().add_instrument(FakeInstrument {
         exchange: "NFO".into(),
         kind: Some("OPTIDX".into()),

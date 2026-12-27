@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use tradinx_core::{closable, Book, Copy, ExitTry, SkipReason};
+use tradinx_core::{units_due, Book, Copy, ExitTry, Setup, SkipReason};
 
 use super::super::entries::count::book_of;
 use super::super::entries::save::{find, Tries};
@@ -19,8 +19,10 @@ use super::super::market::market_of;
 use super::super::Ctx;
 use super::answer::{then, Answer, Asked, Refusal, Then};
 use super::ask::Request;
+use super::count::others_counted;
 use super::ending::{after_try, fills_of, is_exiting, is_seen_as_now, why_dropped, Ending};
 use super::position::{is_long_after_fill, may_be_turned, prove, Proof};
+use super::progress::is_counted;
 use super::save::change_copy;
 use super::watch::watch;
 use crate::store::{CopyChange, StoreError};
@@ -48,8 +50,8 @@ pub struct Sending<'a> {
     asked_wait: Duration,
 }
 
-/// Gives the end of the exit, and the exit as it is saved then.
-pub async fn send(ctx: &Ctx, copy_id: &str) -> Result<(Copy, Ending), StoreError> {
+/// Gives the end of the exit, which is not saved yet.
+pub async fn send(ctx: &Ctx, copy_id: &str) -> Result<Ending, StoreError> {
     let mut sending = Sending {
         ctx,
         login: Login::default(),
@@ -59,7 +61,7 @@ pub async fn send(ctx: &Ctx, copy_id: &str) -> Result<(Copy, Ending), StoreError
     loop {
         match sending.round(copy_id).await {
             Ok(Round::Again) => tries = Tries::default(),
-            Ok(Round::End(ending)) => return Ok((find(ctx, copy_id).await?, ending)),
+            Ok(Round::End(ending)) => return Ok(ending),
             Err(error) if tries.go_on(ctx, &error).await => {}
             Err(error) => return Err(error),
         }
@@ -115,9 +117,18 @@ impl Sending<'_> {
             false => Proof::NotTurned,
         };
         // That and the wait before it can have taken long.
+        let others = others_counted(ctx, copy).await?;
         let copy = &find(ctx, &copy.id).await?;
         let book = book_of(ctx, copy).await?;
-        if let Some(ending) = self.why_not(copy, &book).await? {
+        let setup = ctx.store.setup(&ctx.user, &copy.setup_id).await?;
+        // Nothing is waited for from here until the try is saved. An order that
+        // seemed to be over can have filled since it was counted.
+        let orders = ctx.known.orders(&copy.follower);
+        let mut exits = others.iter().chain([copy]);
+        if !exits.all(|exit| is_counted(exit, &orders)) {
+            return Ok(Round::Again);
+        }
+        if let Some(ending) = why_not(copy, &book, setup.as_ref()) {
             return Ok(Round::End(ending));
         }
         match proof {
@@ -134,29 +145,13 @@ impl Sending<'_> {
             market,
             is_repeat: false,
             is_proven: must_prove,
+            others: &others,
         };
         match request.send(&mut self.login).await? {
             Asked::Answered(answer) => self.take(&tried, *answer).await,
             // The next round repeats it.
             Asked::NoAnswer => Ok(Round::Again),
         }
-    }
-
-    /// Why there is no other try.
-    async fn why_not(&self, copy: &Copy, book: &Book) -> Result<Option<Ending>, StoreError> {
-        let ctx = self.ctx;
-        if copy.filled_units >= copy.units {
-            return Ok(Some(Ending::Done));
-        }
-        let setup = ctx.store.setup(&ctx.user, &copy.setup_id).await?;
-        if let Some(reason) = why_dropped(copy, setup.as_ref()) {
-            return Ok(Some(Ending::Dropped(reason)));
-        }
-        if !is_exiting(book, copy) {
-            return Ok(Some(Ending::Dropped(SkipReason::TurnedOnAgain)));
-        }
-        let is_empty = closable(book, &copy.follower, &copy.key, copy.side) == 0;
-        Ok(is_empty.then_some(Ending::ClosedBefore))
     }
 
     /// A try of which nothing leaves. It is saved in one step with the reason:
@@ -194,6 +189,20 @@ impl Sending<'_> {
     }
 }
 
+/// Why there is no other try.
+fn why_not(copy: &Copy, book: &Book, setup: Option<&Setup>) -> Option<Ending> {
+    if copy.filled_units >= copy.units {
+        return Some(Ending::Done);
+    }
+    if let Some(reason) = why_dropped(copy, setup) {
+        return Some(Ending::Dropped(reason));
+    }
+    if !is_exiting(book, copy) {
+        return Some(Ending::Dropped(SkipReason::TurnedOnAgain));
+    }
+    (units_due(book, copy) == 0).then_some(Ending::ClosedBefore)
+}
+
 /// The exit with one more try, which has no answer yet.
 fn with_try(copy: &Copy, units: i64, fills: u64, now: DateTime<Utc>) -> Copy {
     let new = ExitTry {
@@ -217,11 +226,10 @@ fn had_turned(copy: &Copy) -> bool {
     matches!(refusal.map(then), Some(Then::Turned { .. }))
 }
 
-/// The rest of the exit, and never more than is held from copying. Less than a
-/// lot is sent as it is: Cirrus says best why that does not work.
+/// The rest of the exit, and never more than is still due. Less than a lot is
+/// sent as it is: Cirrus says best why that does not work.
 fn units_to_send(copy: &Copy, book: &Book) -> i64 {
-    let most = closable(book, &copy.follower, &copy.key, copy.side);
-    let units = most.min(copy.units - copy.filled_units);
+    let units = units_due(book, copy).min(copy.units - copy.filled_units);
     let lot = copy.lot_size.max(1);
     match units / lot * lot {
         0 => units,

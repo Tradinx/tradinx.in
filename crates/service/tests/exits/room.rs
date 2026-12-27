@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use tokio::time::timeout;
 use tradinx::alerts::{AlertKind, SavedAlert};
+use tradinx::clock::Clock;
 use tradinx::run::entries::{forget_all_positions, forget_positions, take_orders, take_positions};
 use tradinx::run::exits::{follow_exits, run_copies};
 use tradinx::run::{Ctx, Parts};
@@ -220,6 +221,14 @@ impl Room {
     pub fn restart(&mut self) {
         self.stop_service();
         self.is_stopped = waits_with(&mut self.desk, &self.feed);
+        self.desk.restart();
+        *self.feed.ctx.lock().unwrap() = Some(self.desk.ctx.clone());
+    }
+
+    /// The service was started again with another clock.
+    pub fn change_clock(&mut self, change: impl FnOnce(Clock) -> Clock) {
+        self.restart();
+        self.desk.parts.clock = change(self.desk.parts.clock.clone());
         self.desk.restart();
         *self.feed.ctx.lock().unwrap() = Some(self.desk.ctx.clone());
     }

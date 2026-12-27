@@ -107,6 +107,10 @@ pub struct Copy {
     /// them had shown up for too long. Their orders can still do so.
     #[serde(default)]
     pub never_placed: i64,
+    /// Units that an exit has sold although the lead held them, or that were not
+    /// copied at all. Its orders filled more than was still to be exited.
+    #[serde(default)]
+    pub closed_too_many: i64,
     /// True for an exit that ended after its setup had been turned on again. No
     /// book owes the units that it did not close.
     #[serde(default)]
