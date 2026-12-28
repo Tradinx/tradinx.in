@@ -1,7 +1,8 @@
 //! Orders that can still fill when their day ends in India.
 
 use tradinx::alerts::AlertKind;
-use tradinx_core::Copy;
+use tradinx_cirrus::OrderData;
+use tradinx_core::{Copy, OrderState};
 
 use crate::found_gone::told_as_unclear;
 use crate::room::*;
@@ -62,9 +63,11 @@ async fn an_open_order_whose_end_nobody_heard_is_told_after_midnight() {
     assert_eq!(room.desk.cancels(), cancels);
     assert_eq!(units_open(&room, &lost).await, 0);
 
-    // The next day.
+    // The next day the order is still listed as it was.
     room.desk.pass(9 * 3600).await;
     room.tell().await;
+    room.follow_for(3).await;
+    assert_eq!(room.alerts().await, alerts);
     room.sell("6", 75).await;
     assert!(room.alert_kinds().await.contains(&AlertKind::ExitedTooMuch));
 }
@@ -81,6 +84,30 @@ async fn an_open_order_that_is_heard_of_after_midnight_is_told_once() {
     assert_eq!(room.alert_kinds().await, [AlertKind::ExitedTooMuch]);
     let text = room.text_of(AlertKind::ExitedTooMuch).await;
     assert!(text.contains(" 75 units of I1 in account F1"), "{text}");
+}
+
+/// The feed has brought the end of the order, and nobody has counted it yet.
+#[tokio::test]
+async fn an_open_order_that_is_known_to_have_ended_is_not_told_after_midnight() {
+    let (room, lost) = resting("heard_at_midnight").await;
+    sold_by_hand(&room, 150).await;
+    found_empty(&room).await;
+    both_buy(&room).await;
+    let old = old_order(&room).order_tag;
+    let mut rows = room.desk.rows("F1").await.into_iter();
+    let row = rows.find(|row| row.order_tag == old).unwrap();
+    let ended = OrderData {
+        state: OrderState::Cancelled,
+        ..row
+    };
+    room.silence_feed();
+    room.desk.pass(14 * 3600).await;
+
+    room.desk.update("F1", ended).await;
+    room.follow().await;
+
+    assert!(room.alerts().await.is_empty());
+    assert_eq!(units_open(&room, &lost).await, 0);
 }
 
 /// The smaller of what the order could still fill and of what is held.

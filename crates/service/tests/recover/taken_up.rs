@@ -192,7 +192,7 @@ async fn no_exit_runs_before_the_orders_of_its_account_are_known() {
 
 /// F1 holds nothing when its next exit comes, and the order of the exit before
 /// can still fill. Then the lead and the user buy again, the setup is turned
-/// off, and the day ends in India while the service is away.
+/// off and copies into another account, and the day ends in India while the service is away.
 #[tokio::test]
 async fn an_open_order_is_told_after_midnight_without_a_setup_that_is_on() {
     let (house, service) = House::holding("midnight", &["F1"], 150).await;
@@ -222,7 +222,10 @@ async fn an_open_order_is_told_after_midnight_without_a_setup_that_is_on() {
     house.until_alert(AlertKind::UnknownResult).await;
     service.kill();
     house
-        .change_setup(|setup| setup.state = SetupState::Off)
+        .change_setup(|setup| {
+            setup.state = SetupState::Off;
+            setup.followers[0].account = account("F9");
+        })
         .await;
     // It is about 10:30 in India.
     house.world.time.pass(14 * 3600);

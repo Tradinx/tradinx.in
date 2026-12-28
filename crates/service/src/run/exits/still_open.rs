@@ -176,19 +176,23 @@ pub async fn others_that_can_fill(ctx: &Ctx, exit: &Copy, is_write_off: bool) ->
 async fn others_unseen(ctx: &Ctx, exit: &Copy) -> Others {
     let (store, now) = (&ctx.store, ctx.clock.now());
     let watched = store.watched_copies(&ctx.user, &exit.follower, now);
-    let is_other = |copy: &Copy| {
-        matches!(copy.kind, CopyKind::Exit { .. })
-            && copy.id != exit.id
-            && copy.setup_id == exit.setup_id
-            && copy.key == exit.key
-            && !copy.is_written_off
-    };
-    let others = watched.await?.into_iter().filter(is_other);
+    let others = watched.await?.into_iter();
+    let others = others.filter(|copy| is_other_of(copy, exit));
     let marked = others.map(|copy| {
         let after = written_off(&copy, copy.still_open.clone());
         (copy, after)
     });
     Ok(marked.filter(|(_, after)| is_unseen(after)).collect())
+}
+
+/// True for another exit of the same units.
+fn is_other_of(copy: &Copy, exit: &Copy) -> bool {
+    matches!(copy.kind, CopyKind::Exit { .. })
+        && copy.id != exit.id
+        && copy.setup_id == exit.setup_id
+        && copy.follower == exit.follower
+        && copy.key == exit.key
+        && !copy.is_written_off
 }
 
 async fn others_open(ctx: &Ctx, exit: &Copy) -> Others {
@@ -326,6 +330,44 @@ mod tests {
             assert_eq!(in_steps(&before, after.clone()), [after]);
         }
         assert!(in_steps(&before, before.clone()).is_empty());
+    }
+
+    #[test]
+    fn only_another_exit_of_the_same_position_and_setup_is_written_off_too() {
+        let exit = exit();
+        let other = Copy {
+            id: "other".into(),
+            ..exit.clone()
+        };
+        let mut key = other.key.clone();
+        key.instrument.0 = "I9".into();
+        let not_meant = [
+            exit.clone(),
+            Copy {
+                key,
+                ..other.clone()
+            },
+            Copy {
+                setup_id: "S9".into(),
+                ..other.clone()
+            },
+            Copy {
+                follower: AccountId("F9".into()),
+                ..other.clone()
+            },
+            Copy {
+                kind: CopyKind::Entry { limit: None },
+                ..other.clone()
+            },
+            Copy {
+                is_written_off: true,
+                ..other.clone()
+            },
+        ];
+        assert!(is_other_of(&other, &exit));
+        for copy in not_meant {
+            assert!(!is_other_of(&copy, &exit), "{copy:?}");
+        }
     }
 
     /// It was sent at 23:59:59 in India.

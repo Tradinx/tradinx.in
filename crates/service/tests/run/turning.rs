@@ -182,7 +182,8 @@ async fn turning_on_again_needs_the_user_while_units_are_open() {
     assert_eq!(service.turn_on("S1").await, Err(TurnOnError::HoldsCopied));
     assert_eq!(house.setup().await.state, SetupState::Off);
     let version = house.book().await.unwrap().version;
-    service.told();
+    // The save of the lead's order has raised it.
+    assert_eq!(service.told(), [AlertKind::ExitNeeded]);
 
     let on = in_time(service.runner.turn_on(USER, "S1", true)).await;
 
