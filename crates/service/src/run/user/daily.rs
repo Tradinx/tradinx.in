@@ -102,7 +102,7 @@ impl UserLoop {
             }
         }
         let alerts = store.open_alerts(&user).await?;
-        self.end_losses(&alerts, today).await?;
+        let alerts = self.without_old_losses(alerts, today).await?;
         if !self.is_ready() {
             // Nobody can say that they have stayed the same meanwhile.
             self.daily.differs.clear();
@@ -118,12 +118,17 @@ impl UserLoop {
         self.look_at_leads(&setups, &alerts, today).await
     }
 
-    /// The alert of a daily loss is over with its day.
-    async fn end_losses(&self, alerts: &[SavedAlert], today: NaiveDate) -> Result<(), StoreError> {
-        let losses = alerts
-            .iter()
-            .filter(|row| row.alert.kind == AlertKind::DailyLoss);
-        for old in losses.filter(|row| india::day(row.at) < today) {
+    /// The alert of a daily loss is over with its day. Gives those that are still
+    /// open, so that a loss of today is told next to one of yesterday.
+    async fn without_old_losses(
+        &self,
+        alerts: Vec<SavedAlert>,
+        today: NaiveDate,
+    ) -> Result<Vec<SavedAlert>, StoreError> {
+        let is_old =
+            |row: &SavedAlert| row.alert.kind == AlertKind::DailyLoss && india::day(row.at) < today;
+        let (old, open): (Vec<_>, Vec<_>) = alerts.into_iter().partition(is_old);
+        for old in old {
             let solved = Solved {
                 kinds: vec![AlertKind::DailyLoss],
                 account: old.alert.account.clone(),
@@ -133,7 +138,7 @@ impl UserLoop {
             };
             self.ctx.store.solve_alerts(&self.ctx.user, &solved).await?;
         }
-        Ok(())
+        Ok(open)
     }
 
     /// One that cannot be read is told about its setup, and the others go on. What

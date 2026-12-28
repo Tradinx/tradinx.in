@@ -1,6 +1,6 @@
 //! That a stop for the daily loss is neither forgotten nor left untold.
 
-use mongodb::bson::doc;
+use mongodb::bson::{doc, Document};
 use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
 use tradinx_core::{FollowerState, Side};
@@ -8,7 +8,7 @@ use tradinx_core::{FollowerState, Side};
 use crate::closes::on_friday;
 use crate::daily_loss::{holding, limited, turn_off, turn_on_again, until_paused};
 use crate::house::*;
-use crate::world::USER;
+use crate::world::{DAY, HOUR, MINUTE, USER};
 
 /// The results of F1 cannot be saved, or can again.
 async fn refuse_f1(house: &House, is_refused: bool) {
@@ -56,6 +56,40 @@ async fn a_save_that_fails_makes_nobody_forget_a_loss() {
     until_paused(&house, "S1", "F1").await;
     let days = house.store().days(USER, house.day()).await.unwrap();
     assert_eq!(days.stopped(), [account("F1"), account("F2")].into());
+}
+
+/// The alert of Friday is open again, as if nobody had been able to close it. F1
+/// is stopped in the very look that closes it.
+#[tokio::test]
+async fn a_stop_is_told_next_to_the_alert_of_an_earlier_day() {
+    let (house, service) = on_friday("stop_told", dec!(101)).await;
+    house.price(dec!(80));
+    until_paused(&house, "S1", "F1").await;
+    house.until_alert(AlertKind::DailyLoss).await;
+    service.stop().await;
+    house.world.time.pass(2 * DAY + 10 * HOUR + 10 * MINUTE);
+    let mut service = house.start().await;
+    house.looked_at().await;
+    assert_eq!(house.state_of("S1", "F1").await, FollowerState::On);
+    pause(&house, FollowerState::Paused { until: None }).await;
+    house.fake().first_price(INSTRUMENT, dec!(60), dec!(80));
+    house.looked_at().await;
+    assert_eq!(service.told(), []);
+
+    open_again(&house).await;
+    pause(&house, FollowerState::On).await;
+
+    until_paused(&house, "S1", "F1").await;
+    assert_eq!(service.told(), [AlertKind::DailyLoss]);
+    let told = house.alert(AlertKind::DailyLoss).await.unwrap();
+    assert_eq!(told.at.date_naive(), house.day());
+}
+
+async fn open_again(house: &House) {
+    let rows = house.world.db.raw.collection::<Document>("alerts");
+    let change = doc! { "$set": { "is_open": true }, "$unset": { "closed_at": "" } };
+    let changed = rows.update_many(doc! {}, change).await.unwrap();
+    assert_eq!(changed.modified_count, 1);
 }
 
 /// The user has paused F1, which reaches its limit then. The price recovers.
