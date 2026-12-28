@@ -83,8 +83,8 @@ pub struct UserLoop {
     pub(super) heard: BTreeSet<AccountId>,
     /// Setups for which the orders of the lead could not be saved.
     pub(super) failing: BTreeMap<String, Failing>,
-    /// The setups with a copy that cannot be read, as the user was told.
-    pub(super) told_copies: BTreeSet<Option<String>>,
+    /// The copies of each setup that cannot be read, as the user was told.
+    pub(super) told_copies: BTreeMap<Option<String>, BTreeSet<String>>,
     /// The leads of all setups.
     pub(super) leads: BTreeSet<AccountId>,
     /// At least one setup is on.
@@ -137,7 +137,7 @@ impl UserLoop {
             rows: OrderRows::default(),
             heard: BTreeSet::new(),
             failing: BTreeMap::new(),
-            told_copies: BTreeSet::new(),
+            told_copies: BTreeMap::new(),
             leads: BTreeSet::new(),
             is_copying: false,
             followed: BTreeSet::new(),

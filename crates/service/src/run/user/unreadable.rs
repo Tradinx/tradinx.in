@@ -38,34 +38,69 @@ impl UserLoop {
     }
 
     /// Nobody follows the order of such a copy. The user is told once for each
-    /// setup, and the alert closes when they can be read again.
+    /// setup, and the alert closes when each of them was read again. Not to find
+    /// one is not enough: a day later nobody asks for it any more.
     pub(super) async fn tell_unreadable_copies(&mut self, copies: &[Unreadable], open: &[&Alert]) {
         let is_it = |alert: &&&Alert| alert.kind == AlertKind::CopyUnreadable;
         let open: Vec<_> = open.iter().filter(is_it).collect();
-        self.told_copies
-            .extend(open.iter().map(|alert| alert.setup_id.clone()));
+        for alert in &open {
+            let ids = alert.unsaved.iter().map(|(id, _)| id.clone());
+            let told = self.told_copies.entry(alert.setup_id.clone());
+            told.or_default().extend(ids);
+        }
         let broken: BTreeSet<_> = copies.iter().map(|copy| &copy.setup_id).collect();
         for setup_id in &broken {
             let own = copies.iter().filter(|copy| copy.setup_id == **setup_id);
-            let accounts = own.filter_map(|copy| copy.account.as_ref());
-            let alert = texts::copy_unreadable(setup_id.as_deref(), &accounts.collect());
-            if self.told_copies.insert((*setup_id).clone()) {
-                self.ctx.raise(alert).await;
-            } else if open.is_empty() {
-                let raise = self.ctx.store.raise_alert(&self.ctx.user, &alert);
-                if let Err(error) = raise.await {
-                    tracing::error!(%error, "an alert was not saved");
-                }
-            }
+            self.tell_unreadable(setup_id, &own.collect::<Vec<_>>(), open.is_empty())
+                .await;
         }
-        let over = self.told_copies.iter();
-        let over: Vec<_> = over.filter(|id| !broken.contains(id)).cloned().collect();
-        for setup_id in over {
+        let told: Vec<_> = self.told_copies.clone().into_iter().collect();
+        for (setup_id, ids) in told {
             // Without a name every setup is meant, so that has to wait.
-            if setup_id.is_some() || broken.is_empty() {
+            let is_over = !broken.contains(&setup_id) && (setup_id.is_some() || broken.is_empty());
+            // Once the user has closed it, nobody has to look any more.
+            if is_over && (open.is_empty() || self.are_all_read(&ids).await) {
                 self.are_readable_again(setup_id).await;
             }
         }
+    }
+
+    /// `copies` are those of one setup.
+    async fn tell_unreadable(
+        &mut self,
+        setup_id: &Option<String>,
+        copies: &[&Unreadable],
+        is_closed: bool,
+    ) {
+        let told = self.told_copies.get(setup_id);
+        let before = told.cloned().unwrap_or_default();
+        let ids: BTreeSet<String> = copies.iter().filter_map(|copy| copy.id.clone()).collect();
+        let ids: BTreeSet<String> = before.union(&ids).cloned().collect();
+        let accounts = copies.iter().filter_map(|copy| copy.account.as_ref());
+        let alert = Alert {
+            unsaved: ids.iter().map(|id| (id.clone(), 0)).collect(),
+            ..texts::copy_unreadable(setup_id.as_deref(), &accounts.collect())
+        };
+        if told.is_none() {
+            self.ctx.raise(alert).await;
+        } else if is_closed || ids != before {
+            let raise = self.ctx.store.raise_alert(&self.ctx.user, &alert);
+            if let Err(error) = raise.await {
+                tracing::error!(%error, "an alert was not saved");
+                return;
+            }
+        }
+        self.told_copies.insert(setup_id.clone(), ids);
+    }
+
+    /// One that was deleted counts as read.
+    async fn are_all_read(&self, ids: &BTreeSet<String>) -> bool {
+        for id in ids {
+            if self.ctx.store.copy(&self.ctx.user, id).await.is_err() {
+                return false;
+            }
+        }
+        true
     }
 
     async fn are_readable_again(&mut self, setup_id: Option<String>) {

@@ -292,6 +292,12 @@ impl House {
         }
     }
 
+    /// Seconds until the day ends in India.
+    pub fn until_midnight(&self) -> u64 {
+        let left = midnight() - self.world.db.clock.now();
+        u64::try_from(left.num_seconds()).unwrap()
+    }
+
     /// Time passes until this is so, about as fast as the service can follow.
     pub async fn pass_until<F: Future<Output = bool>>(&self, what: &str, is_so: impl Fn() -> F) {
         let looks = async {
@@ -556,6 +562,11 @@ fn feed_timings() -> FeedTimings {
 pub async fn in_time<T>(work: impl Future<Output = T>) -> T {
     let done = timeout(LONGEST_WAIT, work).await;
     done.expect("it takes too long")
+}
+
+/// The end of the first day in India.
+pub fn midnight() -> DateTime<Utc> {
+    "2027-01-15T18:30:00Z".parse().unwrap()
 }
 
 pub async fn in_charge(service: &Service) {

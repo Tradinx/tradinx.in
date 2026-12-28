@@ -15,7 +15,7 @@ use super::state::UserLoop;
 use super::texts;
 use super::unsaved::{not_in, with_new, Unsaved};
 use crate::alerts::{Alert, AlertKind, Solved};
-use crate::store::{Found, StoreError};
+use crate::store::{Found, StoreError, Unreadable};
 
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
@@ -261,22 +261,31 @@ impl UserLoop {
         };
         let due = self.failing.iter().filter(|(_, row)| is_due(row));
         let due: Vec<String> = due.map(|(id, _)| id.clone()).collect();
+        if due.is_empty() {
+            return Ok(());
+        }
+        // This logs a setup that cannot be read only once.
+        let found = match self.ctx.store.found_setups(&self.ctx.user).await {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::error!(%error, "the setups were not read");
+                return Ok(());
+            }
+        };
         for setup_id in due {
-            let setup = match self.ctx.store.setup(&self.ctx.user, &setup_id).await {
-                Ok(Some(setup)) => setup,
-                // It was deleted, so nothing has to be saved any more.
-                Ok(None) => {
+            let mut rows = found.rows.iter();
+            let Some(setup) = rows.find(|setup| setup.id == setup_id) else {
+                let mut unreadable = found.unreadable.iter();
+                let is_it = |row: &Unreadable| row.id.as_ref().is_none_or(|id| *id == setup_id);
+                if !unreadable.any(is_it) {
+                    // It was deleted, so nothing has to be saved any more.
                     self.works_again(&setup_id).await;
-                    continue;
                 }
-                Err(error) => {
-                    tracing::error!(setup_id, %error, "a setup was not read");
-                    continue;
-                }
+                continue;
             };
             if self.heard.contains(&setup.lead) {
                 let orders = self.known_orders(&setup.lead);
-                self.count_in(&setup, &orders, Seen::AfterReconnect).await?;
+                self.count_in(setup, &orders, Seen::AfterReconnect).await?;
             }
         }
         Ok(())

@@ -22,6 +22,8 @@ pub struct Found<T> {
 /// What is still known of a row that cannot be read.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Unreadable {
+    /// Of the setup or the copy.
+    pub id: Option<String>,
     pub setup_id: Option<String>,
     /// The lead of a setup, and the follower of a copy.
     pub account: Option<AccountId>,
@@ -32,13 +34,13 @@ pub struct Unreadable {
 pub(super) struct Logged(Arc<Mutex<BTreeSet<String>>>);
 
 impl Logged {
-    /// Never logs what is in the row.
+    /// Logs which row it is, and never what is in it.
     pub fn log(&self, collection: &str, row: &RawDocument) {
-        let id = row.get("_id").ok().flatten();
-        let id = format!("{collection}: {id:?}");
+        let raw = format!("{:?}", row.get("_id").ok().flatten());
         let mut logged = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if logged.insert(id.clone()) {
-            tracing::error!(row = id, "a row cannot be read, so it is left out");
+        if logged.insert(format!("{collection}: {raw}")) {
+            let id = text(row, &["_id", "id"]).unwrap_or(raw);
+            tracing::error!(collection, id, "a row cannot be read, so it is left out");
         }
     }
 }
@@ -66,9 +68,9 @@ impl Store {
                 Err(_) => {
                     let row = cursor.current();
                     self.logged.log(collection, row);
-                    let id = text(row, &["setup_id"]);
                     unreadable.push(Unreadable {
-                        setup_id: id,
+                        id: text(row, &["_id", "id"]),
+                        setup_id: text(row, &["setup_id"]),
                         account: text(row, account).map(AccountId),
                     });
                 }

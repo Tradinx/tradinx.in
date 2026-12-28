@@ -5,6 +5,7 @@ use tradinx::alerts::AlertKind;
 use tradinx_core::Side;
 
 use crate::house::*;
+use crate::logs;
 use crate::world::USER;
 
 const FEED: &str = "tradinx_cirrus::stream";
@@ -93,42 +94,4 @@ async fn a_feed_that_breaks_off_counts_as_lost() {
         .await;
     house.lead(Side::Sell, 75);
     house.until_held("F1", 0).await;
-}
-
-/// A log that breaks off whoever writes a certain line.
-mod logs {
-    use std::io::{self, Write};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Once;
-
-    /// How long the message is that no other test sends.
-    pub const BREAKING_BYTES: usize = 4_321;
-    static START: Once = Once::new();
-    static IS_SET: AtomicBool = AtomicBool::new(false);
-
-    struct Writer;
-
-    impl Write for Writer {
-        fn write(&mut self, line: &[u8]) -> io::Result<usize> {
-            let mark = format!("bytes={BREAKING_BYTES}");
-            let is_marked = String::from_utf8_lossy(line).contains(&mark);
-            // Only once: the thread keeps the line, and writes it with the next.
-            if is_marked && IS_SET.swap(false, Ordering::SeqCst) {
-                panic!("a test breaks off the feed");
-            }
-            Ok(line.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    pub fn break_off_at_the_mark() {
-        IS_SET.store(true, Ordering::SeqCst);
-        START.call_once(|| {
-            let logs = tracing_subscriber::fmt().with_max_level(tracing::Level::WARN);
-            logs.with_ansi(false).with_writer(|| Writer).init();
-        });
-    }
 }

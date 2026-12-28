@@ -111,8 +111,9 @@ pub struct Alert {
     /// Why nothing closes them.
     pub cause: Option<Cause>,
     /// Orders of the lead that could not be saved, by ID, with their filled
-    /// units. Only for `CopyingFailed`, which is open until each of them is
-    /// saved or the user marks it as done.
+    /// units, for `CopyingFailed`. For `CopyUnreadable` the IDs of the copies. It
+    /// is open until each of them is saved or read, or the user marks it as done.
+    /// Empty for all others.
     #[serde(default)]
     pub unsaved: Vec<(String, i64)>,
 }

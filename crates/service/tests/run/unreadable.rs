@@ -1,7 +1,6 @@
 //! Rows that this version cannot read, and a task that fails again and again.
 //! Neither stops what does not depend on it, and neither goes on without a word.
 
-use chrono::{DateTime, Utc};
 use mongodb::bson::{doc, Bson, Document};
 use tradinx::alerts::{AlertKind, SavedAlert, Solved};
 use tradinx::store::StoreError;
@@ -10,6 +9,7 @@ use tradinx_fake_cirrus::Behaviour;
 
 use crate::failing::{holds, two_setups, until_told, without_the_last_order};
 use crate::house::*;
+use crate::logs;
 use crate::world::{DAY, USER};
 
 /// Puts this value into the row of S1, and gives the one before.
@@ -32,6 +32,17 @@ async fn until_open(house: &House, kind: AlertKind, is_open: bool) {
             house.alert(kind).await.is_some() == is_open
         })
         .await;
+}
+
+async fn is_marked_as_done(house: &House, kind: AlertKind) {
+    let done = Solved {
+        kinds: vec![kind],
+        account: None,
+        key: None,
+        setup_id: None,
+        copy_id: None,
+    };
+    house.store().solve_alerts(USER, &done).await.unwrap();
 }
 
 async fn failed(house: &House) -> SavedAlert {
@@ -173,6 +184,94 @@ async fn a_copy_that_cannot_be_read_stops_no_other() {
     until_open(&house, AlertKind::CopyUnreadable, false).await;
 }
 
+/// Nobody finds the entry of S1 any more after midnight, unless it was read.
+async fn unread_until_midnight(name: &str) -> (House, Service, Bson) {
+    let (house, service) = two_setups(name).await;
+    service.stop().await;
+    house.world.time.pass(house.until_midnight() - 20);
+    let service = house.start().await;
+    in_charge(&service).await;
+    put(&house, "copies", "state", "Unknown").await;
+    let units = put(&house, "copies", "copy.units", "broken").await;
+    until_open(&house, AlertKind::CopyUnreadable, true).await;
+    (house, service, units)
+}
+
+#[tokio::test]
+async fn a_copy_that_was_never_read_again_stays_told_after_midnight() {
+    let (house, mut service, units) = unread_until_midnight("copy_midnight").await;
+    service.told();
+    for _ in 0..3 {
+        house.pass(20).await;
+        house.looked_at().await;
+        assert!(house.alert(AlertKind::CopyUnreadable).await.is_some());
+    }
+    assert!(!service.told().contains(&AlertKind::CopyUnreadable));
+
+    put(&house, "copies", "copy.units", units).await;
+    until_open(&house, AlertKind::CopyUnreadable, false).await;
+}
+
+#[tokio::test]
+async fn a_copy_that_was_never_read_again_stays_told_after_a_restart() {
+    let (house, service, units) = unread_until_midnight("copy_restart").await;
+    service.stop().await;
+    house.world.time.pass(DAY);
+
+    let mut service = house.start().await;
+    in_charge(&service).await;
+    house.looked_at().await;
+    assert!(house.alert(AlertKind::CopyUnreadable).await.is_some());
+    assert!(!service.told().contains(&AlertKind::CopyUnreadable));
+
+    put(&house, "copies", "copy.units", units).await;
+    until_open(&house, AlertKind::CopyUnreadable, false).await;
+}
+
+/// The user has looked, and nothing can come of that copy any more.
+#[tokio::test]
+async fn a_copy_from_yesterday_that_was_marked_as_done_is_not_told_again() {
+    let (house, _service, _) = unread_until_midnight("copy_marked").await;
+    house.pass(20).await;
+    house.looked_at().await;
+    is_marked_as_done(&house, AlertKind::CopyUnreadable).await;
+    house.pass(60).await;
+    house.looked_at().await;
+    assert!(house.alert(AlertKind::CopyUnreadable).await.is_none());
+}
+
+/// Its order can still show up today.
+#[tokio::test]
+async fn an_exit_that_seemed_never_placed_and_cannot_be_read_is_told() {
+    let (house, _service) = two_setups("settled_unread").await;
+    put(&house, "copies", "state", "Rejected").await;
+    put(&house, "copies", "copy.never_placed", 75_i64).await;
+    house.looked_at().await;
+    assert!(house.alert(AlertKind::CopyUnreadable).await.is_none());
+
+    put(&house, "copies", "copy.units", "broken").await;
+
+    until_open(&house, AlertKind::CopyUnreadable, true).await;
+}
+
+/// It is looked at again and again.
+#[tokio::test]
+async fn a_setup_that_cannot_be_read_is_logged_once() {
+    logs::begin();
+    let (house, _service) = two_setups("logged_once").await;
+    house.add(&setup("S_LOGGED", "L3", &["F3"])).await;
+    let rows = house.world.db.raw.collection::<Document>("setups");
+    let change = doc! { "$set": { "setup.followers": "broken" } };
+    let broken = rows.update_one(doc! { "setup_id": "S_LOGGED" }, change);
+    broken.await.unwrap();
+    until_open(&house, AlertKind::CopyingFailed, true).await;
+    house.pass(120).await;
+    house.looked_at().await;
+
+    let lines = logs::with("S_LOGGED");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+}
+
 /// It breaks off at every look, before anything is copied.
 #[tokio::test]
 async fn a_task_that_fails_again_and_again_is_told() {
@@ -212,9 +311,8 @@ async fn an_alert_about_a_failing_task_ends_after_a_restart() {
     let (house, service) = two_setups("task_restart").await;
     house.world.time.break_off_always("UserLoop>::tick");
     until_open(&house, AlertKind::CopyingStopped, true).await;
-    service.kill();
+    service.stop().await;
     house.world.time.break_nothing_off();
-    house.world.time.pass(LEASE);
     let _service = house.start().await;
     until_open(&house, AlertKind::CopyingStopped, false).await;
 }
@@ -248,7 +346,7 @@ async fn told_as_missed(house: &House) {
 #[tokio::test]
 async fn a_stop_over_night_stays_told_after_a_restart() {
     let (house, service) = sold_while_nothing_works("stopped_restart").await;
-    service.kill();
+    service.stop().await;
     house.world.time.break_nothing_off();
     without_the_last_order(&house).await;
     house.world.time.pass(DAY);
@@ -261,20 +359,12 @@ async fn a_stop_over_night_stays_told_after_a_restart() {
     assert_eq!(service.runner.health().failing_users, 0);
 
     // The next start says nothing new.
-    service.kill();
-    house.world.time.pass(LEASE);
+    service.stop().await;
     let mut service = house.start().await;
     told_as_missed(&house).await;
     assert!(!service.told().contains(&AlertKind::CopyingStopped));
 
-    let done = Solved {
-        kinds: vec![AlertKind::CopyingStopped],
-        account: None,
-        key: None,
-        setup_id: None,
-        copy_id: None,
-    };
-    house.store().solve_alerts(USER, &done).await.unwrap();
+    is_marked_as_done(&house, AlertKind::CopyingStopped).await;
     house.pass(180).await;
     assert!(house.alert(AlertKind::CopyingStopped).await.is_none());
 }
@@ -285,8 +375,12 @@ async fn a_stop_over_night_stays_told_without_a_restart() {
     let (house, service) = sold_while_nothing_works("stopped_night").await;
     without_the_last_order(&house).await;
     house.world.time.pass(DAY);
-    house.pass(120).await;
-    assert_eq!(service.runner.health().failing_users, 1);
+    // The lease has ended, so the next term counts anew.
+    house
+        .pass_until("the task does not fail", || async {
+            service.runner.health().failing_users == 1
+        })
+        .await;
 
     house.world.time.break_nothing_off();
 
@@ -294,32 +388,30 @@ async fn a_stop_over_night_stays_told_without_a_restart() {
     assert_eq!(service.runner.health().failing_users, 0);
 }
 
-/// The alert could only be saved after midnight, and the first failure was before.
+/// The user marks it as done after midnight, while nothing works yet. The one that
+/// comes back is from the new day, and the first failure is not.
 #[tokio::test]
 async fn a_stop_that_began_just_before_midnight_stays_told() {
     let (house, service) = two_setups("stopped_midnight").await;
     service.stop().await;
-    let clock = house.world.db.clock.clone();
-    let midnight: DateTime<Utc> = "2027-01-15T18:30:00Z".parse().unwrap();
-    let until = |at: DateTime<Utc>| u64::try_from((at - clock.now()).num_seconds()).unwrap();
-    house.world.time.pass(until(midnight) - 20);
+    house.world.time.pass(house.until_midnight() - 20);
     let service = house.start().await;
     in_charge(&service).await;
-    house.world.time.pass(until(midnight));
-    house.world.db.refuse_inserts("alerts", true).await;
+    house.world.time.pass(house.until_midnight());
     house.world.time.break_off_always("UserLoop>::tick");
     house.lead(Side::Sell, 75);
+    house.until_alert(AlertKind::CopyingStopped).await;
+    without_the_last_order(&house).await;
 
     house
-        .until("the task does not fail", || async {
-            service.runner.health().failing_users == 1
+        .pass_until("no alert is from the new day", || async {
+            let alert = house.alert(AlertKind::CopyingStopped).await;
+            if alert.as_ref().is_some_and(|row| row.first_at < midnight()) {
+                is_marked_as_done(&house, AlertKind::CopyingStopped).await;
+            }
+            alert.is_some_and(|row| row.first_at >= midnight())
         })
         .await;
-    house.pass(1).await;
-    house.world.db.refuse_inserts("alerts", false).await;
-    let stopped = house.until_alert(AlertKind::CopyingStopped).await;
-    assert!(stopped.first_at >= midnight, "{}", stopped.first_at);
-    without_the_last_order(&house).await;
     house.world.time.break_nothing_off();
 
     told_as_missed(&house).await;
@@ -329,7 +421,7 @@ async fn a_stop_that_began_just_before_midnight_stays_told() {
 #[tokio::test]
 async fn a_stop_that_ends_on_the_same_day_is_over() {
     let (house, service) = sold_while_nothing_works("stopped_day").await;
-    service.kill();
+    service.stop().await;
     house.world.time.break_nothing_off();
     house.world.time.pass(3 * 3600);
 
