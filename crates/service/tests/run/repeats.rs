@@ -164,4 +164,27 @@ async fn an_exit_is_not_asked_for_again_after_the_next_login() {
     house.world.logged_in(USER).await;
 
     nothing_was_sold_twice(&house, sends, AlertKind::UnknownResult).await;
+    // The alert about the access is about the same units, and they may be gone.
+    let text = house.until_alert(AlertKind::AccessRemoved).await.alert.text;
+    let doubt = "75 units of I1 in account F1, of which 75 may have been exited already";
+    assert!(text.contains(doubt), "{text}");
+    assert!(
+        text.contains("look first how many are still there"),
+        "{text}"
+    );
+}
+
+/// The service was not there when the user turned the setup off.
+#[tokio::test]
+async fn an_exit_is_not_asked_for_again_after_a_restart_with_the_setup_off() {
+    let (house, service) = asked_once("repeat_restart", no_answer(1)).await;
+    service.stop().await;
+    turn_off(&house).await;
+    sell_by_hand(&house);
+    let sends = house.sends();
+
+    let service = house.start().await;
+    in_charge(&service).await;
+
+    nothing_was_sold_twice(&house, sends, AlertKind::UnknownResult).await;
 }

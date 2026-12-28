@@ -43,8 +43,8 @@ pub fn access_removed(held: &[String]) -> Alert {
     let open = match held.is_empty() {
         true => "No copied units are open.".to_string(),
         false => format!(
-            "These copied units are still open, and nothing closes them now: {}. Close them in \
-             your broker's app.",
+            "These copied units still count as open, and nothing closes them now: {}. \
+             {ONLY_BY_HAND} {LOOK_FIRST}",
             held.join(", ")
         ),
     };
@@ -59,14 +59,18 @@ pub fn access_removed(held: &[String]) -> Alert {
 pub fn access_is_back(open: &[String]) -> Alert {
     let text = format!(
         "{BACK}, but the setups that were turned off with the old login stay off. What their leads \
-         did meanwhile was not copied, and that includes exits. These copied units are still open, \
-         and nothing closes them now: {}. Compare them with the positions of the leads in your \
-         broker's app. {ONLY_BY_HAND} Then mark this as done. A setup that you turn on again does \
-         not know them any more, and never exits them.",
+         did meanwhile was not copied, and that includes exits. These copied units still count as \
+         open, and nothing closes them now: {}. Compare them with the positions of the leads in \
+         your broker's app. {ONLY_BY_HAND} {LOOK_FIRST} Then mark this as done. A setup that you \
+         turn on again does not know them any more, and never exits them.",
         open.join(", ")
     );
     of_the_user(AlertKind::AccessRemoved, text)
 }
+
+/// Whoever exits what an exit of before has sold sells units of their own.
+const LOOK_FIRST: &str = "Before you exit any, look first how many are still there: an exit that \
+                          had begun before may have sold some already.";
 
 const BACK: &str = "Cirrus accepts the login again";
 

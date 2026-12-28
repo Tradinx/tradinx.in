@@ -57,7 +57,11 @@ async fn units_that_are_still_open_stay_told_after_the_next_login() {
         assert!(text.contains(&units), "{text}");
     }
     assert!(text.contains("first cancel every open order"), "{text}");
+    let raised = house.alert(AlertKind::AccessRemoved).await.unwrap().count;
     house.looked_at().await;
+    house.pass(10).await;
+    let again = house.alert(AlertKind::AccessRemoved).await.unwrap().count;
+    assert_eq!(again, raised, "nothing new is open");
     assert!(!service.told().contains(&AlertKind::AccessRemoved));
     // Neither a new day nor a restart ends it. It is a Monday then.
     house.world.time.pass(3 * DAY);
@@ -127,6 +131,9 @@ async fn a_book_that_cannot_be_read_counts_as_one_with_open_units() {
     rows.update_one(of(), broken).await.unwrap();
     remove(&house).await;
     let first = house.alert(AlertKind::AccessRemoved).await.unwrap().alert;
+    for part in ["first cancel every open order", "look first how many"] {
+        assert!(first.text.contains(part), "{}", first.text);
+    }
     let unread = "units of the setup S1, which cannot be read";
     assert!(first.text.contains(unread), "{}", first.text);
 
