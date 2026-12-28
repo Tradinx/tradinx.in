@@ -119,6 +119,8 @@ pub struct World {
     late: Vec<Copy>,
     /// Exits by hand that have ended without all of their units.
     pub ended: Vec<Copy>,
+    /// Orders of the lead that were heard only after "Done".
+    pub seen: Vec<LeadOrder>,
     pub names: usize,
 }
 
@@ -150,6 +152,7 @@ impl World {
             lost: Vec::new(),
             late: Vec::new(),
             ended: Vec::new(),
+            seen: Vec::new(),
             names: 0,
         }
     }
@@ -305,6 +308,11 @@ impl World {
     }
 
     fn send(&mut self, exit: Copy, fate: Fate) -> Checked {
+        let fate = if self.is_still_due(&exit) {
+            fate
+        } else {
+            Fate::Fails
+        };
         let (fate, filled) = self.really(&exit, fate)?;
         match fate {
             Fate::Fills => {
@@ -431,6 +439,7 @@ impl World {
     }
 
     fn check(&self) -> Checked {
+        self.check_seen()?;
         for row in &self.book.held {
             prop_assert!((0..=row.units.abs()).contains(&row.lot_due), "{row:?}");
         }

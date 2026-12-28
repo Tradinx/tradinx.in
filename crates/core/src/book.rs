@@ -84,12 +84,18 @@ impl LeadProgress {
     }
 
     /// Joins two rows of one order. The more filled one wins, then the priced one.
+    /// What was counted here as opened and closed stays.
     fn merged(&self, other: LeadProgress) -> LeadProgress {
         let is_done = self.is_done || other.is_done;
         let is_other_ahead =
             (other.filled_units, other.priced_units) > (self.filled_units, self.priced_units);
         let kept = if is_other_ahead { other } else { self.clone() };
-        LeadProgress { is_done, ..kept }
+        LeadProgress {
+            opened_units: self.opened_units,
+            closed_units: self.closed_units,
+            is_done,
+            ..kept
+        }
     }
 
     /// An order as it stood before copying started.
@@ -261,19 +267,24 @@ impl Book {
         };
         // An order without an ID cannot be saved. If it was already filled and
         // gets an ID later, it will look like a new fill.
-        orders
-            .iter()
-            .fold(empty, |book, order| match &order.order_id {
-                Some(id) => {
-                    let row = LeadProgress::before_start(order, book.net(&order.key));
-                    let progress = match book.progress(id) {
-                        Some(saved) => saved.merged(row),
-                        None => row,
-                    };
-                    book.with_order(id, progress)
-                }
-                None => book,
-            })
+        empty.with_seen(orders)
+    }
+
+    /// The units of these orders are in the lead's position already, and nobody
+    /// copies them. What they fill from now on is new.
+    pub(crate) fn with_seen<'a>(&self, orders: impl IntoIterator<Item = &'a LeadOrder>) -> Book {
+        let orders = orders.into_iter();
+        orders.fold(self.clone(), |book, order| match &order.order_id {
+            Some(id) => {
+                let row = LeadProgress::before_start(order, book.net(&order.key));
+                let progress = match book.progress(id) {
+                    Some(saved) => saved.merged(row),
+                    None => row,
+                };
+                book.with_order(id, progress)
+            }
+            None => book,
+        })
     }
 
     pub(crate) fn net(&self, key: &PositionKey) -> i64 {

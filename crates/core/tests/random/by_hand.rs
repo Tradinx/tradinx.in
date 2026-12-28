@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use tradinx_core::{
     done_by_hand, exit_by_hand, on_copy_ended, on_exit_dropped, on_exit_failed, on_exit_unknown,
     on_units_gone, open_units, plan_exit, take_lead_position, units_by_hand, units_due,
-    units_too_many, Book, Copy, CopyKind, FollowerState, NotYet, OpenUnits, Side,
+    units_too_many, Book, Copy, CopyKind, FollowerState, LeadOrder, NotYet, OpenUnits, Side,
 };
 
 use crate::common::*;
@@ -153,18 +153,40 @@ impl World {
             () if own.clone().any(|(_, own)| own.has_lost_too_much()) => Some(NotYet::InDoubt),
             () => None,
         };
-        let taken = take_lead_position(&self.book, &key(key_id), net);
+        // Nobody has heard of the order that made the difference.
+        let units = net - lead.net;
+        let side = if units > 0 { Side::Buy } else { Side::Sell };
+        let id = format!("unheard:{}", self.seen.len());
+        let order = LeadOrder {
+            key: key(key_id),
+            lot_size: LOT,
+            ..ended(order(&id, side, units.abs()))
+        };
+        let orders = if units == 0 { vec![] } else { vec![order] };
+        let taken = take_lead_position(&self.book, &key(key_id), net, &orders);
         prop_assert_eq!(taken.as_ref().err(), expected.as_ref());
         let Ok(book) = taken else {
             return Ok(());
         };
         self.book = book;
+        self.seen.extend(orders);
         let before = lead.net;
         let closes = self.leads.get_mut(key_id).unwrap().turns_out(net);
         for (at, position) in self.positions.iter_mut().filter(|(at, _)| at.1 == key_id) {
             position.is_between |= position.is_waiting() && !closes.is_empty();
             let units = position.put_aside(&closes, before, net);
             self.asides.get_mut(at).unwrap().units += units;
+        }
+        Ok(())
+    }
+
+    /// The orders behind a position that was taken over change nothing any more,
+    /// whenever they are heard.
+    pub fn check_seen(&self) -> Checked {
+        for order in &self.seen {
+            let step = step(&self.book, &self.setup, order);
+            prop_assert_eq!(&step.copies, &vec![]);
+            prop_assert_eq!(&step.book, &self.book);
         }
         Ok(())
     }
@@ -199,7 +221,7 @@ impl World {
     fn user_sells(&mut self, at: Place, units: i64) {
         let there = self.accounts[&at].abs();
         let left = there - units.min(there);
-        if there == 0 {
+        if there == 0 || self.may_have_more(at) {
             return;
         }
         let (all, open) = (self.copied[&at].abs(), self.may_have_sold(at));
@@ -216,6 +238,17 @@ impl World {
         self.asides.get_mut(&at).unwrap().close(gone);
         self.goes(at, gone);
         self.leaves(at, there - left);
+    }
+
+    /// A lost exit for the other side may have added units that nobody wanted. An
+    /// alert names them when it is found. When the user sells some before that,
+    /// this model could not say whether they are of those.
+    fn may_have_more(&self, at: Place) -> bool {
+        let mut lost = self.lost.iter().map(|(exit, _)| exit);
+        lost.any(|exit| {
+            let adds = exit.side.sign() * self.copied[&at] > 0;
+            place(exit) == at && adds && self.is_in_doubt(exit)
+        })
     }
 
     /// All units of exits that are on their way or lost.
@@ -376,8 +409,16 @@ impl World {
         Ok(())
     }
 
+    /// Asked again just before it is sent. An exit for which nothing is due any
+    /// more is not sent.
+    pub fn is_still_due(&self, exit: &Copy) -> bool {
+        units_due(&self.book, exit) > 0
+    }
+
     pub fn send_by_hand(&mut self, exit: Copy, fate: Fate) -> Checked {
         let at = place(&exit);
+        let is_sent = self.is_still_due(&exit);
+        let fate = if is_sent { fate } else { Fate::Fails };
         let (fate, filled) = self.really(&exit, fate)?;
         if matches!(fate, Fate::Fills) {
             self.fill_by_hand(&exit, filled)?;
@@ -388,7 +429,7 @@ impl World {
             Fate::Fills => self.book = on_copy_ended(&self.book, &exit.id),
             Fate::Fails => {
                 self.book = on_exit_failed(&self.book, &exit);
-                self.ended.push(exit.clone());
+                self.ended.extend(is_sent.then(|| exit.clone()));
             }
             Fate::Lost(_) => {
                 self.book = on_exit_unknown(&self.book, &exit);

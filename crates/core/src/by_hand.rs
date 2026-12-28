@@ -13,7 +13,7 @@ use std::fmt;
 
 use chrono::{DateTime, Utc};
 
-use crate::book::{Book, Held};
+use crate::book::{Book, Held, LeadOrder};
 use crate::catch_up::exit;
 use crate::copy::Copy;
 use crate::exit::Share;
@@ -32,6 +32,8 @@ pub enum NotYet {
     /// Nobody knows what became of an exit, and it may have sold units that are
     /// not due.
     InDoubt,
+    /// An order of the lead has filled and can't be told from others yet.
+    UnknownOrder,
 }
 
 impl fmt::Display for NotYet {
@@ -45,6 +47,10 @@ impl fmt::Display for NotYet {
                 f,
                 "The result of an exit of this position is not known. Mark that exit as done first."
             ),
+            NotYet::UnknownOrder => write!(
+                f,
+                "An order of the lead for this position could not be read completely. Try again shortly."
+            ),
         }
     }
 }
@@ -55,9 +61,24 @@ impl fmt::Display for NotYet {
 /// addition are its own, like those from before the start.
 ///
 /// Part of a lot is not put aside. It goes with the next close of the rest.
-pub fn take_lead_position(book: &Book, key: &PositionKey, net: i64) -> Result<Book, NotYet> {
+///
+/// `orders` are the lead's orders at the moment when it held `net`. Count those
+/// that can be counted first. What the others have filled is in `net`, so it is
+/// saved as seen. Otherwise it would count again when they are heard, and
+/// followers would get orders for a position that the lead does not have.
+pub fn take_lead_position(
+    book: &Book,
+    key: &PositionKey,
+    net: i64,
+    orders: &[LeadOrder],
+) -> Result<Book, NotYet> {
     if let Some(reason) = not_yet(book, key) {
         return Err(reason);
+    }
+    // Those of other positions are still to be copied.
+    let orders = || orders.iter().filter(|order| order.key == *key);
+    if orders().any(is_nameless) {
+        return Err(NotYet::UnknownOrder);
     }
     let before = book.net(key);
     let left = match before.signum() == net.signum() {
@@ -69,6 +90,7 @@ pub fn take_lead_position(book: &Book, key: &PositionKey, net: i64) -> Result<Bo
         lead_layers: with_own(&layers, key, net.abs() - left),
         ..book.with_closed(key, &parts, &[]).with_net(key, net)
     };
+    let after = after.with_seen(orders().filter(|order| is_ahead(book, order)));
     let share = Share {
         parts,
         is_flat: left == 0,
@@ -87,6 +109,19 @@ pub fn take_lead_position(book: &Book, key: &PositionKey, net: i64) -> Result<Bo
             (true, true) => after,
         }
     }))
+}
+
+/// It has filled, and can't be recognised once it gets its ID.
+fn is_nameless(order: &LeadOrder) -> bool {
+    order.filled_units > 0 && order.order_id.as_deref().unwrap_or_default().is_empty()
+}
+
+/// It has filled more than was counted. Nothing changes for the others: what is
+/// due when they end is still to come.
+fn is_ahead(book: &Book, order: &LeadOrder) -> bool {
+    let id = order.order_id.as_deref();
+    let saved = id.and_then(|id| book.progress(id));
+    order.filled_units > saved.map_or(0, |saved| saved.filled_units)
 }
 
 /// `after` with the row, which the lead holds less of now. `book` is the one

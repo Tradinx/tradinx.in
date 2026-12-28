@@ -93,7 +93,7 @@ fn a_short_position_and_an_unknown_one() {
     let (_, exit) = pressed(&short, "hand");
     assert_eq!((exit.units, exit.side), (6, Buy));
 
-    let new = take_lead_position(&both_hold(), &key("I2"), 7).unwrap();
+    let new = take_lead_position(&both_hold(), &key("I2"), 7, &[]).unwrap();
     assert_eq!((net(&new, &key("I2")), parts(&new)), (7, (10, 0)));
 }
 
@@ -299,10 +299,10 @@ fn the_book_waits_for_an_entry() {
     let step = step(&both_hold(), &one_to_one(), &order("B", Buy, 5));
 
     assert_eq!(
-        take_lead_position(&step.book, &i1(), 0),
+        take_lead_position(&step.book, &i1(), 0, &[]),
         Err(NotYet::OnItsWay)
     );
-    assert!(take_lead_position(&step.book, &key("I2"), 5).is_ok());
+    assert!(take_lead_position(&step.book, &key("I2"), 5, &[]).is_ok());
     let filled = settle_all(&step);
     assert_eq!(parts(&taken(&filled, 0)), (0, 15));
 }
@@ -402,7 +402,7 @@ fn an_exit_of_another_position_does_not_matter() {
     });
 
     assert_eq!(
-        take_lead_position(&book, &key("I2"), 0),
+        take_lead_position(&book, &key("I2"), 0, &[]),
         Err(NotYet::OnItsWay)
     );
     assert_eq!(parts(&taken(&book, 4)), (4, 6));

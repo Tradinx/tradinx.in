@@ -231,9 +231,12 @@ fn the_book_waits_for_doubt_that_is_not_due() {
     let mut book = lost.clone();
     book.in_doubt[0].not_due = 1;
 
-    assert_eq!(take_lead_position(&book, &i1(), 0), Err(NotYet::InDoubt));
+    assert_eq!(
+        take_lead_position(&book, &i1(), 0, &[]),
+        Err(NotYet::InDoubt)
+    );
     let known = on_copy_ended(&book, &exit.id);
-    assert!(take_lead_position(&known, &i1(), 0).is_ok());
+    assert!(take_lead_position(&known, &i1(), 0, &[]).is_ok());
     // What the user asked for is due in any case.
     let (book, exit) = pressed(&four_and_six(), "hand");
     let lost = on_exit_unknown(&book, &exit);
@@ -255,7 +258,10 @@ fn the_book_waits_for_an_exit_that_is_not_due() {
         ..book
     };
 
-    assert_eq!(take_lead_position(&book, &i1(), 0), Err(NotYet::OnItsWay));
+    assert_eq!(
+        take_lead_position(&book, &i1(), 0, &[]),
+        Err(NotYet::OnItsWay)
+    );
 }
 
 /// What the account still has does not have the units of an exit that has filled
