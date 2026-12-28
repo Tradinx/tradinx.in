@@ -10,16 +10,16 @@ use crate::house::*;
 use crate::unreadable::put;
 use crate::world::USER;
 
-fn change_lead(house: &House, units: i64) {
+pub fn change_lead(house: &House, units: i64) {
     let (fake, product) = (house.fake(), Product::Mis);
     fake.change_position("L1", INSTRUMENT, product, units);
 }
 
-async fn changed(house: &House) -> Option<SavedAlert> {
+pub async fn changed(house: &House) -> Option<SavedAlert> {
     house.alert(AlertKind::PositionChanged).await
 }
 
-async fn until_told(house: &House, is_open: bool) {
+pub async fn until_told(house: &House, is_open: bool) {
     let what = format!("the alert is not open: {is_open}");
     house
         .pass_until(&what, || async {
@@ -113,7 +113,7 @@ fn rests(house: &House, state: &str) {
         .push_order("L1", &resting(house, state).to_string());
 }
 
-fn resting(house: &House, state: &str) -> Value {
+pub fn resting(house: &House, state: &str) -> Value {
     let tag = house.orders_of("L1")[0].order_tag.clone();
     let mut row: Value = serde_json::from_str(&house.fake().order_row(&tag)).unwrap();
     row["order_tag"] = json!("resting");
@@ -123,15 +123,15 @@ fn resting(house: &House, state: &str) -> Value {
     row
 }
 
-/// It can have filled, and nobody has heard of it yet.
+/// It can have filled, and nobody has heard of it yet. `differing` says for how
+/// long that counts.
 #[tokio::test]
 async fn nothing_is_said_while_an_order_of_the_lead_is_open() {
     let (house, _service) = House::holding("lead_trades", &["F1"], 75).await;
     rests(&house, "OPEN");
     house.looked_at().await;
     change_lead(&house, -25);
-    house.pass(40).await;
-    house.looked_at().await;
+    house.pass(80).await;
     assert_eq!(changed(&house).await, None);
 
     rests(&house, "CANCELLED");

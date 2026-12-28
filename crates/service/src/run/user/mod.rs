@@ -24,6 +24,7 @@ mod begin;
 mod conflicts;
 mod daily;
 mod deleting;
+mod differing;
 mod failing;
 mod feed;
 mod follow;

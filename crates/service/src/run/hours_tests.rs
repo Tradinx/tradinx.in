@@ -187,3 +187,21 @@ fn a_market_has_opened_until_the_day_is_over() {
     // Nothing is traded on a Saturday.
     assert!(!has_opened(None, india("2027-01-16", "12:00:00")));
 }
+
+#[test]
+fn a_market_has_closed_from_the_end_of_its_hours() {
+    let gold = market("MCX", "FUTCOM", "GOLD", "2027-02-05");
+    // On its last day an index contract ends earlier than the others.
+    let index = market("NSE", "OPTIDX", "NIFTY", WINTER);
+    let ends = [
+        (Some(&index), "15:30:00"),
+        (Some(&gold), "23:55:00"),
+        (None, "15:30:00"),
+    ];
+    for (market, ends) in ends {
+        let has_closed = |time: &str| has_closed(market, india(WINTER, time));
+        let seen = ["00:00:00", "09:15:00", "15:29:59", ends, "23:59:59"].map(has_closed);
+        assert_eq!(seen, [false, false, false, true, true], "{market:?}");
+    }
+    assert!(!has_closed(Some(&gold), india(WINTER, "23:54:59")));
+}

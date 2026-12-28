@@ -14,6 +14,7 @@ mod copying;
 mod daily_loss;
 mod day;
 mod deleting;
+mod differing;
 mod failing;
 mod feed;
 #[allow(dead_code)]

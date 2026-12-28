@@ -101,6 +101,13 @@ pub fn has_opened(market: Option<&Market>, now: DateTime<Utc>) -> bool {
     possible.any(|hours| hours.start <= local.time())
 }
 
+/// True once the market may have closed on this day.
+pub fn has_closed(market: Option<&Market>, now: DateTime<Utc>) -> bool {
+    let local = local(now);
+    let mut possible = possible_hours(market, local.date()).into_iter();
+    possible.any(|hours| hours.end <= local.time())
+}
+
 fn possible_hours(market: Option<&Market>, day: NaiveDate) -> Vec<Hours> {
     market.map_or_else(any_hours, |market| market.possible_hours(day))
 }
