@@ -1,15 +1,16 @@
 //! Rows that this version cannot read, and a task that fails again and again.
 //! Neither stops what does not depend on it, and neither goes on without a word.
 
+use chrono::{DateTime, Utc};
 use mongodb::bson::{doc, Bson, Document};
-use tradinx::alerts::{AlertKind, SavedAlert};
+use tradinx::alerts::{AlertKind, SavedAlert, Solved};
 use tradinx::store::StoreError;
 use tradinx_core::{SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::failing::{holds, two_setups, until_told, without_the_last_order};
 use crate::house::*;
-use crate::world::USER;
+use crate::world::{DAY, USER};
 
 /// Puts this value into the row of S1, and gives the one before.
 async fn put(house: &House, collection: &str, field: &str, value: impl Into<Bson>) -> Bson {
@@ -216,6 +217,126 @@ async fn an_alert_about_a_failing_task_ends_after_a_restart() {
     house.world.time.pass(LEASE);
     let _service = house.start().await;
     until_open(&house, AlertKind::CopyingStopped, false).await;
+}
+
+/// F1 holds 75, and nothing works when the lead sells them.
+async fn sold_while_nothing_works(name: &str) -> (House, Service) {
+    let (house, service) = two_setups(name).await;
+    house.world.time.break_off_always("UserLoop>::tick");
+    until_open(&house, AlertKind::CopyingStopped, true).await;
+    house.lead(Side::Sell, 75);
+    (house, service)
+}
+
+/// The order book of the next day does not have the sale, so the alert is all
+/// that is left of it.
+async fn told_as_missed(house: &House) {
+    house
+        .pass_until("nobody says that an exit may be missing", || async {
+            let alert = house.alert(AlertKind::CopyingStopped).await;
+            alert.is_some_and(|row| row.alert.text.contains("may be missing"))
+        })
+        .await;
+    house.pass(180).await;
+    let alert = house.alert(AlertKind::CopyingStopped).await.unwrap().alert;
+    for account in ["F1", "F2"] {
+        assert!(alert.text.contains(account), "{}", alert.text);
+    }
+    assert_eq!(house.position("F1"), 75);
+}
+
+#[tokio::test]
+async fn a_stop_over_night_stays_told_after_a_restart() {
+    let (house, service) = sold_while_nothing_works("stopped_restart").await;
+    service.kill();
+    house.world.time.break_nothing_off();
+    without_the_last_order(&house).await;
+    house.world.time.pass(DAY);
+
+    let mut service = house.start().await;
+    told_as_missed(&house).await;
+    let told = service.told().into_iter();
+    let told = told.filter(|kind| *kind == AlertKind::CopyingStopped);
+    assert_eq!(told.count(), 1);
+    assert_eq!(service.runner.health().failing_users, 0);
+
+    // The next start says nothing new.
+    service.kill();
+    house.world.time.pass(LEASE);
+    let mut service = house.start().await;
+    told_as_missed(&house).await;
+    assert!(!service.told().contains(&AlertKind::CopyingStopped));
+
+    let done = Solved {
+        kinds: vec![AlertKind::CopyingStopped],
+        account: None,
+        key: None,
+        setup_id: None,
+        copy_id: None,
+    };
+    house.store().solve_alerts(USER, &done).await.unwrap();
+    house.pass(180).await;
+    assert!(house.alert(AlertKind::CopyingStopped).await.is_none());
+}
+
+/// It fails on until the morning.
+#[tokio::test]
+async fn a_stop_over_night_stays_told_without_a_restart() {
+    let (house, service) = sold_while_nothing_works("stopped_night").await;
+    without_the_last_order(&house).await;
+    house.world.time.pass(DAY);
+    house.pass(120).await;
+    assert_eq!(service.runner.health().failing_users, 1);
+
+    house.world.time.break_nothing_off();
+
+    told_as_missed(&house).await;
+    assert_eq!(service.runner.health().failing_users, 0);
+}
+
+/// The alert could only be saved after midnight, and the first failure was before.
+#[tokio::test]
+async fn a_stop_that_began_just_before_midnight_stays_told() {
+    let (house, service) = two_setups("stopped_midnight").await;
+    service.stop().await;
+    let clock = house.world.db.clock.clone();
+    let midnight: DateTime<Utc> = "2027-01-15T18:30:00Z".parse().unwrap();
+    let until = |at: DateTime<Utc>| u64::try_from((at - clock.now()).num_seconds()).unwrap();
+    house.world.time.pass(until(midnight) - 20);
+    let service = house.start().await;
+    in_charge(&service).await;
+    house.world.time.pass(until(midnight));
+    house.world.db.refuse_inserts("alerts", true).await;
+    house.world.time.break_off_always("UserLoop>::tick");
+    house.lead(Side::Sell, 75);
+
+    house
+        .until("the task does not fail", || async {
+            service.runner.health().failing_users == 1
+        })
+        .await;
+    house.pass(1).await;
+    house.world.db.refuse_inserts("alerts", false).await;
+    let stopped = house.until_alert(AlertKind::CopyingStopped).await;
+    assert!(stopped.first_at >= midnight, "{}", stopped.first_at);
+    without_the_last_order(&house).await;
+    house.world.time.break_nothing_off();
+
+    told_as_missed(&house).await;
+}
+
+/// The order book still has what was missed.
+#[tokio::test]
+async fn a_stop_that_ends_on_the_same_day_is_over() {
+    let (house, service) = sold_while_nothing_works("stopped_day").await;
+    service.kill();
+    house.world.time.break_nothing_off();
+    house.world.time.pass(3 * 3600);
+
+    let _service = house.start().await;
+
+    until_open(&house, AlertKind::CopyingStopped, false).await;
+    holds(&house, "F1", 0).await;
 }
 
 /// The database answers, and says something that no other try changes.

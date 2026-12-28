@@ -117,6 +117,24 @@ pub fn copying_stopped() -> Alert {
     of_the_user(AlertKind::CopyingStopped, text)
 }
 
+/// `accounts` says which followers to compare with which lead.
+pub fn copying_works_again(accounts: &[String]) -> Alert {
+    let text = format!(
+        "{WORKS_AGAIN} But it had stopped on an earlier day, and nobody can see any more what the \
+         leads did until it worked again. So an exit may be missing. Compare the positions in \
+         your broker's app: {}. Close what should not be open any more, and then mark this as \
+         done.",
+        accounts.join("; ")
+    );
+    of_the_user(AlertKind::CopyingStopped, text)
+}
+
+const WORKS_AGAIN: &str = "Copying works again.";
+
+pub fn is_told_as_working(alert: &Alert) -> bool {
+    alert.kind == AlertKind::CopyingStopped && alert.text.starts_with(WORKS_AGAIN)
+}
+
 fn of_the_lead(setup: &Setup, text: String) -> Alert {
     Alert {
         setup_id: Some(setup.id.clone()),

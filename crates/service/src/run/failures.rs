@@ -1,7 +1,8 @@
 //! How often the task of a user has failed in a row.
 
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use chrono::{DateTime, Utc};
 
 use super::user::copying_stopped;
 use super::Ctx;
@@ -11,19 +12,41 @@ const TELL_AFTER: u32 = 3;
 
 /// Shared by the term, which counts, and the task, which says that it works.
 #[derive(Clone, Default)]
-pub struct Failures(Arc<AtomicU32>);
+pub struct Failures(Arc<Mutex<InARow>>);
+
+#[derive(Clone, Copy, Default)]
+struct InARow {
+    count: u32,
+    /// When the first of them was.
+    since: Option<DateTime<Utc>>,
+}
 
 impl Failures {
-    fn one_more(&self) -> u32 {
-        self.0.fetch_add(1, Ordering::SeqCst).saturating_add(1)
+    fn in_a_row(&self) -> MutexGuard<'_, InARow> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn one_more(&self, now: DateTime<Utc>) -> u32 {
+        let mut row = self.in_a_row();
+        *row = InARow {
+            count: row.count.saturating_add(1),
+            since: row.since.or(Some(now)),
+        };
+        row.count
     }
 
     pub fn are_over(&self) {
-        self.0.store(0, Ordering::SeqCst);
+        *self.in_a_row() = InARow::default();
     }
 
     pub fn is_failing(&self) -> bool {
-        self.0.load(Ordering::SeqCst) >= TELL_AFTER
+        self.in_a_row().count >= TELL_AFTER
+    }
+
+    /// When the first failure was, once they are so many that the user is told.
+    pub fn failing_since(&self) -> Option<DateTime<Utc>> {
+        let row = *self.in_a_row();
+        row.since.filter(|_| row.count >= TELL_AFTER)
     }
 }
 
@@ -31,7 +54,7 @@ impl Failures {
 /// for that, because what cannot be read may be the reason. The alert is saved
 /// again with each further failure, so it is there whatever happened to it.
 pub async fn has_failed(ctx: &Ctx) {
-    let failed = ctx.failures.one_more();
+    let failed = ctx.failures.one_more(ctx.clock.now());
     if failed < TELL_AFTER {
         return;
     }
