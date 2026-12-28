@@ -6,11 +6,11 @@ use chrono::NaiveDate;
 use rust_decimal::prelude::Signed;
 use rust_decimal::Decimal;
 
-use crate::book::{Carried, Held};
+use crate::book::{Book, Carried, Held};
 use crate::setup::Setup;
 use crate::types::{AccountId, InstrumentId};
 
-/// The rows as they stand at the start of `today`. A row from an earlier day
+/// The book as it stands at the start of `today`. A row from an earlier day
 /// has booked nothing yet and counts from the previous close. While that is not
 /// known it counts from the last price that was, so that an old loss does not
 /// count again. A price of 0 is not known. With neither it keeps its old base
@@ -19,22 +19,21 @@ use crate::types::{AccountId, InstrumentId};
 /// A row that holds nothing stays on its day, so that it is seen when that is
 /// over. Its next fill starts its new day.
 pub fn start_day(
-    held: &[Held],
+    book: &Book,
     previous_closes: &BTreeMap<InstrumentId, Decimal>,
     last_prices: &BTreeMap<InstrumentId, Decimal>,
     today: NaiveDate,
-) -> Vec<Held> {
-    let rows = held.iter().map(|row| match row.units {
+) -> Book {
+    book.with_rows(|row| match row.units {
         0 => row.clone(),
         _ => {
             let close = known(previous_closes, row);
             row.started(today, close, known(last_prices, row))
         }
-    });
-    rows.collect()
+    })
 }
 
-/// The rows of today once the broker gives a previous close. It counts when none
+/// The book of today once the broker gives a previous close. It counts when none
 /// was known so far, or as long as the market of the contract is not in `opened`,
 /// those that have opened today. After that a broker may list the close of today
 /// instead.
@@ -42,24 +41,33 @@ pub fn start_day(
 /// Only units that were held before today count from it, also those that were
 /// closed since.
 pub fn with_closes(
-    held: &[Held],
+    book: &Book,
     previous_closes: &BTreeMap<InstrumentId, Decimal>,
     opened: &BTreeSet<InstrumentId>,
-) -> Vec<Held> {
-    let rows = held.iter().map(|row| {
+) -> Book {
+    book.with_rows(|row| {
         let is_final = |carried: &Carried| carried.is_close && opened.contains(&row.key.instrument);
         let carried = row.carried.as_ref().filter(|carried| !is_final(carried));
         match (carried, known(previous_closes, row)) {
             (Some(carried), Some(close)) => row.with_close(carried, close),
             _ => row.clone(),
         }
-    });
-    rows.collect()
+    })
 }
 
 fn known(prices: &BTreeMap<InstrumentId, Decimal>, row: &Held) -> Option<Decimal> {
     let price = prices.get(&row.key.instrument).copied();
     price.filter(|price| *price > Decimal::ZERO)
+}
+
+impl Book {
+    /// Every row of a position changed in the same way.
+    pub(crate) fn with_rows(&self, change: impl Fn(&Held) -> Held) -> Book {
+        Book {
+            held: self.held.iter().map(change).collect(),
+            ..self.clone()
+        }
+    }
 }
 
 impl Held {
@@ -148,7 +156,7 @@ pub fn with_prices(
 /// `stop_for_loss`. `kept` is what `kept_today` gave when earlier books of today
 /// ended, also those of other setups.
 pub fn day_pnls(
-    held: &[Held],
+    book: &Book,
     setup: &Setup,
     kept: &BTreeMap<AccountId, Decimal>,
     prices: &BTreeMap<InstrumentId, Decimal>,
@@ -157,7 +165,7 @@ pub fn day_pnls(
     let accounts = setup.followers.iter().map(|follower| &follower.account);
     let rows = accounts.map(|account| {
         let earlier = kept.get(account).copied().unwrap_or_default();
-        let now = day_pnl(held, account, prices, today);
+        let now = day_pnl(book, account, prices, today);
         (account.clone(), earlier + now)
     });
     rows.collect()
@@ -168,14 +176,14 @@ pub fn day_pnls(
 /// position is up does not count, not even against the loss of another one. It
 /// is added to what earlier books of today have left in `kept`.
 ///
-/// `held` are the rows after `start_day`.
+/// `book` is the one after `start_day`.
 pub fn kept_today(
     kept: &BTreeMap<AccountId, Decimal>,
-    held: &[Held],
+    book: &Book,
     prices: &BTreeMap<InstrumentId, Decimal>,
     today: NaiveDate,
 ) -> BTreeMap<AccountId, Decimal> {
-    held.iter().fold(kept.clone(), |kept, row| {
+    book.held.iter().fold(kept.clone(), |kept, row| {
         let earlier = kept.get(&row.account).copied().unwrap_or_default();
         let lost = open(row, prices).min(Decimal::ZERO);
         let result = earlier + booked(row, today) + lost;
@@ -189,15 +197,13 @@ pub fn kept_today(
 /// units are up or down since their base price. `prices` holds last prices. A
 /// row without a price adds only what is booked.
 pub fn day_pnl(
-    held: &[Held],
+    book: &Book,
     account: &AccountId,
     prices: &BTreeMap<InstrumentId, Decimal>,
     today: NaiveDate,
 ) -> Decimal {
-    held.iter()
-        .filter(|row| row.account == *account)
-        .map(|row| booked(row, today) + open(row, prices))
-        .sum()
+    let own = book.held.iter().filter(|row| row.account == *account);
+    own.map(|row| booked(row, today) + open(row, prices)).sum()
 }
 
 fn booked(row: &Held, today: NaiveDate) -> Decimal {

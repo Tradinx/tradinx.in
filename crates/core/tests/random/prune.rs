@@ -41,10 +41,7 @@ pub fn is_old(id: &str, today: NaiveDate) -> bool {
 
 /// The book of the next morning, with all that was in it.
 pub fn morning(book: &Book, today: NaiveDate) -> Book {
-    Book {
-        held: start_day(&book.held, &BTreeMap::new(), &BTreeMap::new(), today),
-        ..book.clone()
-    }
+    start_day(book, &BTreeMap::new(), &BTreeMap::new(), today)
 }
 
 /// Every old order is over, also when nobody told its end.

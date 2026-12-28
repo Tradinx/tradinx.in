@@ -49,7 +49,12 @@ fn rounded(book: &Book) -> Vec<(i64, Decimal, Decimal, Decimal)> {
     let last = BTreeMap::from([(key("I1").instrument, Decimal::ONE_HUNDRED)]);
     let day = today() + Days::new(1);
     let rows = book.held.iter().map(|row| {
-        let pnl = day_pnl(std::slice::from_ref(row), &row.account, &last, day);
+        let pnl = day_pnl(
+            &holding_rows(std::slice::from_ref(row)),
+            &row.account,
+            &last,
+            day,
+        );
         let open = if row.units == 0 {
             Decimal::ZERO
         } else {
@@ -78,14 +83,10 @@ proptest! {
         let closes = BTreeMap::from([(instrument.clone(), Decimal::from(close))]);
         let opened = BTreeSet::from([instrument]);
         let tomorrow = today() + Days::new(2);
-        let started = |closes: &BTreeMap<_, _>| Book {
-            held: start_day(&bought.held, closes, &BTreeMap::new(), tomorrow),
-            ..bought.clone()
+        let started = |closes: &BTreeMap<_, _>| {
+            start_day(&bought, closes, &BTreeMap::new(), tomorrow)
         };
-        let comes = |book: Book| Book {
-            held: with_closes(&book.held, &closes, &opened),
-            ..book
-        };
+        let comes = |book: Book| with_closes(&book, &closes, &opened);
 
         let (early, late) = day.split_at(at.min(day.len()));
         let whole = day.iter().fold(started(&closes), |book, event| after(&book, event));

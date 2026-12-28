@@ -4,7 +4,7 @@ use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    check_entry, day_pnl, entry_lots, limit_price, start_day, AccountId, Carried, Conditions,
+    check_entry, day_pnl, entry_lots, limit_price, start_day, AccountId, Book, Carried, Conditions,
     Exposure, Fill, Follower, FollowerState, Held, InstrumentId, PositionKey, Product, Segment,
     Setup, SetupState, Side, Size, SkipReason,
 };
@@ -394,20 +394,25 @@ fn prices(rows: &[(&str, Decimal)]) -> BTreeMap<InstrumentId, Decimal> {
         .collect()
 }
 
+fn holding(rows: &[Held]) -> Book {
+    Book {
+        held: rows.to_vec(),
+        ..Book::begin("S1", &[], &[])
+    }
+}
+
+fn started(rows: &[Held], closes: &[(&str, Decimal)], today: NaiveDate) -> Vec<Held> {
+    start_day(&holding(rows), &prices(closes), &BTreeMap::new(), today).held
+}
+
 fn pnl_of(rows: &[Held], last: &[(&str, Decimal)], today: NaiveDate) -> Decimal {
-    day_pnl(rows, &account(), &prices(last), today)
+    day_pnl(&holding(rows), &account(), &prices(last), today)
 }
 
 /// 100 units bought at 100 and carried from the 15th into the 16th.
 fn carried_over(previous_close: Decimal) -> Held {
     let rows = [held("I1", 100, dec!(100), dec!(500))];
-    start_day(
-        &rows,
-        &prices(&[("I1", previous_close)]),
-        &Default::default(),
-        date(1, 16),
-    )
-    .remove(0)
+    started(&rows, &[("I1", previous_close)], date(1, 16)).remove(0)
 }
 
 #[test]
@@ -443,8 +448,14 @@ fn day_pnl_does_not_add_accounts_together() {
         },
     ];
     let last = prices(&[("I1", dec!(98))]);
-    assert_eq!(day_pnl(&rows, &account(), &last, date(1, 15)), dec!(-200));
-    assert_eq!(day_pnl(&rows, &other, &last, date(1, 15)), dec!(6980));
+    assert_eq!(
+        day_pnl(&holding(&rows), &account(), &last, date(1, 15)),
+        dec!(-200)
+    );
+    assert_eq!(
+        day_pnl(&holding(&rows), &other, &last, date(1, 15)),
+        dec!(6980)
+    );
 }
 
 #[test]
@@ -491,29 +502,15 @@ fn start_day_counts_carried_units_from_the_previous_close() {
 #[test]
 fn start_day_twice_is_the_same_as_once() {
     let rows = [held("I1", 100, dec!(100), dec!(500))];
-    let once = start_day(
-        &rows,
-        &prices(&[("I1", dec!(220))]),
-        &Default::default(),
-        date(1, 16),
-    );
-    let twice = start_day(
-        &once,
-        &prices(&[("I1", dec!(300))]),
-        &Default::default(),
-        date(1, 16),
-    );
+    let once = started(&rows, &[("I1", dec!(220))], date(1, 16));
+    let twice = started(&once, &[("I1", dec!(300))], date(1, 16));
     assert_eq!(twice, once);
 }
 
 #[test]
 fn start_day_leaves_todays_rows_alone() {
     let rows = [held("I1", 100, dec!(100), dec!(500))];
-    let last = prices(&[("I1", dec!(220))]);
-    assert_eq!(
-        start_day(&rows, &last, &Default::default(), date(1, 15)),
-        rows
-    );
+    assert_eq!(started(&rows, &[("I1", dec!(220))], date(1, 15)), rows);
 }
 
 #[test]
@@ -523,7 +520,7 @@ fn start_day_keeps_the_old_base_without_a_real_close() {
         ..held("I1", 100, dec!(100), dec!(500))
     }];
     for closes in [vec![], vec![("I1", dec!(0))], vec![("I1", dec!(-1))]] {
-        let started = start_day(&rows, &prices(&closes), &Default::default(), date(1, 16));
+        let started = started(&rows, &closes, date(1, 16));
         assert_eq!(
             (started[0].day_base_price, started[0].realised_today),
             (dec!(130), dec!(0)),

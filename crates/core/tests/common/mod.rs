@@ -8,7 +8,7 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
     holds_other_side, on_copy_ended, on_copy_filled, on_lead_order, plan_exit, AccountId, Book,
-    Conditions, Copy, CopyKind, CopyState, Follower, InstrumentId, LeadOrder, OrderState,
+    Conditions, Copy, CopyKind, CopyState, Follower, Held, InstrumentId, LeadOrder, OrderState,
     PositionKey, Product, Seen, Segment, Setup, SetupState, Side, Size, Step,
 };
 
@@ -94,6 +94,14 @@ pub fn conditions(setup: &Setup) -> Conditions {
 /// A book where the lead held `net` units of I1 before the start.
 pub fn lead_holds(net: i64) -> Book {
     Book::begin("S1", &[], &[(key("I1"), net)])
+}
+
+/// A book with only these rows.
+pub fn holding_rows(rows: &[Held]) -> Book {
+    Book {
+        held: rows.to_vec(),
+        ..lead_holds(0)
+    }
 }
 
 pub fn step(book: &Book, setup: &Setup, order: &LeadOrder) -> Step {

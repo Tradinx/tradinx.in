@@ -80,10 +80,7 @@ fn one_day(book: &Book, setup: &Setup, day: NaiveDate) -> Book {
         logged_in: followers.map(|follower| follower.account.clone()).collect(),
         day_pnl: BTreeMap::new(),
     };
-    let morning = Book {
-        held: start_day(&book.held, &BTreeMap::new(), &Default::default(), day),
-        ..book.clone()
-    };
+    let morning = start_day(book, &BTreeMap::new(), &Default::default(), day);
     (0..ORDERS).fold(prune(&morning, day), |book, i| {
         let order = order(day, i);
         let tick = Decimal::new(5, 2);

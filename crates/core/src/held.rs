@@ -128,10 +128,8 @@ fn count_filled(
     }
     let price = price_of_new_part(copy, filled_units, average_price);
     let before = book;
-    let book = Book {
-        held: start_day(&book.held, &BTreeMap::new(), &BTreeMap::new(), day),
-        ..book.with_less_open(copy, units)
-    };
+    let book = book.with_less_open(copy, units);
+    let book = start_day(&book, &BTreeMap::new(), &BTreeMap::new(), day);
     let row = book.held_by(&copy.follower, &copy.key).cloned();
     let row = row.unwrap_or_else(|| nothing_held(copy, multiplier, day));
     let row = Held {

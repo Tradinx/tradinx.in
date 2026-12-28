@@ -51,17 +51,13 @@ pub fn with_multiplier(
     instrument: &InstrumentId,
     multiplier: Decimal,
 ) -> Book {
-    let held = book.held.iter().map(|row| {
+    book.with_rows(|row| {
         let is_meant = row.account == *account && row.key.instrument == *instrument;
         match is_meant {
             true => row.with_factor(multiplier),
             false => row.clone(),
         }
-    });
-    Book {
-        held: held.collect(),
-        ..book.clone()
-    }
+    })
 }
 
 impl Held {

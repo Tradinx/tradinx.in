@@ -61,7 +61,7 @@ fn two_positions(setup: &Setup) -> Book {
 fn an_open_loss_is_kept_and_an_open_profit_is_not() {
     let book = two_positions(&copying(&["F"]));
     let kept =
-        |last: &[(&str, Decimal)]| kept_today(&BTreeMap::new(), &book.held, &prices(last), today());
+        |last: &[(&str, Decimal)]| kept_today(&BTreeMap::new(), &book, &prices(last), today());
 
     let lost = kept(&[("I1", dec!(80)), ("I2", dec!(90))]);
     assert_eq!(lost, results(&[("F", dec!(-300))]));
@@ -81,7 +81,7 @@ fn what_is_booked_is_kept_be_it_a_profit_or_a_loss() {
     let sold = |price| filled(&two_positions(&setup), &setup, "C", "I1", Sell, price);
     let kept = |book: &Book| {
         let last = prices(&[("I1", dec!(1)), ("I2", dec!(95))]);
-        kept_today(&BTreeMap::new(), &book.held, &last, today())
+        kept_today(&BTreeMap::new(), book, &last, today())
     };
 
     assert_eq!(kept(&sold(dec!(130))), results(&[("F", dec!(250))]));
@@ -90,7 +90,7 @@ fn what_is_booked_is_kept_be_it_a_profit_or_a_loss() {
     let tomorrow = today() + Days::new(1);
     let later = kept_today(
         &BTreeMap::new(),
-        &sold(dec!(70)).held,
+        &sold(dec!(70)),
         &BTreeMap::new(),
         tomorrow,
     );
@@ -104,8 +104,8 @@ fn the_results_of_all_books_of_the_day_add_up() {
     let first = two_positions(&copying(&["F", "G"]));
     let second = two_positions(&copying(&["F"]));
 
-    let kept = kept_today(&BTreeMap::new(), &first.held, &last, today());
-    let kept = kept_today(&kept, &second.held, &last, today());
+    let kept = kept_today(&BTreeMap::new(), &first, &last, today());
+    let kept = kept_today(&kept, &second, &last, today());
 
     assert_eq!(kept, results(&[("F", dec!(-400)), ("G", dec!(-200))]));
 }
@@ -121,7 +121,7 @@ fn a_new_book_goes_on_with_what_was_kept() {
     let book = filled(&lead_holds(0), &setup, "A", "I1", Buy, dec!(100));
     let result = |last| {
         let last = prices(&[("I1", last)]);
-        day_pnls(&book.held, &setup, &kept, &last, today())
+        day_pnls(&book, &setup, &kept, &last, today())
     };
 
     let expected = results(&[("F", dec!(-990)), ("H", dec!(-90))]);
@@ -137,7 +137,7 @@ fn an_entry_is_refused_for_what_was_kept() {
     let setup = copying(&["F", "G"]);
     let kept = results(&[("F", dec!(-1000)), ("G", dec!(-999))]);
     let mut conditions = conditions(&setup);
-    conditions.day_pnl = day_pnls(&[], &setup, &kept, &BTreeMap::new(), today());
+    conditions.day_pnl = day_pnls(&lead_holds(0), &setup, &kept, &BTreeMap::new(), today());
 
     let given = on_lead_order(
         &lead_holds(0),
@@ -159,7 +159,7 @@ fn an_entry_is_refused_for_what_was_kept() {
 fn a_follower_that_waits_goes_on_waiting_with_a_new_book() {
     let kept = results(&[("F", dec!(-1000))]);
     let on = copying(&["F"]);
-    let pnls = day_pnls(&[], &on, &kept, &BTreeMap::new(), today());
+    let pnls = day_pnls(&lead_holds(0), &on, &kept, &BTreeMap::new(), today());
     let (waiting, _) = stop_for_loss(&on, &pnls, today());
 
     let state = |setup: &Setup| setup.followers[0].state.clone();
@@ -167,7 +167,13 @@ fn a_follower_that_waits_goes_on_waiting_with_a_new_book() {
     let until = Some(tomorrow);
     assert_eq!(state(&waiting), FollowerState::Paused { until });
     assert_eq!(resume(&waiting, today()), (waiting.clone(), vec![]));
-    let empty = day_pnls(&[], &waiting, &BTreeMap::new(), &BTreeMap::new(), today());
+    let empty = day_pnls(
+        &lead_holds(0),
+        &waiting,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        today(),
+    );
     assert_eq!(stop_for_loss(&waiting, &empty, today()).0, waiting);
     assert_eq!(state(&resume(&waiting, tomorrow).0), FollowerState::On);
 }

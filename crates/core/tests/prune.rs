@@ -32,10 +32,7 @@ fn round_trip(book: &Book, day: &str) -> Book {
 }
 
 fn morning(book: &Book, day: NaiveDate) -> Book {
-    Book {
-        held: start_day(&book.held, &Default::default(), &Default::default(), day),
-        ..book.clone()
-    }
+    start_day(book, &Default::default(), &Default::default(), day)
 }
 
 fn ids(book: &Book) -> Vec<&str> {

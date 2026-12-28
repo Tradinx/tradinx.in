@@ -83,7 +83,7 @@ fn the_money_booked_today_stays_after_the_expiry() {
 
     let after = on_expired(&book, &instrument("I1"));
 
-    let pnl = day_pnl(&after.held, &account("F"), &Default::default(), today());
+    let pnl = day_pnl(&after, &account("F"), &Default::default(), today());
     assert_eq!(pnl, dec!(-50));
 }
 
@@ -171,7 +171,7 @@ fn result_of(fills: &[Counted]) -> Decimal {
         });
     let book = with_multiplier(&book, &account("F"), &instrument("I1"), known);
     let last = [(instrument("I1"), fills[fills.len() - 1].2)].into();
-    day_pnl(&book.held, &account("F"), &last, today())
+    day_pnl(&book, &account("F"), &last, today())
 }
 
 /// The factor is 1 after every start, until the broker has told it. 5 units

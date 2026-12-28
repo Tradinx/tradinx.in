@@ -37,7 +37,7 @@ fn entry(book: &Book, id: &str, side: Side, units: i64) -> (Book, Copy) {
 
 fn pnl_at(book: &Book, price: Decimal) -> Decimal {
     let prices = BTreeMap::from([(InstrumentId("I1".into()), price)]);
-    day_pnl(&book.held, &account("F"), &prices, today())
+    day_pnl(book, &account("F"), &prices, today())
 }
 
 /// F has 75 for 101, which turn out to have cost 99.
