@@ -60,6 +60,26 @@ impl Lead {
         closed
     }
 
+    /// It holds so many units, whatever its orders say. What it lost is closed
+    /// like by an order, and what it has in addition is closed last.
+    pub fn turns_out(&mut self, net: i64) -> Closes {
+        let is_same_side = self.net.signum() == net.signum();
+        let left = match is_same_side {
+            true => self.net.abs().min(net.abs()),
+            false => 0,
+        };
+        let closes = self.trade("", self.net.signum() * (left - self.net.abs()));
+        let own = Opened {
+            id: String::new(),
+            units: net.abs() - left,
+            left: net.abs() - left,
+            closes: Vec::new(),
+        };
+        self.orders.insert(0, own);
+        self.net = net;
+        closes
+    }
+
     fn holds(&self, id: &str) -> bool {
         let mut orders = self.orders.iter();
         orders.any(|order| order.left > 0 && order.id == id)
@@ -186,6 +206,64 @@ impl Position {
         }
         let others = held - self.due();
         self.due() + (others - lots_up(self.kept(lead))).max(0)
+    }
+
+    /// What exits take or will take in the end.
+    fn owed_in_the_end(&self, has_left: bool) -> i64 {
+        let held = self.net.abs();
+        let own = self.exits.values();
+        let waiting: Vec<&Running> = own
+            .filter(|exit| exit.units.is_none() && self.against(exit.side) > 0)
+            .collect();
+        if has_left || waiting.iter().any(|exit| exit.is_flat) {
+            return held;
+        }
+        let kept = self.asked.iter().map(|(id, units)| {
+            let closes = waiting.iter().filter_map(|exit| exit.closes.get(id));
+            closes.fold(*units, |units, (closed, before)| {
+                units * Decimal::from(before - closed) / Decimal::from(*before)
+            })
+        });
+        let kept = lots_up(kept.sum());
+        let due = self.due().min(held);
+        due + (held - due - kept).max(0)
+    }
+
+    /// The lead turned out to hold `now` instead of `before`, and `closes` is
+    /// what it lost. Gives the units that go only by hand, with their sign.
+    pub fn put_aside(&mut self, closes: &Closes, before: i64, now: i64) -> i64 {
+        if self.net == 0 {
+            self.take(closes, false);
+            return 0;
+        }
+        let has_left = |net: i64| self.net * net <= 0;
+        let (had_left, has_left) = (has_left(before), has_left(now));
+        if had_left {
+            if !has_left {
+                self.asked.clear();
+                self.filled.clear();
+            }
+            return 0;
+        }
+        let owed = self.owed_in_the_end(false);
+        self.take(closes, has_left);
+        let units = self.owed_in_the_end(has_left) - owed;
+        let units = self.net.signum() * units;
+        self.net -= units;
+        units
+    }
+
+    /// An exit on its way is for more than is due.
+    pub fn sells_too_much(&self, lead: &Lead) -> bool {
+        let mut exits = self.exits.iter();
+        exits.any(|(id, exit)| {
+            exit.units
+                .is_some_and(|units| self.due_of(id, lead) < units)
+        })
+    }
+
+    pub fn has_lost_too_much(&self) -> bool {
+        self.lost.iter().any(|lost| lost.due < lost.units)
     }
 
     /// The lead closed something, and there is an exit for it, or nothing to
@@ -474,10 +552,14 @@ impl Position {
 
     /// The account turns out to hold nothing.
     pub fn is_gone(&mut self) {
+        self.lost.clear();
+        if self.net == 0 {
+            // It is ahead of its share, and that stays.
+            return;
+        }
         self.net = 0;
         self.filled.clear();
         self.asked.clear();
         self.due.clear();
-        self.lost.clear();
     }
 }

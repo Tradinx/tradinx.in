@@ -100,12 +100,26 @@ pub fn check_night(whole: &Book, pruned: &Book) -> Checked {
     Ok(())
 }
 
-/// How often fills were counted begins again with a new row.
+/// How often fills were counted begins again with a new row, and a row of no
+/// units has no price.
 fn uncounted(row: &Held) -> Held {
+    let is_empty = row.units == 0;
+    let price = |price| if is_empty { Decimal::ZERO } else { price };
     Held {
         fills: 0,
+        average_price: price(row.average_price),
+        day_base_price: price(row.day_base_price),
         ..row.clone()
     }
+}
+
+fn check_by_hand(whole: &Book, pruned: &Book, today: NaiveDate) -> Checked {
+    for row in &whole.by_hand {
+        let is_empty = row.units == 0 && row.day < today;
+        prop_assert!(pruned.by_hand.contains(row) || is_empty, "forgot {:?}", row);
+    }
+    prop_assert!(pruned.by_hand.len() <= whole.by_hand.len());
+    Ok(())
 }
 
 /// `pruned` may only lack what is old and empty. All the rest is the same.
@@ -114,6 +128,7 @@ pub fn check_same_book(whole: &Book, pruned: &Book, today: NaiveDate) -> Checked
         lead_net: vec![],
         lead_orders: vec![],
         held: vec![],
+        by_hand: vec![],
         planned: vec![],
         ..book.clone()
     };
@@ -143,6 +158,7 @@ pub fn check_same_book(whole: &Book, pruned: &Book, today: NaiveDate) -> Checked
             row
         );
     }
+    check_by_hand(whole, pruned, today)?;
     for (key, units) in &whole.lead_net {
         prop_assert_eq!(net(pruned, key), *units);
     }

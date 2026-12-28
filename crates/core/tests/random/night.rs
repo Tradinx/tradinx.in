@@ -3,8 +3,9 @@
 
 use chrono::{Days, NaiveDate};
 use tradinx_core::{
-    on_copy_ended, on_copy_filled, on_exit_dropped, on_exit_unknown, plan_exit, prune, Copy,
-    CopyKind, CopyState, Follower, FollowerState, OrderState, Setup, Size,
+    day_pnl, done_by_hand, exit_by_hand, on_copy_ended, on_copy_filled, on_exit_dropped,
+    on_exit_unknown, plan_exit, prune, take_lead_position, Copy, CopyKind, CopyState, Follower,
+    FollowerState, OrderState, Setup, Size,
 };
 
 use crate::prune::{check_night, check_same_book, morning, without_old_orders};
@@ -35,6 +36,12 @@ enum Happens {
     },
     Resized(Size),
     Turned(FollowerState),
+    /// The lead really holds this many units.
+    TakesOver(i64),
+    /// "Exit now", or "mark as done".
+    Asks {
+        is_done: bool,
+    },
 }
 
 fn happens() -> impl Strategy<Value = Happens> {
@@ -52,6 +59,8 @@ fn happens() -> impl Strategy<Value = Happens> {
         2 => (0..9usize, tenths()).prop_map(|(pick, tenths)| Happens::Found { pick, tenths }),
         1 => size.prop_map(Happens::Resized),
         1 => state.prop_map(Happens::Turned),
+        3 => (-6..9i64).prop_map(Happens::TakesOver),
+        3 => prop::bool::weighted(0.2).prop_map(|is_done| Happens::Asks { is_done }),
     ]
 }
 
@@ -86,6 +95,7 @@ struct Night {
     book: Book,
     queue: Vec<Copy>,
     lost: Vec<Copy>,
+    asked: usize,
 }
 
 impl Night {
@@ -145,6 +155,17 @@ impl Night {
             });
     }
 
+    fn ask(&mut self, is_done: bool) {
+        self.asked += 1;
+        let (account, key, id) = (account("F"), key("I1"), format!("hand:{}", self.asked));
+        if is_done {
+            self.book = done_by_hand(&self.book, &account, &key);
+        } else if let Some((book, copy)) = exit_by_hand(&self.book, &account, &key, &id, now()) {
+            self.book = book;
+            self.queue.push(copy);
+        }
+    }
+
     fn change(&mut self, change: impl Fn(&Follower) -> Follower) {
         self.setup.followers = self.setup.followers.iter().map(change).collect();
     }
@@ -163,6 +184,12 @@ impl Night {
                 ..follower.clone()
             }),
             Happens::Turned(state) => self.turn(state),
+            Happens::TakesOver(net) => {
+                // Not while something is open, and then nothing changes.
+                let taken = take_lead_position(&self.book, &key("I1"), *net);
+                self.book = taken.unwrap_or_else(|_| self.book.clone());
+            }
+            Happens::Asks { is_done } => self.ask(*is_done),
         }
     }
 }
@@ -187,6 +214,11 @@ fn trade(orders: &mut Orders, happens: &Happens, day: NaiveDate) {
 fn check(whole: &Night, pruned: &Night, day: NaiveDate) -> Checked {
     prop_assert_eq!(&whole.queue, &pruned.queue);
     prop_assert_eq!(&whole.lost, &pruned.lost);
+    let last = BTreeMap::from([(key("I1").instrument, Decimal::from(107))]);
+    for follower in &whole.setup.followers {
+        let pnl = |night: &Night| day_pnl(&night.book, &follower.account, &last, day);
+        prop_assert_eq!(pnl(whole), pnl(pruned));
+    }
     check_same_book(&whole.book, &pruned.book, day)
 }
 
@@ -205,6 +237,7 @@ proptest! {
             book: lead_holds(net),
             queue: vec![],
             lost: vec![],
+            asked: 0,
         };
         for event in &before {
             trade(&mut orders, event, today());

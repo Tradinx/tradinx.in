@@ -11,21 +11,22 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
     catch_up, holds_other_side, on_copy_ended, on_exit_dropped, on_exit_failed, on_exit_unknown,
-    on_late_fill, on_units_gone, open_units, plan_exit, units_too_many, Book, CatchUp, Copy,
-    CopyKind, CopyState, FollowerState, LeadOrder, OpenUnits, Setup, Side,
+    on_late_fill, on_units_gone, open_units, plan_exit, units_by_hand, units_too_many, Book,
+    CatchUp, Copy, CopyKind, CopyState, FollowerState, LeadOrder, OpenUnits, Setup, Side,
 };
 
+use crate::by_hand::{hands, is_by_hand, without_hand, Aside, Hand};
 use crate::common::*;
 use crate::position::{Closes, Lead, Position, Running, LOT};
 use crate::world::Checked;
 
-const FOLLOWERS: [&str; 2] = ["F", "G"];
-const KEYS: [&str; 2] = ["I1", "I2"];
+pub const FOLLOWERS: [&str; 2] = ["F", "G"];
+pub const KEYS: [&str; 2] = ["I1", "I2"];
 
-type Place = (&'static str, &'static str);
+pub type Place = (&'static str, &'static str);
 
 #[derive(Clone, Copy, Debug)]
-enum Fate {
+pub enum Fate {
     Fills,
     Fails,
     /// Nobody answers. This many of ten lots have filled.
@@ -52,6 +53,7 @@ enum Event {
     Settle,
     /// The oldest entry that was given up fills after all.
     LateFill,
+    Hand(Hand),
 }
 
 fn size() -> impl Strategy<Value = Decimal> {
@@ -80,22 +82,26 @@ fn events() -> impl Strategy<Value = Vec<Event>> {
         12 => work,
         2 => Just(Event::Settle),
         2 => Just(Event::LateFill),
+        6 => hands().prop_map(Event::Hand),
     ];
     prop::collection::vec(event, 1..60)
 }
 
-struct World {
-    setup: Setup,
-    book: Book,
-    leads: BTreeMap<&'static str, Lead>,
-    positions: BTreeMap<Place, Position>,
-    line: Vec<Copy>,
-    lost: Vec<(Copy, i64)>,
+pub struct World {
+    pub setup: Setup,
+    pub book: Book,
+    pub leads: BTreeMap<&'static str, Lead>,
+    pub positions: BTreeMap<Place, Position>,
+    pub asides: BTreeMap<Place, Aside>,
+    /// What was copied and has not gone, with its sign.
+    pub copied: BTreeMap<Place, i64>,
+    pub line: Vec<Copy>,
+    pub lost: Vec<(Copy, i64)>,
     late: Vec<Copy>,
-    names: usize,
+    pub names: usize,
 }
 
-fn place(copy: &Copy) -> Place {
+pub fn place(copy: &Copy) -> Place {
     let follower = FOLLOWERS.into_iter().find(|name| copy.follower.0 == *name);
     let key = KEYS.into_iter().find(|id| copy.key.instrument.0 == *id);
     (follower.unwrap(), key.unwrap())
@@ -110,11 +116,14 @@ impl World {
         let places = FOLLOWERS
             .into_iter()
             .flat_map(|name| KEYS.map(|id| (name, id)));
+        let places: Vec<Place> = places.collect();
         World {
             setup: setup(&followers),
             book: lead_holds(0),
             leads: KEYS.map(|id| (id, Lead::default())).into(),
-            positions: places.map(|at| (at, Position::default())).collect(),
+            positions: places.iter().map(|at| (*at, Position::default())).collect(),
+            asides: places.iter().map(|at| (*at, Aside::default())).collect(),
+            copied: places.iter().map(|at| (*at, 0)).collect(),
             line: Vec::new(),
             lost: Vec::new(),
             late: Vec::new(),
@@ -130,7 +139,7 @@ impl World {
         match event {
             Event::Lead { key, is_buy, lots } => {
                 let side = if is_buy { Side::Buy } else { Side::Sell };
-                self.lead(&format!("O{at}"), KEYS[key], side, lots * LOT);
+                self.lead(&format!("O{at}"), KEYS[key], side, lots * LOT)?;
             }
             Event::Switch(which) => {
                 let mut setup = self.setup.clone();
@@ -145,24 +154,33 @@ impl World {
                 let copy = self.line.remove(0);
                 match copy.kind {
                     CopyKind::Entry { .. } => self.enter(copy, is_late),
+                    CopyKind::Exit { .. } if is_by_hand(&copy) => match copy.units {
+                        0 => self.work_out_by_hand(copy)?,
+                        _ => self.send_by_hand(copy, fate)?,
+                    },
                     CopyKind::Exit { .. } if copy.units == 0 => self.work_out(copy)?,
-                    CopyKind::Exit { .. } => self.send(copy, fate),
+                    CopyKind::Exit { .. } => self.send(copy, fate)?,
                 }
             }
-            Event::Settle if !self.lost.is_empty() => self.settle(),
-            Event::LateFill if !self.late.is_empty() => self.fill_late(),
+            Event::Settle if !self.lost.is_empty() => self.settle()?,
+            Event::LateFill if !self.late.is_empty() => self.fill_late()?,
+            Event::Hand(hand) => self.hand(hand)?,
             Event::Work { .. } | Event::Settle | Event::LateFill => {}
         }
         Ok(())
     }
 
-    fn lead(&mut self, id: &str, key_id: &'static str, side: Side, units: i64) {
+    fn lead(&mut self, id: &str, key_id: &'static str, side: Side, units: i64) -> Checked {
         let order = LeadOrder {
             key: key(key_id),
             lot_size: LOT,
             ..ended(order(id, side, units))
         };
+        let is_exit = |copy: &&Copy| matches!(copy.kind, CopyKind::Exit { .. });
+        let without = step(&without_hand(&self.book), &self.setup, &order).copies;
         let step = step(&self.book, &self.setup, &order);
+        let exits: Vec<_> = step.copies.iter().filter(is_exit).collect();
+        prop_assert_eq!(exits, without.iter().filter(is_exit).collect::<Vec<_>>());
         self.book = step.book;
         let lead = self.leads.get_mut(key_id).unwrap();
         let before = lead.net;
@@ -193,6 +211,7 @@ impl World {
             }
             self.line.push(copy);
         }
+        Ok(())
     }
 
     /// `before` is what the lead had before the order of the exit.
@@ -218,6 +237,7 @@ impl World {
             let units = entry.side.sign() * entry.units;
             let position = self.position(&entry);
             position.fill(&entry.lead_order_id, units, None);
+            *self.copied.get_mut(&place(&entry)).unwrap() += units;
         }
         self.book = on_copy_ended(&self.book, &entry.id);
         if is_wanted && is_late {
@@ -235,20 +255,20 @@ impl World {
         }
         let (book, units) = plan_exit(&self.book, &exit);
         prop_assert_eq!(units, expected, "units of {}", exit.id);
+        prop_assert_eq!(units, plan_exit(&without_hand(&self.book), &exit).1);
         self.book = book;
         if units == 0 {
-            self.end(&exit);
-            return Ok(());
+            return self.end(&exit);
         }
         self.line.insert(0, Copy { units, ..exit });
         Ok(())
     }
 
-    fn send(&mut self, exit: Copy, fate: Fate) {
+    fn send(&mut self, exit: Copy, fate: Fate) -> Checked {
         match fate {
             Fate::Fills => {
                 self.close(&exit, exit.units);
-                self.end(&exit);
+                self.end(&exit)?;
             }
             Fate::Fails => {
                 self.book = on_exit_failed(&self.book, &exit);
@@ -264,28 +284,43 @@ impl World {
             }
             Fate::Gone => {
                 self.book = on_units_gone(&self.book, &exit.follower, &exit.key, 0);
-                self.position(&exit).is_gone();
-                self.end(&exit);
+                self.all_gone(place(&exit));
+                self.end(&exit)?;
             }
         }
+        Ok(())
     }
 
     /// So many units of the exit fill.
     fn close(&mut self, exit: &Copy, units: i64) {
         let id = place(exit);
         let position = &self.positions[&id];
+        let by_hand = self.asides[&id].against(exit.side);
         if !position.is_open_to_doubt() {
             let is_against = position.net * exit.side.sign() < 0;
             let owed = position.not_of_the_lead(&self.leads[id.1]);
             let owed = if is_against { owed } else { 0 };
             assert_eq!(
                 units_too_many(&self.book, exit, units),
-                (units - owed).max(0)
+                (units - owed - by_hand).max(0)
             );
         }
-        self.book = fill(&self.book, exit, units);
+        let before = &self.book;
+        let after = fill(before, exit, units);
+        let of = |book: &Book| units_by_hand(book, &exit.follower, &exit.key).abs();
+        // What it fills beyond what is due.
+        let closed_by_hand = of(before) - of(&after);
+        if !position.is_open_to_doubt() {
+            let is_against = position.net * exit.side.sign() < 0;
+            let owed = position.not_of_the_lead(&self.leads[id.1]);
+            let owed = if is_against { owed } else { 0 };
+            assert_eq!(closed_by_hand, (units - owed).clamp(0, by_hand));
+        }
+        self.book = after;
+        self.asides.get_mut(&id).unwrap().close(closed_by_hand);
         let position = self.positions.get_mut(&id).unwrap();
-        position.close(exit, units, &self.leads[id.1]);
+        position.close(exit, units - closed_by_hand, &self.leads[id.1]);
+        self.closes(exit, units);
     }
 
     fn end_of(&mut self, exit: &Copy) {
@@ -295,16 +330,22 @@ impl World {
     }
 
     /// It is over, and the next one is given when something is owed.
-    fn end(&mut self, exit: &Copy) {
+    fn end(&mut self, exit: &Copy) -> Checked {
         self.book = on_copy_ended(&self.book, &exit.id);
         self.end_of(exit);
-        self.next(exit);
+        self.next_of(place(exit))
     }
 
-    fn next(&mut self, copy: &Copy) {
+    pub fn next_of(&mut self, at: Place) -> Checked {
         self.names += 1;
-        let (id, now) = (format!("next:{}", self.names), now());
-        let due = catch_up(&self.book, &self.setup, &copy.follower, &copy.key, &id, now);
+        let id = format!("next:{}", self.names);
+        let (follower, key) = (account(at.0), key(at.1));
+        let ask = |book: &Book| match catch_up(book, &self.setup, &follower, &key, &id, now()) {
+            CatchUp::Exit(due) => (Some(due.1.clone()), CatchUp::Exit(due)),
+            other => (None, other),
+        };
+        let (copy, due) = ask(&self.book);
+        prop_assert_eq!(copy, ask(&without_hand(&self.book)).0);
         if let CatchUp::Exit(due) = due {
             if plan_exit(&due.0, &due.1).1 > 0 {
                 self.book = due.0;
@@ -313,29 +354,38 @@ impl World {
                 self.line.push(due.1);
             }
         }
+        Ok(())
     }
 
-    fn settle(&mut self) {
+    fn settle(&mut self) -> Checked {
         let (exit, filled) = self.lost.remove(0);
+        if is_by_hand(&exit) {
+            return self.settle_by_hand(&exit, filled);
+        }
         let id = place(&exit);
         let mut lost = self.positions[&id].lost.iter();
         if !lost.any(|lost| lost.id == exit.id) {
             // Its units are written off.
-            return;
+            return Ok(());
         }
         self.close(&exit, filled);
-        self.end(&exit);
+        self.end(&exit)
     }
 
-    fn fill_late(&mut self) {
+    fn fill_late(&mut self) -> Checked {
         let entry = self.late.remove(0);
         let (price, one, day) = (dec!(100), dec!(1), today());
         self.book = on_late_fill(&self.book, &entry, entry.units, price, one, day).book;
         let units = entry.side.sign() * entry.units;
         let id = place(&entry);
+        *self.copied.get_mut(&id).unwrap() += units;
+        let aside = self.asides.get_mut(&id).unwrap();
+        let by_hand = entry.units.min(aside.against(entry.side));
+        aside.close(by_hand);
+        let units = units - entry.side.sign() * by_hand;
         let position = self.positions.get_mut(&id).unwrap();
         position.fill(&entry.lead_order_id, units, Some(&self.leads[id.1]));
-        self.next(&entry);
+        self.next_of(id)
     }
 
     fn check(&self) -> Checked {
@@ -345,7 +395,9 @@ impl World {
         for (at, position) in &self.positions {
             let (follower, id) = *at;
             let account = account(follower);
-            let open = open_units(&self.book, Some(&self.setup), &account, &key(id));
+            self.check_by_hand(*at)?;
+            let book = without_hand(&self.book);
+            let open = open_units(&book, Some(&self.setup), &account, &key(id));
             let all = position.not_of_the_lead(&self.leads[id]);
             let doubt = in_doubt(position, all);
             let doubted: i64 = doubt.iter().map(|(_, units)| *units).sum();

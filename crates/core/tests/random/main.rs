@@ -2,6 +2,8 @@
 //! PROPTEST_CASES changes the number of cases.
 
 mod answered;
+mod by_hand;
+mod by_hand_money;
 #[path = "../common/mod.rs"]
 mod common;
 mod doubt;

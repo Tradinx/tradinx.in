@@ -1,0 +1,326 @@
+//! Units that go only by hand, in the model of `open`: the user takes over the
+//! lead's position, presses "Exit now", marks units as done, or sells some.
+//!
+//! No rule may ever touch them. So everything that a rule does is done a second
+//! time with a book that has none of them, and must be the same.
+
+use proptest::prelude::*;
+use tradinx_core::{
+    done_by_hand, exit_by_hand, on_copy_ended, on_exit_dropped, on_exit_failed, on_exit_unknown,
+    on_units_gone, open_units, plan_exit, take_lead_position, units_by_hand, units_too_many, Book,
+    Copy, CopyKind, NotYet, OpenUnits, Side,
+};
+
+use crate::common::*;
+use crate::open::{place, Fate, Place, World, FOLLOWERS, KEYS};
+use crate::position::LOT;
+use crate::world::Checked;
+
+const ID: &str = "hand:";
+
+#[derive(Clone, Copy, Debug)]
+pub enum Hand {
+    /// The lead really holds so many lots.
+    Take {
+        key: usize,
+        lots: i64,
+    },
+    Press(usize),
+    Done(usize),
+    /// The user sells some of them in the app of the broker.
+    Sells {
+        at: usize,
+        lots: i64,
+    },
+    /// Also a restart and a market that opens.
+    Login(usize),
+}
+
+pub fn hands() -> impl Strategy<Value = Hand> {
+    let at = || 0..4usize;
+    prop_oneof![
+        4 => (0..2usize, -4..8i64).prop_map(|(key, lots)| Hand::Take { key, lots }),
+        4 => at().prop_map(Hand::Press),
+        1 => at().prop_map(Hand::Done),
+        1 => (at(), 1..4i64).prop_map(|(at, lots)| Hand::Sells { at, lots }),
+        2 => at().prop_map(Hand::Login),
+    ]
+}
+
+/// What a follower has of one position that goes only by hand.
+#[derive(Default)]
+pub struct Aside {
+    /// With their sign.
+    pub units: i64,
+    /// The exit on its way. Its units are None until it is worked out.
+    exit: Option<Option<i64>>,
+    lost: Vec<(String, i64)>,
+}
+
+impl Aside {
+    pub fn against(&self, side: Side) -> i64 {
+        (-self.units * side.sign()).max(0)
+    }
+
+    fn free(&self) -> i64 {
+        let lost: i64 = self.lost.iter().map(|(_, units)| *units).sum();
+        (self.units.abs() - lost).max(0)
+    }
+
+    pub fn close(&mut self, units: i64) {
+        self.units -= self.units.signum() * units;
+    }
+
+    fn open(&self) -> OpenUnits {
+        let mut most = self.units.abs();
+        let mut in_doubt = Vec::new();
+        for (id, units) in &self.lost {
+            let open = most.min(*units);
+            most -= open;
+            if open > 0 {
+                in_doubt.push((id.clone(), open));
+            }
+        }
+        let exiting = self.exit.map_or(0, |units| units.unwrap_or(most).min(most));
+        OpenUnits {
+            exiting,
+            in_doubt,
+            left: most - exiting,
+        }
+    }
+
+    pub fn is_gone(&mut self) {
+        self.units = 0;
+        self.lost.clear();
+    }
+}
+
+pub fn is_by_hand(copy: &Copy) -> bool {
+    copy.id.starts_with(ID)
+}
+
+/// The book as if nobody had ever put anything aside.
+pub fn without_hand(book: &Book) -> Book {
+    let exiting = book.exiting.iter().filter(|exit| !exit.is_by_hand);
+    let in_doubt = book.in_doubt.iter().filter(|lost| !lost.is_by_hand);
+    Book {
+        by_hand: vec![],
+        exiting: exiting.cloned().collect(),
+        in_doubt: in_doubt.cloned().collect(),
+        ..book.clone()
+    }
+}
+
+impl World {
+    pub fn hand(&mut self, hand: Hand) -> Checked {
+        let at = |at: usize| (FOLLOWERS[at / 2], KEYS[at % 2]);
+        match hand {
+            Hand::Take { key, lots } => self.take_over(KEYS[key], lots * LOT),
+            Hand::Press(place) => self.press(at(place)),
+            Hand::Done(place) => {
+                self.done(at(place));
+                Ok(())
+            }
+            Hand::Sells { at: place, lots } => {
+                self.user_sells(at(place), lots * LOT);
+                Ok(())
+            }
+            Hand::Login(place) => self.login(at(place)),
+        }
+    }
+
+    fn take_over(&mut self, key_id: &'static str, net: i64) -> Checked {
+        let own = self.positions.iter().filter(|(at, _)| at.1 == key_id);
+        if own.clone().any(|(_, position)| position.is_open_to_doubt()) {
+            return Ok(());
+        }
+        let lead = &self.leads[key_id];
+        let mut entries = self
+            .line
+            .iter()
+            .filter(|copy| matches!(copy.kind, CopyKind::Entry { .. }));
+        let is_entering = entries.any(|copy| place(copy).1 == key_id);
+        let expected = match () {
+            () if is_entering => Some(NotYet::OnItsWay),
+            () if own.clone().any(|(_, own)| own.sells_too_much(lead)) => Some(NotYet::OnItsWay),
+            () if own.clone().any(|(_, own)| own.has_lost_too_much()) => Some(NotYet::InDoubt),
+            () => None,
+        };
+        let taken = take_lead_position(&self.book, &key(key_id), net);
+        prop_assert_eq!(taken.as_ref().err(), expected.as_ref());
+        let Ok(book) = taken else {
+            return Ok(());
+        };
+        self.book = book;
+        let before = lead.net;
+        let closes = self.leads.get_mut(key_id).unwrap().turns_out(net);
+        for (at, position) in self.positions.iter_mut().filter(|(at, _)| at.1 == key_id) {
+            position.is_between |= position.is_waiting() && !closes.is_empty();
+            let units = position.put_aside(&closes, before, net);
+            self.asides.get_mut(at).unwrap().units += units;
+        }
+        Ok(())
+    }
+
+    fn press(&mut self, at: Place) -> Checked {
+        self.names += 1;
+        let id = format!("{ID}{}", self.names);
+        let given = exit_by_hand(&self.book, &account(at.0), &key(at.1), &id, now());
+        let aside = self.asides.get_mut(&at).unwrap();
+        let is_expected = aside.exit.is_none() && aside.free() > 0;
+        prop_assert_eq!(given.is_some(), is_expected);
+        if let Some((book, copy)) = given {
+            prop_assert!(aside.against(copy.side) > 0);
+            aside.exit = Some(None);
+            self.book = book;
+            self.line.push(copy);
+        }
+        Ok(())
+    }
+
+    fn done(&mut self, at: Place) {
+        self.book = done_by_hand(&self.book, &account(at.0), &key(at.1));
+        let aside = self.asides.get_mut(&at).unwrap();
+        let left = aside.open().left;
+        aside.close(left);
+        self.goes(at, left);
+    }
+
+    fn user_sells(&mut self, at: Place, units: i64) {
+        let (held, aside) = (self.positions[&at].net.abs(), self.asides[&at].units.abs());
+        let units = units.min(aside);
+        let left = held + aside - units;
+        // Nothing is in doubt when the account is empty, see `Fate::Gone`.
+        if units == 0 || left == 0 {
+            return;
+        }
+        self.book = on_units_gone(&self.book, &account(at.0), &key(at.1), left);
+        self.asides.get_mut(&at).unwrap().close(units);
+        self.goes(at, units);
+    }
+
+    fn login(&mut self, at: Place) -> Checked {
+        if self.positions[&at].exits.is_empty() {
+            self.next_of(at)?;
+        }
+        Ok(())
+    }
+
+    /// An exit has filled. One for the other side closes nothing.
+    pub fn closes(&mut self, exit: &Copy, units: i64) {
+        let at = place(exit);
+        if self.copied[&at] * exit.side.sign() < 0 {
+            self.goes(at, units);
+        }
+    }
+
+    /// So many units have left the account.
+    fn goes(&mut self, at: Place, units: i64) {
+        let copied = self.copied.get_mut(&at).unwrap();
+        *copied -= copied.signum() * units.min(copied.abs());
+    }
+
+    /// The exit is worked out just before it is sent, also for a follower that
+    /// is stopped.
+    pub fn work_out_by_hand(&mut self, exit: Copy) -> Checked {
+        let aside = self.asides.get_mut(&place(&exit)).unwrap();
+        let (book, units) = plan_exit(&self.book, &exit);
+        prop_assert_eq!(units, aside.free());
+        if units == 0 {
+            aside.exit = None;
+            self.book = on_exit_dropped(&book, &exit);
+            return Ok(());
+        }
+        aside.exit = Some(Some(units));
+        self.book = book;
+        self.line.insert(0, Copy { units, ..exit });
+        Ok(())
+    }
+
+    pub fn send_by_hand(&mut self, exit: Copy, fate: Fate) -> Checked {
+        let at = place(&exit);
+        if matches!(fate, Fate::Fills) {
+            self.fill_by_hand(&exit, exit.units)?;
+        }
+        let aside = self.asides.get_mut(&at).unwrap();
+        aside.exit = None;
+        match fate {
+            Fate::Fills => self.book = on_copy_ended(&self.book, &exit.id),
+            Fate::Fails => self.book = on_exit_failed(&self.book, &exit),
+            Fate::Lost(tenths) => {
+                self.book = on_exit_unknown(&self.book, &exit);
+                aside.lost.push((exit.id.clone(), exit.units));
+                let filled = exit.units / LOT * tenths / 10 * LOT;
+                self.lost.push((exit, filled));
+                return Ok(());
+            }
+            Fate::Gone => {
+                self.book = on_units_gone(&self.book, &exit.follower, &exit.key, 0);
+                self.book = on_copy_ended(&self.book, &exit.id);
+                self.all_gone(at);
+            }
+        }
+        self.next_of(at)
+    }
+
+    pub fn all_gone(&mut self, at: Place) {
+        self.asides.get_mut(&at).unwrap().is_gone();
+        self.positions.get_mut(&at).unwrap().is_gone();
+        *self.copied.get_mut(&at).unwrap() = 0;
+    }
+
+    /// Those that go by hand first, and then what the rules may exit.
+    fn fill_by_hand(&mut self, exit: &Copy, units: i64) -> Checked {
+        let at = place(exit);
+        let by_hand = units.min(self.asides[&at].against(exit.side));
+        let (position, lead) = (&self.positions[&at], &self.leads[at.1]);
+        if !position.is_open_to_doubt() {
+            let due = match position.against(exit.side) {
+                0 => 0,
+                _ => position.not_of_the_lead(lead),
+            };
+            let beyond = (units - by_hand - due).max(0);
+            prop_assert_eq!(units_too_many(&self.book, exit, units), beyond);
+        }
+        self.book = fill(&self.book, exit, units);
+        self.asides.get_mut(&at).unwrap().close(by_hand);
+        let position = self.positions.get_mut(&at).unwrap();
+        position.close(exit, units - by_hand, &self.leads[at.1]);
+        self.closes(exit, units);
+        Ok(())
+    }
+
+    /// It becomes known what a lost exit has filled.
+    pub fn settle_by_hand(&mut self, exit: &Copy, filled: i64) -> Checked {
+        let at = place(exit);
+        let lost = &self.asides[&at].lost;
+        if !lost.iter().any(|(id, _)| *id == exit.id) {
+            // Its units are written off.
+            return Ok(());
+        }
+        self.fill_by_hand(exit, filled)?;
+        self.book = on_copy_ended(&self.book, &exit.id);
+        let lost = &mut self.asides.get_mut(&at).unwrap().lost;
+        lost.retain(|(id, _)| *id != exit.id);
+        self.next_of(at)
+    }
+
+    pub fn check_by_hand(&self, at: Place) -> Checked {
+        let (account, key) = (account(at.0), key(at.1));
+        let (aside, held) = (&self.asides[&at], self.positions[&at].net);
+        let by_hand = units_by_hand(&self.book, &account, &key);
+        prop_assert_eq!(by_hand, aside.units, "by hand at {:?}", at);
+        prop_assert!(by_hand * held >= 0, "two sides at {at:?}");
+        let in_book = self.book.held_by(&account, &key).map_or(0, |row| row.units);
+        prop_assert_eq!(in_book + by_hand, self.copied[&at], "all at {:?}", at);
+
+        let open = |book: &Book| open_units(book, Some(&self.setup), &account, &key);
+        let (all, of_rules) = (open(&self.book), open(&without_hand(&self.book)));
+        let expected = aside.open();
+        prop_assert_eq!(all.left - of_rules.left, expected.left, "left at {:?}", at);
+        prop_assert_eq!(all.exiting - of_rules.exiting, expected.exiting);
+        let in_doubt = [of_rules.in_doubt, expected.in_doubt].concat();
+        prop_assert_eq!(all.in_doubt, in_doubt);
+        Ok(())
+    }
+}
