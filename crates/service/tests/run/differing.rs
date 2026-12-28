@@ -1,5 +1,6 @@
 //! For how long a difference of the lead's position waits before it is told.
 
+use chrono::{NaiveTime, TimeDelta};
 use mongodb::bson::doc;
 use serde_json::json;
 use tradinx::alerts::AlertKind;
@@ -94,14 +95,26 @@ async fn an_alert_that_cannot_be_saved_hides_no_other_position() {
 /// The numbers of the first alert have changed, and that cannot be saved.
 #[tokio::test]
 async fn one_lead_with_an_error_hides_no_other() {
-    let (house, _service) = two_setups("differs_two").await;
+    hides_no_other("differs_two", -25).await;
+}
+
+/// The first lead holds again what it should.
+#[tokio::test]
+async fn an_alert_that_cannot_be_closed_hides_no_other_lead() {
+    hides_no_other("differs_close", 25).await;
+}
+
+/// The alert of the lead of S1 cannot be changed any more, and its position
+/// changes again.
+async fn hides_no_other(name: &str, units: i64) {
+    let (house, _service) = two_setups(name).await;
     change_lead(&house, -25);
     until_told(&house, true).await;
     let validator = doc! { "parts.setup_id": { "$ne": "S1" } };
     let command = doc! { "collMod": "alerts", "validator": validator };
     house.world.db.raw.run_command(command).await.unwrap();
     let before = changed(&house).await.unwrap().alert.text;
-    change_lead(&house, -25);
+    change_lead(&house, units);
     let product = key(INSTRUMENT).product;
     house.fake().change_position("L2", INSTRUMENT, product, -75);
 
@@ -125,20 +138,28 @@ async fn one_lead_with_an_error_hides_no_other() {
 #[tokio::test]
 async fn a_contract_that_is_settled_in_the_evening_is_no_difference() {
     let (house, _service) = House::at_night("differs_settled", &["F1", "F2"]).await;
-    house.fake().change_instrument(INSTRUMENT, |found| {
-        found.expiry = Some("2027-01-15".into());
-    });
+    for contract in [INSTRUMENT, OTHER] {
+        house.fake().change_instrument(contract, |found| {
+            found.expiry = Some("2027-01-15".into());
+        });
+    }
     house.lead(Side::Buy, 75);
     house.until_held("F1", 75).await;
     // This one was there before the market has closed, so it stays told.
     house
         .fake()
         .change_position("L1", OTHER, key(OTHER).product, 25);
-    house.pass(35).await;
-    house.looked_at().await;
+    house
+        .pass_until("the difference is not told", || async {
+            changed(&house).await.is_some()
+        })
+        .await;
     let told = changed(&house).await.unwrap().alert;
     assert_eq!(told.key, Some(key(OTHER)));
-    house.world.time.pass(4 * 60);
+    let evening = NaiveTime::from_hms_opt(23, 56, 0).unwrap();
+    let now = (house.world.db.clock.now() + TimeDelta::minutes(330)).time();
+    let left = (evening - now).num_seconds();
+    house.world.time.pass(u64::try_from(left).unwrap());
     house.looked_at().await;
 
     change_lead(&house, -75);

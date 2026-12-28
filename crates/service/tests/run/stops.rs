@@ -1,6 +1,7 @@
 //! That a stop for the daily loss is neither forgotten nor left untold.
 
-use mongodb::bson::{doc, Document};
+use mongodb::bson::oid::ObjectId;
+use mongodb::bson::{doc, DateTime, Document};
 use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
 use tradinx_core::{FollowerState, Side};
@@ -56,6 +57,32 @@ async fn a_save_that_fails_makes_nobody_forget_a_loss() {
     until_paused(&house, "S1", "F1").await;
     let days = house.store().days(USER, house.day()).await.unwrap();
     assert_eq!(days.stopped(), [account("F1"), account("F2")].into());
+}
+
+/// The answer to the save of a stop is lost. Here every save fails, and the row is
+/// written past that.
+#[tokio::test]
+async fn a_stop_is_known_when_the_answer_to_its_save_was_lost() {
+    let (house, _service) = holding("stop_answer", &["F1"]).await;
+    refuse_f1(&house, true).await;
+    house.price(dec!(80));
+    house.looked_at().await;
+    assert_eq!(house.state_of("S1", "F1").await, FollowerState::On);
+
+    let id = format!("{}/F1", house.day());
+    let row = doc! {
+        "_id": { "user": USER, "id": id },
+        "user": USER,
+        "date": house.day().to_string(),
+        "created_at": DateTime::now(),
+        "write": ObjectId::new(),
+        "day": { "account": "F1", "results": [], "is_stopped": true },
+    };
+    let days = house.world.db.raw.collection("days");
+    let write = days.insert_one(row).bypass_document_validation(true);
+    write.await.unwrap();
+
+    until_paused(&house, "S1", "F1").await;
 }
 
 /// The alert of Friday is open again, as if nobody had been able to close it. F1

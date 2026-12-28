@@ -1,13 +1,15 @@
 //! A follower that has lost too much today gets nothing new until tomorrow.
 
+use chrono::TimeDelta;
+use mongodb::bson::{self, doc, Document};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use tradinx::alerts::AlertKind;
+use tradinx::alerts::{Alert, AlertKind};
 use tradinx_core::{CopyState, FollowerState, Product, Setup, SetupState, Side, SkipReason};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::house::*;
-use crate::world::{DAY, HOUR, MINUTE};
+use crate::world::{DAY, HOUR, MINUTE, USER};
 
 /// Of 75 units, each of which loses 1 when the price falls by 1.
 const LIMIT: Decimal = dec!(1000);
@@ -346,27 +348,47 @@ async fn the_first_order_of_a_day_sees_no_loss_of_the_day_before() {
     house.until_held("F1", 150).await;
 }
 
-/// 600 were lost with the old book, and 450 with the new one. The look that would
-/// read the new book does not come, because no time passes.
+/// A look ends early while it cannot close the alert of an earlier day.
+async fn no_look_ends(house: &House) {
+    let old = Alert {
+        kind: AlertKind::DailyLoss,
+        setup_id: Some("S9".into()),
+        account: Some(account("F9")),
+        key: None,
+        copy_id: None,
+        text: "Paused until tomorrow.".into(),
+        units: None,
+        cause: None,
+        unsaved: Vec::new(),
+    };
+    house.store().raise_alert(USER, &old).await.unwrap();
+    let db = &house.world.db.raw;
+    let yesterday = house.world.db.clock.now() - TimeDelta::days(1);
+    let yesterday = bson::DateTime::from_millis(yesterday.timestamp_millis());
+    let alerts = db.collection::<Document>("alerts");
+    let of_s9 = doc! { "parts.setup_id": "S9" };
+    let change = doc! { "$set": { "at": yesterday } };
+    alerts.update_one(of_s9, change).await.unwrap();
+    let validator = doc! { "parts.setup_id": { "$ne": "S9" } };
+    let command = doc! { "collMod": "alerts", "validator": validator };
+    db.run_command(command).await.unwrap();
+}
+
+/// 600 were lost with the old book. Right after the start the user lowers the limit
+/// below that, and the first order comes before a look has read the new book.
 #[tokio::test]
 async fn an_entry_right_after_a_new_start_sees_what_was_lost_before() {
     let (house, service) = holding("loss_new_book", &["F1"]).await;
     house.price(dec!(92));
     house.looked_at().await;
     turn_off(&house).await;
-    house.looked_at().await;
-    let asked = service.begin(true);
-    house
-        .until("it is not turned on", || async { asked.is_finished() })
-        .await;
-    asked.await.unwrap().unwrap();
+    no_look_ends(&house).await;
+    turn_on_again(&house, &service).await;
+    let lower = |setup: &mut Setup| setup.followers[0].daily_loss = dec!(500);
+    house.change_setup(lower).await;
+
     house.lead_of("L1", OTHER, Side::Buy, 75);
-    house
-        .until("the new units are not held", || async {
-            house.held("F1").await == 75
-        })
-        .await;
-    house.fake().move_price(OTHER, dec!(94));
-    house.lead_of("L1", OTHER, Side::Buy, 75);
-    assert!(is_for_the_loss(why_not_sent(&house, 3).await));
+
+    let reason = why_not_sent(&house, 2).await;
+    assert_eq!(reason, Some(SkipReason::DailyLoss));
 }

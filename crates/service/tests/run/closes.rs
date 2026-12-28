@@ -141,6 +141,20 @@ async fn a_price_from_before_the_opening_brings_no_close() {
     until_paused(&house, "S1", "F1").await;
 }
 
+/// It has the date of Monday and is far below the last one of Friday.
+#[tokio::test]
+async fn nobody_is_stopped_by_a_price_from_before_the_opening() {
+    let (house, _service) = on_friday("close_early", dec!(101)).await;
+    on_monday(&house).await;
+
+    house.price(dec!(80));
+
+    house.looked_at().await;
+    assert_eq!(state(&house).await, FollowerState::On);
+    at_ten(&house).await;
+    until_paused(&house, "S1", "F1").await;
+}
+
 /// The service was down over the weekend and has kept no price.
 #[tokio::test]
 async fn after_a_start_the_last_price_of_friday_is_the_base() {

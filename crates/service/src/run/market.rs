@@ -216,3 +216,39 @@ async fn look_up(ctx: &Ctx, instrument: &InstrumentId) -> Answer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On Monday the number of a contract that ended on Friday can be of a new one.
+    /// When it is not, nobody asks again with every order.
+    #[test]
+    fn an_instrument_is_read_again_once_its_last_day_is_over() {
+        let (friday, monday) = ("2027-01-15", "2027-01-18");
+        let is_of_use = |expiry: &str, day: &str, after: Duration| {
+            let market = Market {
+                exchange: "NFO".into(),
+                kind: None,
+                underlying: None,
+                expiry: Some(expiry.into()),
+            };
+            let found = Found {
+                market,
+                tick: Decimal::ZERO,
+            };
+            let read_at = Duration::from_secs(7);
+            let answer = Answer::Known(found, read_at);
+            let lookup = Lookup {
+                began_at: Instant::now(),
+                answer: watch::channel(Some(answer)).1,
+            };
+            lookup.is_of_use((read_at + after, day.parse().unwrap()), Duration::ZERO)
+        };
+        let second = Duration::from_secs(1);
+        assert!(is_of_use(friday, friday, 2 * SELDOM));
+        assert!(is_of_use(monday, monday, 2 * SELDOM));
+        assert!(!is_of_use(friday, monday, SELDOM));
+        assert!(is_of_use(friday, monday, SELDOM - second));
+    }
+}
