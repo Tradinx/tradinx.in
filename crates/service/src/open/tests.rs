@@ -297,6 +297,23 @@ fn the_alert_of_a_lost_exit_goes_down_with_its_fills() {
     assert_eq!(summary(&changed(75)), wanted);
 }
 
+/// An order of 100 units shows up. The lead held 25 of them, which another alert
+/// tells.
+#[test]
+fn a_late_order_closes_only_what_was_due() {
+    let before = Copy {
+        never_placed: 150,
+        ..settled(&exit(), 0)
+    };
+    let after = |closed_too_many| Copy {
+        closed_too_many,
+        ..settled(&before, 100)
+    };
+    assert_eq!(closed_late(&before, &after(25)), 75);
+    assert_eq!(closed_late(&before, &after(0)), 100);
+    assert_eq!(closed_late(&exit(), &settled(&exit(), 100)), 0);
+}
+
 /// The user has seen to it, or the account was seen without them.
 #[test]
 fn a_solved_alert_comes_back_only_for_more_units() {
