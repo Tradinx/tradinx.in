@@ -106,8 +106,25 @@ impl Service {
         in_time(&mut self.running).await.unwrap();
     }
 
-    pub async fn turn_on(&self, setup_id: &str) -> Result<TurnedOn, TurnOnError> {
-        in_time(self.runner.turn_on(USER, setup_id, false)).await
+    /// The time stands still meanwhile, so this is only for what is refused at
+    /// once.
+    pub async fn refusal(&self, setup_id: &str) -> TurnOnError {
+        let answer = in_time(self.runner.turn_on(USER, setup_id, false)).await;
+        answer.expect_err("a refusal")
+    }
+
+    /// Asks for S1 to be turned on.
+    pub fn begin(&self, user_knows: bool) -> JoinHandle<Result<TurnedOn, TurnOnError>> {
+        self.begin_with("S1", user_knows)
+    }
+
+    fn begin_with(
+        &self,
+        setup_id: &str,
+        user_knows: bool,
+    ) -> JoinHandle<Result<TurnedOn, TurnOnError>> {
+        let (runner, setup_id) = (self.runner.clone(), setup_id.to_string());
+        tokio::spawn(async move { runner.turn_on(USER, &setup_id, user_knows).await })
     }
 
     /// The kinds that the user was told since the last time.
@@ -218,12 +235,27 @@ impl House {
         }
     }
 
+    /// Time passes until it is on: Cirrus must read the lead's orders some time
+    /// after its positions.
+    pub async fn turn_on(&self, service: &Service, setup_id: &str) -> TurnedOn {
+        self.answered(service.begin_with(setup_id, false))
+            .await
+            .unwrap()
+    }
+
+    /// Time passes until there is an answer.
+    pub async fn answered<T>(&self, asked: JoinHandle<T>) -> T {
+        let is_answered = || async { asked.is_finished() };
+        self.pass_until("there is no answer", is_answered).await;
+        asked.await.unwrap()
+    }
+
     /// The service runs, and S1 is on.
     pub async fn on(name: &str, followers: &[&str]) -> (House, Service) {
         let house = House::new(name, followers).await;
         let service = house.start().await;
         in_charge(&service).await;
-        service.turn_on("S1").await.unwrap();
+        house.turn_on(&service, "S1").await;
         (house, service)
     }
 

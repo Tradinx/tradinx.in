@@ -86,7 +86,7 @@ impl Default for Timings {
             accounts_every: Duration::from_secs(30),
             accounts_soon: Duration::from_secs(5),
             feed_lost: Duration::from_secs(120),
-            turn_on: Duration::from_secs(30),
+            turn_on: Duration::from_secs(120),
             stop: Duration::from_secs(20),
         }
     }

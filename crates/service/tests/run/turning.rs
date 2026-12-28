@@ -1,9 +1,8 @@
 //! Turning a setup on.
 
 use serde_json::{json, Value};
-use tokio::task::JoinHandle;
 use tradinx::alerts::AlertKind;
-use tradinx::run::TurnOnError;
+use tradinx::run::{NotReady, TurnOnError};
 use tradinx_core::{SetupState, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeAccount};
 
@@ -19,7 +18,7 @@ async fn turning_on_does_not_copy_what_is_already_there() {
     let service = house.start().await;
     in_charge(&service).await;
 
-    let done = service.turn_on("S1").await.unwrap();
+    let done = house.turn_on(&service, "S1").await;
 
     assert!(done.not_ready.is_empty());
     assert_eq!(house.setup().await.state, SetupState::On);
@@ -50,13 +49,13 @@ async fn a_polling_account_cannot_be_turned_on_as_lead() {
         |row: &mut FakeAccount| row.status = "login_required",
     ] {
         house.change_account("L1", change);
-        assert_eq!(service.turn_on("S1").await, Err(TurnOnError::CannotLead));
+        assert_eq!(service.refusal("S1").await, TurnOnError::CannotLead);
     }
     assert_eq!(house.setup().await.state, SetupState::Off);
     assert_eq!(house.book().await, None);
 
     house.change_account("L1", |row| row.updates = Some("postback"));
-    assert!(service.turn_on("S1").await.is_ok());
+    house.turn_on(&service, "S1").await;
 }
 
 #[tokio::test]
@@ -69,17 +68,17 @@ async fn what_cannot_be_turned_on_is_said_at_once() {
     house.store().create_setup(USER, &unknown).await.unwrap();
 
     let error = TurnOnError::UnknownFollower(account("F9"));
-    assert_eq!(service.turn_on("S2").await, Err(error));
-    assert_eq!(service.turn_on("S3").await, Err(TurnOnError::NotFound));
+    assert_eq!(service.refusal("S2").await, error);
+    assert_eq!(service.refusal("S3").await, TurnOnError::NotFound);
 
     // A follower that must log in does not keep the others from copying.
     house.change_account("F2", |row| row.status = "login_required");
     house.fake().script(Behaviour::DropStream);
     let streams = || async { house.fake().streams_opened_at().len() >= 2 };
     house.until("the feed did not come back", streams).await;
-    let done = service.turn_on("S1").await.unwrap();
+    let done = house.turn_on(&service, "S1").await;
     assert_eq!(done.not_ready, [account("F2")]);
-    assert_eq!(service.turn_on("S1").await, Err(TurnOnError::NotOff));
+    assert_eq!(service.refusal("S1").await, TurnOnError::NotOff);
 }
 
 /// Nothing is known of the lead before the whole set is there.
@@ -89,20 +88,13 @@ async fn nothing_is_turned_on_before_the_feed_is_ready() {
     house.fake().script(Behaviour::NoSnapshotDone);
     let service = house.start().await;
     in_charge(&service).await;
-    let runner = service.runner.clone();
-    let turning = tokio::spawn(async move { runner.turn_on(USER, "S1", false).await });
+    let turning = service.begin(false);
     let has_feed = || async { !house.fake().streams_opened_at().is_empty() };
     house.until("there is no stream", has_feed).await;
-    until_answered(&house, &turning).await;
-    assert_eq!(turning.await.unwrap(), Err(TurnOnError::NotReady));
+    let error = TurnOnError::NotReady(NotReady::NoFeed);
+    assert_eq!(house.answered(turning).await, Err(error));
     assert_eq!(house.setup().await.state, SetupState::Off);
     assert_eq!(house.book().await, None);
-}
-
-/// The task of the user can take the request late, and its time counts from then.
-async fn until_answered<T>(house: &House, turning: &JoinHandle<T>) {
-    let is_answered = || async { turning.is_finished() };
-    house.pass_until("there is no answer", is_answered).await;
 }
 
 fn reads(house: &House) -> usize {
@@ -129,8 +121,7 @@ async fn a_fill_of_just_now_is_waited_for() {
     house.fake().script(Behaviour::LoseRefresh { times: 1 });
     let service = house.start().await;
     in_charge(&service).await;
-    let runner = service.runner.clone();
-    let turning = tokio::spawn(async move { runner.turn_on(USER, "S1", false).await });
+    let turning = service.begin(false);
     // A second read only begins when the first has turned nothing on.
     until_read(&house, || reads(&house) >= 2 || turning.is_finished()).await;
     assert_eq!(house.book().await, None);
@@ -159,10 +150,9 @@ async fn an_order_without_an_id_that_has_filled_is_waited_for() {
     house
         .change_setup(|setup| setup.state = SetupState::Off)
         .await;
-    let runner = service.runner.clone();
-    let turning = tokio::spawn(async move { runner.turn_on(USER, "S1", true).await });
-    until_answered(&house, &turning).await;
-    assert_eq!(turning.await.unwrap(), Err(TurnOnError::Unsettled));
+    let answer = house.answered(service.begin(true)).await;
+    let error = TurnOnError::NotReady(NotReady::OrderNotUsable);
+    assert_eq!(answer, Err(error));
     assert_eq!(house.setup().await.state, SetupState::Off);
 }
 
@@ -179,13 +169,13 @@ async fn turning_on_again_needs_the_user_while_units_are_open() {
     assert!(owed.alert.text.contains("150 units"), "{}", owed.alert.text);
     assert_eq!(house.position("F1"), 150);
     house.world.time.pass(10);
-    assert_eq!(service.turn_on("S1").await, Err(TurnOnError::HoldsCopied));
+    assert_eq!(service.refusal("S1").await, TurnOnError::HoldsCopied);
     assert_eq!(house.setup().await.state, SetupState::Off);
     let version = house.book().await.unwrap().version;
     // The save of the lead's order has raised it.
     assert_eq!(service.told(), [AlertKind::ExitNeeded]);
 
-    let on = in_time(service.runner.turn_on(USER, "S1", true)).await;
+    let on = house.answered(service.begin(true)).await;
 
     on.unwrap();
     assert_eq!(house.held("F1").await, 0);
@@ -223,12 +213,11 @@ async fn a_fill_that_the_feed_has_not_told_is_waited_for() {
     let service = house.start().await;
     in_charge(&service).await;
     // This is only known once the feed is ready.
-    assert_eq!(service.turn_on("S9").await, Err(TurnOnError::NotFound));
+    assert_eq!(service.refusal("S9").await, TurnOnError::NotFound);
     house.fake().hold_updates(true);
     house.lead(Side::Buy, 75);
     house.world.time.pass(10);
-    let runner = service.runner.clone();
-    let turning = tokio::spawn(async move { runner.turn_on(USER, "S1", false).await });
+    let turning = service.begin(false);
     // The last answer is looked at before the next question.
     until_read(&house, || reads(&house) >= 4).await;
     assert_eq!(house.setup().await.state, SetupState::Off);
@@ -254,12 +243,11 @@ async fn a_close_that_the_feed_has_not_told_is_waited_for() {
     house.world.time.pass(10);
     let service = house.start().await;
     in_charge(&service).await;
-    assert_eq!(service.turn_on("S9").await, Err(TurnOnError::NotFound));
+    assert_eq!(service.refusal("S9").await, TurnOnError::NotFound);
     house.fake().hold_updates(true);
     house.lead(Side::Sell, 75);
     house.world.time.pass(10);
-    let runner = service.runner.clone();
-    let turning = tokio::spawn(async move { runner.turn_on(USER, "S1", false).await });
+    let turning = service.begin(false);
     until_read(&house, || reads(&house) >= 4).await;
     assert_eq!(house.setup().await.state, SetupState::Off);
 

@@ -135,7 +135,7 @@ async fn a_stop_that_takes_too_long_leaves_the_lease() {
     house.timings.stop = Duration::from_millis(50);
     let mut service = house.start().await;
     in_charge(&service).await;
-    service.turn_on("S1").await.unwrap();
+    house.turn_on(&service, "S1").await;
     let gate = Gate::new();
     house.fake().script(Behaviour::HoldAnswer(gate.clone()));
     house.lead(Side::Buy, 75);
@@ -195,7 +195,7 @@ async fn what_fails_for_one_user_stops_nobody_else() {
     let other = async { service.runner.turn_on(OTHER_USER, "S1", false).await };
     assert!(in_time(other).await.is_err());
 
-    service.turn_on("S1").await.unwrap();
+    house.turn_on(&service, "S1").await;
     house.lead(Side::Buy, 75);
     house.until_held("F1", 75).await;
     house.pass(30).await;

@@ -16,6 +16,7 @@
 
 mod access;
 mod accounts;
+mod begin;
 mod failing;
 mod feed;
 mod follow;
@@ -28,6 +29,7 @@ mod texts;
 mod tick;
 mod turning;
 
+pub use begin::NotReady;
 pub(super) use state::{Source, UserLoop};
 pub(super) use turning::Request;
 pub use turning::{TurnOnError, TurnedOn};

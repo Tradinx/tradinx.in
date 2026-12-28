@@ -19,7 +19,7 @@ async fn two_setups(name: &str) -> (House, Service) {
     let service = house.start().await;
     in_charge(&service).await;
     for setup in ["S1", "S2"] {
-        service.turn_on(setup).await.unwrap();
+        house.turn_on(&service, setup).await;
     }
     house.lead(Side::Buy, 75);
     house.lead_of("L2", INSTRUMENT, Side::Buy, 75);
@@ -261,12 +261,7 @@ async fn turning_on_again_ends_a_failure() {
         .change_setup(|setup| setup.state = SetupState::Off)
         .await;
     house.world.db.refuse_setup("books", None).await;
-    let runner = service.runner.clone();
-    let on = tokio::spawn(async move { runner.turn_on(USER, "S1", true).await });
-    house
-        .pass_until("it is not on", || async { on.is_finished() })
-        .await;
-    on.await.unwrap().unwrap();
+    house.answered(service.begin(true)).await.unwrap();
     assert!(house.alert(AlertKind::CopyingFailed).await.is_none());
 }
 

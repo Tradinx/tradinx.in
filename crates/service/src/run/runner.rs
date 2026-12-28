@@ -15,7 +15,7 @@ use tradinx_cirrus::{Cirrus, FeedTimings};
 use url::Url;
 
 use super::term::Term;
-use super::user::{Request, Source, TurnOnError, TurnedOn};
+use super::user::{NotReady, Request, Source, TurnOnError, TurnedOn};
 use super::{Gate, Notice, Parts, Timings};
 use crate::clock::Clock;
 use crate::random::new_secret;
@@ -266,9 +266,11 @@ impl Runner {
         setup_id: &str,
         user_knows: bool,
     ) -> Result<TurnedOn, TurnOnError> {
-        let term = self.term().ok_or(TurnOnError::NotReady)?;
+        let term = self.term().ok_or(TurnOnError::NotReady(NotReady::NoFeed))?;
         term.ensure(user);
-        let task = term.to(user).ok_or(TurnOnError::NotReady)?;
+        let task = term
+            .to(user)
+            .ok_or(TurnOnError::NotReady(NotReady::NoFeed))?;
         let (answer, answered) = oneshot::channel();
         let request = Request {
             setup_id: setup_id.to_string(),
@@ -276,8 +278,10 @@ impl Runner {
             answer,
         };
         let sent = task.send(request).await;
-        sent.map_err(|_| TurnOnError::NotReady)?;
-        answered.await.unwrap_or(Err(TurnOnError::NotReady))
+        sent.map_err(|_| TurnOnError::NotReady(NotReady::NoFeed))?;
+        answered
+            .await
+            .unwrap_or(Err(TurnOnError::NotReady(NotReady::NoFeed)))
     }
 
     pub fn health(&self) -> Health {

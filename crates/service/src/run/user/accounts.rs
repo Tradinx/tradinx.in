@@ -108,6 +108,11 @@ impl UserLoop {
             .cloned()
             .collect::<Vec<_>>()
         {
+            if self.is_ready() && !self.heard.contains(&account) {
+                // It was linked or got its setup after the set. Without this it
+                // would only be read with the next connection.
+                self.is_missing(&account);
+            }
             let view = views.iter().find(|view| view.account == account);
             self.on_account(&account, view, refused.contains(&account));
         }

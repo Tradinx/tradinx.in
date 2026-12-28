@@ -21,7 +21,7 @@ async fn access_removed_turns_setups_off() {
         assert!(alert.text.contains(follower), "{}", alert.text);
     }
     assert!(alert.text.contains("75 units"), "{}", alert.text);
-    assert_eq!(service.turn_on("S1").await, Err(TurnOnError::AccessRemoved));
+    assert_eq!(service.refusal("S1").await, TurnOnError::AccessRemoved);
     let (before, streams) = (house.fake().requests().len(), house.streams());
     for _ in 0..30 {
         house.pass(10).await;
@@ -39,9 +39,7 @@ async fn access_removed_turns_setups_off() {
         })
         .await;
     assert_eq!(house.setup().await.state, SetupState::Off);
-    house.world.time.pass(10);
-    let on = in_time(service.runner.turn_on(USER, "S1", true)).await;
-    on.unwrap();
+    house.answered(service.begin(true)).await.unwrap();
     house.lead_of("L1", OTHER, Side::Buy, 75);
     house.until_held("F1", 75).await;
 }
