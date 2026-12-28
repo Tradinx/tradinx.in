@@ -20,6 +20,7 @@ mod lease;
 mod mongo;
 mod turning;
 mod unreadable;
+mod waiting;
 #[allow(dead_code)]
 #[path = "../login/world.rs"]
 mod world;

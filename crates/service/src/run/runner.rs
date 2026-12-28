@@ -269,11 +269,9 @@ impl Runner {
         setup_id: &str,
         user_knows: bool,
     ) -> Result<TurnedOn, TurnOnError> {
-        let term = self.term().ok_or(TurnOnError::NotReady(NotReady::NoFeed))?;
+        let term = self.term().ok_or_else(|| self.not_in_charge())?;
         term.ensure(user);
-        let task = term
-            .to(user)
-            .ok_or(TurnOnError::NotReady(NotReady::NoFeed))?;
+        let task = term.to(user).ok_or_else(|| self.not_in_charge())?;
         let (answer, answered) = oneshot::channel();
         let request = Request {
             setup_id: setup_id.to_string(),
@@ -281,10 +279,16 @@ impl Runner {
             answer,
         };
         let sent = task.send(request).await;
-        sent.map_err(|_| TurnOnError::NotReady(NotReady::NoFeed))?;
-        answered
-            .await
-            .unwrap_or(Err(TurnOnError::NotReady(NotReady::NoFeed)))
+        sent.map_err(|_| self.not_in_charge())?;
+        answered.await.unwrap_or_else(|_| Err(self.not_in_charge()))
+    }
+
+    /// Nobody can work on a request now.
+    fn not_in_charge(&self) -> TurnOnError {
+        TurnOnError::NotReady(match self.health().database_away_since {
+            Some(_) => NotReady::DatabaseAway,
+            None => NotReady::NoFeed,
+        })
     }
 
     pub fn health(&self) -> Health {

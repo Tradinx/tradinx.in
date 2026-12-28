@@ -20,8 +20,8 @@ impl UserLoop {
         if let Err(error) = self.look_at_setups().await {
             tracing::error!(%error, "the setups were not read");
             return match error {
-                // The next look comes soon.
-                StoreError::Unavailable => Ok(()),
+                // The next look comes soon. Who waits is answered all the same.
+                StoreError::Unavailable => self.go_on_turning().await,
                 error => Err(error),
             };
         }

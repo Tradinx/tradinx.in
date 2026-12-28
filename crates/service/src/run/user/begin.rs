@@ -26,6 +26,10 @@ use super::state::UserLoop;
 /// broker needs some time, and so does the read. For the same reason one can be
 /// missing in an order book that was read this soon after the positions.
 const LAG: TimeDelta = TimeDelta::seconds(7);
+/// So long after a fill the orders and the positions are usually read, each
+/// some time after the other. Later than that it is not the fill that keeps a
+/// setup from being turned on.
+const TRADING: TimeDelta = TimeDelta::seconds(30);
 
 /// Why a setup is not on yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +43,8 @@ pub enum NotReady {
     OrderNotUsable,
     /// Its orders and its positions do not fit together.
     LeadIsTrading,
+    /// What is saved could not be read or changed.
+    DatabaseAway,
 }
 
 impl fmt::Display for NotReady {
@@ -57,6 +63,7 @@ impl fmt::Display for NotReady {
                  trading day, or choose another lead."
             }
             NotReady::LeadIsTrading => "The lead is trading now. Try again.",
+            NotReady::DatabaseAway => "The database cannot be reached. Try again.",
         })
     }
 }
@@ -136,6 +143,16 @@ impl UserLoop {
         match fills(read) == fills(self.rows.of(lead)) {
             true => Ok(orders),
             false => Err(NotReady::LeadIsTrading),
+        }
+    }
+
+    /// Why the order book is not new enough yet. Each fill makes the wait for it
+    /// begin anew.
+    pub(super) fn why_not_every_order(&self, lead: &AccountId) -> NotReady {
+        let (last, now) = (self.rows.last_fill(lead), self.ctx.clock.now());
+        match last.is_some_and(|last| now - last < TRADING) {
+            true => NotReady::LeadIsTrading,
+            false => NotReady::OrdersNotRead,
         }
     }
 
