@@ -29,7 +29,7 @@ pub enum Ending {
 }
 
 const HELD_BACK: &str = "An order of an earlier exit is still open at the broker and can close \
-                         these units too. Cancel it there first.";
+                         these units too.";
 
 impl Ending {
     pub fn failed(why: String) -> Ending {
@@ -41,7 +41,7 @@ impl Ending {
     pub fn cause(&self) -> Option<Cause> {
         match self {
             Ending::Failed { why, .. } => Some(Cause::Failed(why.clone())),
-            Ending::HeldBack => Some(Cause::Failed(HELD_BACK.to_string())),
+            Ending::HeldBack => Some(Cause::HeldBack),
             Ending::Dropped(_) => Some(Cause::Stopped),
             // Its own units are in doubt, which is told apart from the others.
             Ending::Unknown => None,

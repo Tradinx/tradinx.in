@@ -16,7 +16,7 @@ use crate::lost::{never_placed, FORGOTTEN};
 use crate::room::*;
 use crate::still_open::*;
 
-const REFUSED: Behaviour = Behaviour::RefuseTimes {
+pub const REFUSED: Behaviour = Behaviour::RefuseTimes {
     code: "invalid_request",
     times: 1,
 };
@@ -24,7 +24,7 @@ const REFUSED: Behaviour = Behaviour::RefuseTimes {
 /// F1 holds `units` copied ones and 75 of the user's own. The order for 75 of
 /// them rests at the broker, and nobody has seen it: its exit was settled as
 /// never placed. `next` is what Cirrus says to the exit after it.
-async fn settled(name: &str, units: i64, next: Option<Behaviour>) -> (Room, Copy) {
+pub async fn settled(name: &str, units: i64, next: Option<Behaviour>) -> (Room, Copy) {
     settled_for(name, (units, 75), next).await
 }
 
@@ -55,13 +55,13 @@ async fn lose(room: &Room, number: &str, units: i64) -> Copy {
     lost
 }
 
-async fn shows_up(room: &Room) {
+pub async fn shows_up(room: &Room) {
     room.fake().show_orders();
     heard(room).await;
 }
 
 /// Time passes, and the orders and exits are looked at.
-async fn goes_on(room: &Room, seconds: u64) {
+pub async fn goes_on(room: &Room, seconds: u64) {
     room.desk.pass(seconds).await;
     heard(room).await;
     room.follow_to_the_end().await;
@@ -147,8 +147,8 @@ async fn no_other_exit_is_sent_for_the_units_of_an_open_order() {
     assert_eq!(asked_units(&room.exits()[requests..]), [75]);
     assert_eq!(end(&exit), (CopyState::PartlyCopied, 150, 75));
     let text = room.text_of(AlertKind::ExitNeeded).await;
-    assert!(text.contains(" 75 units of I1 in account F1"), "{text}");
-    assert!(text.contains("Cancel it there first"), "{text}");
+    assert!(text.starts_with("75 units of I1 in account F1"), "{text}");
+    assert!(text.contains("Cancel it in your broker's app"), "{text}");
 
     room.fake().clear_script();
     goes_on(&room, 40).await;

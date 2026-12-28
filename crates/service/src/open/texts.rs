@@ -70,6 +70,7 @@ impl Place<'_> {
         let open = self.units(units);
         let (kind, text) = match &cause {
             Cause::Failed(why) => (AlertKind::ExitNeeded, failed(&open, why)),
+            Cause::HeldBack => (AlertKind::ExitNeeded, held_back(&open)),
             Cause::Stopped => (AlertKind::ExitNeeded, stopped(&open)),
             Cause::NoExit | Cause::StillHeld(_) => (AlertKind::ExitNeeded, no_exit(&open)),
             Cause::Late(_) => (AlertKind::LateFillNotExited, late(&open)),
@@ -238,6 +239,14 @@ fn failed(open: &str, why: &str) -> String {
          broker's app, or wait: they are tried again with the next exit of the lead, or when the \
          market opens next.",
         sentence(why)
+    )
+}
+
+fn held_back(open: &str) -> String {
+    format!(
+        "{open} are still to be exited, and an order of an earlier exit that is still open at the \
+         broker can close them. Cancel it in your broker's app. The units are then exited by \
+         themselves, so do not exit them as well."
     )
 }
 
