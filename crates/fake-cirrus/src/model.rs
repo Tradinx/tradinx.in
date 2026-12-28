@@ -46,6 +46,9 @@ pub struct FakeInstrument {
     /// The price a market order fills at.
     pub last_price: Decimal,
     pub prev_close: Decimal,
+    /// When the exchange gave these two. None when the feed did not say. The
+    /// fake fills it in when the instrument is added.
+    pub ltp_at: Option<DateTime<Utc>>,
     pub exchange: String,
     /// The type, for example `FUTIDX`. The field `instrument` of the API.
     pub kind: Option<String>,
@@ -66,6 +69,7 @@ impl FakeInstrument {
             freeze_qty: None,
             last_price,
             prev_close: last_price,
+            ltp_at: None,
             exchange: "TEST".into(),
             kind: None,
             underlying_symbol: None,

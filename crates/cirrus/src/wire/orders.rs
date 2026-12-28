@@ -110,6 +110,9 @@ pub struct PositionRow {
     pub ltp: Option<Decimal>,
     #[serde(default, with = "number::shown")]
     pub prev_close: Option<Decimal>,
+    /// The exchange time of `ltp`, and `prev_close` is as old. None when the feed
+    /// did not say it.
+    pub ltp_at: Option<DateTime<Utc>>,
     /// `YYYY-MM-DD`
     pub expiry: Option<String>,
 }

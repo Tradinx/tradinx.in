@@ -175,12 +175,23 @@ impl FakeCirrus {
         });
     }
 
-    /// The last price moves. Only streams that asked for `live_pnl` are told.
+    /// The last price moves. Only streams that asked for `live_pnl` are told. The
+    /// time stays away when the feed has never said it.
     pub fn move_price(&self, instrument: &str, price: Decimal) {
         self.change(|world| {
+            let now = world.time_of_day();
             let found = world.instruments.get_mut(instrument);
-            found.expect("a known instrument").last_price = price;
+            let found = found.expect("a known instrument");
+            found.last_price = price;
+            found.ltp_at = found.ltp_at.map(|_| now);
         });
+    }
+
+    /// The first price of a day brings the close of the day before with it. Until
+    /// then the rows have the ones of the last price before.
+    pub fn first_price(&self, instrument: &str, price: Decimal, prev_close: Decimal) {
+        self.change_instrument(instrument, |found| found.prev_close = prev_close);
+        self.move_price(instrument, price);
     }
 
     /// The same for anything else that is known of an instrument.

@@ -22,7 +22,7 @@ fn text() -> Option<String> {
     Some("x".into())
 }
 
-fn epoch() -> DateTime<Utc> {
+pub fn epoch() -> DateTime<Utc> {
     DateTime::from_timestamp(0, 0).expect("time")
 }
 

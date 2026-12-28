@@ -99,6 +99,10 @@ impl World {
     }
 
     pub fn add_instrument(&mut self, instrument: FakeInstrument) {
+        let instrument = FakeInstrument {
+            ltp_at: instrument.ltp_at.or(Some(self.time_of_day())),
+            ..instrument
+        };
         self.instruments.insert(instrument.id.clone(), instrument);
     }
 

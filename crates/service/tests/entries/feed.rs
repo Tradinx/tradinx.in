@@ -255,6 +255,7 @@ async fn the_factor_of_a_contract_comes_from_the_positions() {
         day_pnl: None,
         ltp: None,
         prev_close: None,
+        ltp_at: None,
         expiry: None,
     };
     take_positions(&desk.ctx, &account("F1"), &[row(Some(dec!(1000)))]);

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use tradinx_core::{
     start_day, with_closes, with_expired, with_expiry, with_multiplier, AccountId, Book, Held,
@@ -21,8 +21,9 @@ use crate::india;
 #[derive(Clone, Debug, Default)]
 pub struct Contracts {
     pub last_days: Vec<(InstrumentId, NaiveDate)>,
-    /// The previous closes that were heard today.
+    /// The previous closes that came with a price of today's market.
     pub closes: Prices,
+    /// The last prices of a day before today, as far as they are known.
     pub last_prices: Prices,
     /// Those whose market has opened today.
     pub opened: BTreeSet<InstrumentId>,
@@ -37,12 +38,55 @@ pub fn book_of_today(book: &Book, contracts: &Contracts, today: NaiveDate) -> Bo
         with_expiry(&book, instrument, *last_day)
     });
     let held = with_expired(&known, today);
-    let started = start_day(&held, &contracts.closes, &contracts.last_prices, today);
+    let started = with_day(&held, contracts, today);
     let factors = contracts.multipliers.iter();
     let priced = factors.fold(started, |book, (account, id, factor)| {
         with_multiplier(&book, account, id, *factor)
     });
     with_closes(&priced, &contracts.closes, &contracts.opened)
+}
+
+/// A row of which no price is known stays on its day. Otherwise it would count
+/// from what it has cost, and an old loss would be one of today as soon as a
+/// price comes.
+fn with_day(book: &Book, contracts: &Contracts, today: NaiveDate) -> Book {
+    let (closes, last_prices) = (&contracts.closes, &contracts.last_prices);
+    let is_known = |row: &Held| {
+        let instrument = &row.key.instrument;
+        closes.contains_key(instrument) || last_prices.contains_key(instrument)
+    };
+    let rows = |before: &[Held], started: Vec<Held>| -> Vec<Held> {
+        let rows = before.iter().zip(started);
+        let rows = rows.map(|(before, row)| {
+            if is_known(before) {
+                row
+            } else {
+                before.clone()
+            }
+        });
+        rows.collect()
+    };
+    let started = start_day(book, closes, last_prices, today);
+    Book {
+        held: rows(&book.held, started.held.clone()),
+        by_hand: rows(&book.by_hand, started.by_hand.clone()),
+        ..started
+    }
+}
+
+/// The last prices, without those of units from an earlier day whose market has
+/// not opened today. Nothing can be lost with these yet, whatever their price
+/// says. `book` is the one of today.
+pub fn prices_that_count(ctx: &Ctx, book: &Book) -> Prices {
+    let now = ctx.clock.now();
+    let carried = book.held.iter().chain(&book.by_hand);
+    let carried = carried.filter(|row| row.carried.is_some());
+    let carried: BTreeSet<_> = carried.map(|row| &row.key.instrument).collect();
+    let prices = ctx.quotes.last().into_iter();
+    let counted = prices.filter(|(id, _)| {
+        !carried.contains(id) || has_opened(market_seldom(ctx, id).as_ref(), now)
+    });
+    counted.collect()
 }
 
 /// Asks Cirrus for what it does not know, and goes on without it.
@@ -62,10 +106,16 @@ pub fn contracts_of(ctx: &Ctx, book: &Book) -> Contracts {
         let factor = ctx.known.known_multiplier(account, instrument)?;
         Some((account.clone(), instrument.clone(), factor))
     };
+    let today = india::day(now);
+    // A price from before the opening can still come with the close before.
+    let is_of_today = |id: &InstrumentId, at: DateTime<Utc>| {
+        let is_from_the_market = || has_opened(market_seldom(ctx, id).as_ref(), at);
+        all.contains(id) && india::day(at) == today && is_from_the_market()
+    };
     Contracts {
         last_days,
-        closes: quotes.closes(india::day(now)),
-        last_prices: quotes.last(),
+        closes: quotes.closes(is_of_today),
+        last_prices: quotes.before(today),
         opened: opened.collect(),
         multipliers: held().filter_map(factor).collect(),
     }
@@ -146,7 +196,7 @@ mod tests {
         assert_eq!((units, after.lead_net), (vec![10, 10], book().lead_net));
     }
 
-    /// Before the market opens it can still be the close of the day before that.
+    /// It is only final once the market has opened.
     #[test]
     fn a_close_counts_until_the_market_has_opened() {
         let with = |close, opened: &[&str]| Contracts {
@@ -161,6 +211,18 @@ mod tests {
 
         let late = book_of_today(&second, &with(dec!(110), &["I1"]), monday());
         assert_eq!(late, second);
+    }
+
+    /// Its account was away, and a price of Friday comes later.
+    #[test]
+    fn a_row_without_any_price_waits_for_one() {
+        let nothing = Contracts::default();
+        let first = book_of_today(&book(), &nothing, monday());
+        assert_eq!(first, book());
+
+        let after = book_of_today(&first, &known(), monday());
+
+        assert_eq!(result(&after, &known(), monday()), Decimal::ZERO);
     }
 
     #[test]

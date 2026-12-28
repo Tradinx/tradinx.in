@@ -9,7 +9,7 @@ use tradinx_cirrus::wire::*;
 use tradinx_core::{AccountId, InstrumentId};
 
 use crate::check::Mode;
-use crate::samples::{order, Sample};
+use crate::samples::{epoch, order, Sample};
 
 fn account() -> AccountId {
     AccountId("x".into())
@@ -40,6 +40,7 @@ fn position(full: bool) -> PositionRow {
         day_pnl: full.then_some(dec!(1.5)),
         ltp: full.then_some(dec!(1.5)),
         prev_close: full.then_some(dec!(1.5)),
+        ltp_at: full.then(epoch),
         expiry: full.then(|| "x".into()),
     }
 }

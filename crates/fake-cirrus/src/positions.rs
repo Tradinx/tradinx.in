@@ -36,6 +36,7 @@ pub struct PositionRow<'a> {
     day_pnl: f64,
     ltp: f64,
     prev_close: f64,
+    ltp_at: Option<DateTime<Utc>>,
     pnl_marked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     multiplier: Option<f64>,
@@ -186,6 +187,7 @@ impl World {
                 day_pnl: profit(position, instrument),
                 ltp: from_a_tick(instrument.last_price),
                 prev_close: from_a_tick(instrument.prev_close),
+                ltp_at: instrument.ltp_at,
                 pnl_marked: true,
                 multiplier: instrument.multiplier.map(double),
                 expiry: instrument.expiry.as_deref(),

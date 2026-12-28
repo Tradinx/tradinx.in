@@ -19,7 +19,7 @@ use super::super::quotes::Prices;
 use super::lead_position::Differs;
 use super::state::UserLoop;
 use super::texts;
-use super::today::{book_of_today, contracts_of};
+use super::today::{book_of_today, contracts_of, prices_that_count};
 use crate::alerts::{AlertKind, SavedAlert, Solved};
 use crate::days::{BookId, Days};
 use crate::india;
@@ -182,12 +182,13 @@ impl UserLoop {
     /// Keeps the results of books that have ended for an account, and forgets
     /// those of a book that an account follows again.
     async fn keep_results(&mut self, setups: &[Setup], today: NaiveDate) -> Result<(), StoreError> {
-        let (mut days, prices) = (self.daily.days(today), self.ctx.quotes.last());
+        let mut days = self.daily.days(today);
         for (setup_id, row) in &self.daily.books {
             let Some(id) = self.daily.id_of(setup_id) else {
                 continue;
             };
             let setup = setups.iter().find(|setup| setup.id == *setup_id);
+            let prices = prices_that_count(&self.ctx, &row.book);
             days = kept_of(days, &id, results(&row.book, &prices, today), setup);
         }
         self.save_days(today, days).await
@@ -222,15 +223,14 @@ impl UserLoop {
             began_at: row.began_at,
         };
         let book = book_of_today(&row.book, &contracts_of(&self.ctx, &row.book), today);
-        let prices = self.ctx.quotes.last();
-        let results = results(&book, &prices, today);
+        let results = results(&book, &prices_that_count(&self.ctx, &book), today);
         // An account that has left the setup before keeps what it had by then.
         let days = kept_of(self.daily.days(today), &id, results.clone(), Some(setup));
         Ok(LastDay {
             book_version: Some(row.book.version),
             date: today,
             days: kept_of(days, &id, results, None),
-            without_price: without_price(&book, &prices),
+            without_price: without_price(&book, &self.ctx.quotes.last()),
         })
     }
 
@@ -253,7 +253,7 @@ impl UserLoop {
             setup_id: setup.id.clone(),
             began_at: u64::MAX,
         });
-        let prices = self.ctx.quotes.last();
+        let prices = prices_that_count(&self.ctx, book);
         day_pnls(book, setup, &days.kept(&id), &prices, today)
     }
 
