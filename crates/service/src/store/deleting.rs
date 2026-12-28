@@ -64,7 +64,8 @@ struct DeleteSetup<'a> {
 }
 
 impl DeleteSetup<'_> {
-    /// Begins an empty book in place of the last one, as turning on again does: whatever is still on its way belongs to an earlier book then.
+    /// Begins an empty book in place of one that holds something, as turning on
+    /// again does: whatever is still on its way belongs to an earlier book then.
     async fn end_book(
         &self,
         store: &Store,
@@ -79,11 +80,23 @@ impl DeleteSetup<'_> {
         let Some(row) = row else {
             return Ok(Vec::new());
         };
-        let holds = holds_copied(&row.book);
-        if holds && !self.user_knows {
+        let (before, books) = (row.book.clone(), store.books());
+        let deleted = BookRow {
+            is_deleted: true,
+            ..row
+        };
+        if !holds_copied(&before) {
+            // An entry can still be on its way, so what it knows stays.
+            let last_write = deleted.write;
+            let ended = deleted.with(&before, last_write, now);
+            let replace = books.replace_one(by_id(user, id), &ended);
+            replace.session(session).await?;
+            return Ok(Vec::new());
+        }
+        if !self.user_knows {
             return Err(StoreError::HoldsCopied.into());
         }
-        let began_at = next(row.version);
+        let began_at = next(before.version);
         // A setup is only turned on with a book that has just begun. This one is
         // older than whatever the lead does from now on.
         let version = next(began_at);
@@ -91,19 +104,13 @@ impl DeleteSetup<'_> {
             version,
             ..Book::begin(id, &[], &[])
         };
-        let before = row.book.clone();
         let ended = BookRow {
             began_at,
-            is_deleted: true,
-            ..row
+            ..deleted
         };
         let ended = ended.with(&empty, write, now);
-        let books = store.books();
         let replace = books.replace_one(by_id(user, id), &ended);
         replace.session(&mut *session).await?;
-        if !holds {
-            return Ok(Vec::new());
-        }
         let by = Writer { user, write, now };
         let units = Units::Before(&before);
         store.tell_open_units(by, units, session).await
