@@ -105,6 +105,7 @@ fn full_exiting() -> Exiting {
         }),
         units: 25,
         lot: 25,
+        is_by_hand: true,
     }
 }
 
@@ -149,6 +150,10 @@ pub fn full_book(setup_id: &str) -> Book {
         lead_layers: vec![layer("", 3), layer("20270115-1", 72)],
         lead_orders: vec![("20270115-1".to_string(), progress)],
         held: vec![full_held()],
+        by_hand: vec![Held {
+            units: -50,
+            ..full_held()
+        }],
         planned: vec![Planned {
             account: account("F"),
             order_id: "20270115-1".to_string(),
@@ -174,6 +179,7 @@ pub fn full_book(setup_id: &str) -> Book {
             units: 25,
             not_due: 0,
             lot: 25,
+            is_by_hand: true,
         }],
         still_held: vec![full_still_held()],
     }

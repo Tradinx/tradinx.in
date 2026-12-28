@@ -208,6 +208,9 @@ pub struct Exiting {
     /// Those of `units` that are of `Held::lot_due`.
     #[serde(default)]
     pub lot: i64,
+    /// True when the user asked for it. It is for units of `Book::by_hand` only.
+    #[serde(default)]
+    pub is_by_hand: bool,
 }
 
 /// The saved state of one setup. Lists, not maps, so any database can store it.
@@ -222,6 +225,11 @@ pub struct Book {
     pub lead_layers: Vec<Layer>,
     pub lead_orders: Vec<(String, LeadProgress)>,
     pub held: Vec<Held>,
+    /// Copied units that no rule exits, because the lead lost its own without an
+    /// order: they go only when the user says so. They are not in `held` and
+    /// have no shares.
+    #[serde(default)]
+    pub by_hand: Vec<Held>,
     pub planned: Vec<Planned>,
     pub waiting: Vec<Waiting>,
     pub exiting: Vec<Exiting>,
@@ -244,6 +252,7 @@ impl Book {
             lead_net,
             lead_orders: Vec::new(),
             held: Vec::new(),
+            by_hand: Vec::new(),
             planned: Vec::new(),
             waiting: Vec::new(),
             exiting: Vec::new(),

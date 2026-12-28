@@ -6,12 +6,14 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
 use crate::book::{with_entry, Book, Exiting, Held, Planned, Waiting};
+use crate::by_hand::by_hand_against;
 use crate::copy::{Copy, CopyKind};
 use crate::doubt::closable;
 use crate::exit::{exit_units, share_left, Share};
 use crate::fills::{split, Fill};
 use crate::gone::{holds_less, HoldsLess};
 use crate::lot_due::units_with_lot;
+use crate::open::{closes_by_hand, units_due};
 use crate::pnl::start_day;
 use crate::types::{AccountId, PositionKey, Side};
 
@@ -20,15 +22,15 @@ use crate::types::{AccountId, PositionKey, Side};
 /// it is true: an exit before it did not fill. Call `is_within_maximum` then
 /// too.
 pub fn holds_other_side(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> bool {
-    units_against(book, account, key, side) > 0
+    units_against(book, account, key, side) > 0 || by_hand_against(book, account, key, side) > 0
 }
 
 /// The side of an order that would close what the account holds. None when it
-/// holds nothing.
+/// holds nothing. Units that go only by hand do not count.
 pub(crate) fn closing_side(book: &Book, account: &AccountId, key: &PositionKey) -> Option<Side> {
     let sides = [Side::Buy, Side::Sell];
     let mut closing = sides.into_iter();
-    closing.find(|side| holds_other_side(book, account, key, *side))
+    closing.find(|side| units_against(book, account, key, *side) > 0)
 }
 
 /// True when earlier closes left enough owed for an exit of `side`, without what
@@ -47,7 +49,8 @@ pub(crate) fn owes_an_exit(
     })
 }
 
-/// Held units that an order of `side` would close, without their sign.
+/// Held units that an order of `side` would close, without their sign. Those that
+/// go only by hand are not among them.
 pub fn units_against(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> i64 {
     let units = book.held_by(account, key).map_or(0, |row| row.units);
     split(units, side, units.abs()).0
@@ -100,10 +103,11 @@ pub fn on_late_fill(
     let total = (filled_units, average_price);
     let units = (filled_units - copy.filled_units).max(0);
     let row = book.held_by(&copy.follower, &copy.key);
+    let others = units - closes_by_hand(book, copy, units);
     LateFill {
         holds_less: row.and_then(|row| {
             // Units that an exit is about to close are not missed.
-            holds_less(&book.with_closes_to_come(row), copy.side, units)
+            holds_less(&book.with_closes_to_come(row), copy.side, others)
         }),
         book: count_filled(book, copy, total, multiplier, day, |book, opens| {
             (book.still_held_of(&copy.id, opens), Decimal::ZERO)
@@ -130,13 +134,10 @@ fn count_filled(
     let before = book;
     let book = book.with_less_open(copy, units);
     let book = start_day(&book, &BTreeMap::new(), &BTreeMap::new(), day);
-    let row = book.held_by(&copy.follower, &copy.key).cloned();
-    let row = row.unwrap_or_else(|| nothing_held(copy, multiplier, day));
-    let row = Held {
-        fills: row.fills + 1,
-        ..row.started(day, None, None).with_factor_of_fill(multiplier)
-    };
-    let (closes, opens) = split(row.units, copy.side, units);
+    let by_hand = closes_by_hand(before, copy, units);
+    let book = book.with_aside_closed(copy, by_hand, price, multiplier);
+    let row = row_to_fill(&book, copy, multiplier, day);
+    let (closes, opens) = split(row.units, copy.side, units - by_hand);
     let lot_closed = before.lot_closed(&row, copy, closes);
     let closed = closed(&row, copy.side, closes, price);
     let closed = Held {
@@ -145,7 +146,9 @@ fn count_filled(
     };
     let book = book.with_less_due(&closed, copy.side);
     match copy.kind {
-        CopyKind::Exit { .. } if closes == 0 => book,
+        CopyKind::Exit { .. } if closes + by_hand == 0 => book,
+        // The fill changed the position all the same.
+        CopyKind::Exit { .. } if closes == 0 => book.with_held(closed),
         CopyKind::Exit { .. } if closed.units == 0 => book.with_held(Held {
             shares: with_layers(&book, &closed.key, &closed.shares),
             missed: with_layers(&book, &closed.key, &closed.missed),
@@ -158,6 +161,19 @@ fn count_filled(
                 .with_less_waiting(&copy.id, units)
                 .without_filled(copy, filled_units)
         }
+    }
+}
+
+/// The follower's row on this day, with one more fill counted.
+fn row_to_fill(book: &Book, copy: &Copy, multiplier: Decimal, day: NaiveDate) -> Held {
+    let row = book.held_by(&copy.follower, &copy.key).cloned();
+    let row = row.unwrap_or_else(|| {
+        let aside = book.aside(&copy.follower, &copy.key);
+        nothing_held(copy, aside.map_or(multiplier, |row| row.multiplier), day)
+    });
+    Held {
+        fills: row.fills + 1,
+        ..row.started(day, None, None).with_factor_of_fill(multiplier)
     }
 }
 
@@ -228,6 +244,10 @@ pub fn plan_exit(book: &Book, copy: &Copy) -> (Book, i64) {
     let CopyKind::Exit { share } = &copy.kind else {
         return (book.clone(), 0);
     };
+    if book.is_by_hand(&copy.id) {
+        let units = units_due(book, copy);
+        return (book.with_exit_planned(&copy.id, units, 0), units);
+    }
     let (account, key, order_id) = (&copy.follower, &copy.key, &copy.lead_order_id);
     let book = close_shares(book, account, key, copy.side, order_id, share);
     let book = book.with_exit_taken(&copy.id);
@@ -348,7 +368,7 @@ fn with_layers(
     shares.cloned().collect()
 }
 
-fn without_shares(row: &Held) -> Held {
+pub(crate) fn without_shares(row: &Held) -> Held {
     Held {
         shares: Vec::new(),
         missed: Vec::new(),
@@ -423,9 +443,9 @@ fn nothing_held(copy: &Copy, multiplier: Decimal, day: NaiveDate) -> Held {
     }
 }
 
-/// The row after `closes` of its units were closed. An empty row stays, because
-/// it holds the money booked today.
-fn closed(row: &Held, side: Side, closes: i64, price: Decimal) -> Held {
+/// The row after an order of `side` has closed `closes` of its units. An empty
+/// row stays, because it holds the money booked today.
+pub(crate) fn closed(row: &Held, side: Side, closes: i64, price: Decimal) -> Held {
     let units = row.units + side.sign() * closes;
     let gain = (price - row.day_base_price) * Decimal::from(row.units - units) * row.multiplier;
     Held {

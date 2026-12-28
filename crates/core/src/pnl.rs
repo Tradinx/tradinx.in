@@ -61,10 +61,11 @@ fn known(prices: &BTreeMap<InstrumentId, Decimal>, row: &Held) -> Option<Decimal
 }
 
 impl Book {
-    /// Every row of a position changed in the same way.
+    /// Every row changed in the same way, also of units that go only by hand.
     pub(crate) fn with_rows(&self, change: impl Fn(&Held) -> Held) -> Book {
         Book {
-            held: self.held.iter().map(change).collect(),
+            held: self.held.iter().map(&change).collect(),
+            by_hand: self.by_hand.iter().map(&change).collect(),
             ..self.clone()
         }
     }
@@ -183,14 +184,23 @@ pub fn kept_today(
     prices: &BTreeMap<InstrumentId, Decimal>,
     today: NaiveDate,
 ) -> BTreeMap<AccountId, Decimal> {
-    book.held.iter().fold(kept.clone(), |kept, row| {
-        let earlier = kept.get(&row.account).copied().unwrap_or_default();
-        let lost = open(row, prices).min(Decimal::ZERO);
-        let result = earlier + booked(row, today) + lost;
-        kept.into_iter()
-            .chain([(row.account.clone(), result)])
-            .collect()
+    let rows = book.held.iter().chain(&book.by_hand);
+    let positions = rows.fold(BTreeMap::new(), |positions, row| {
+        let place = (&row.account, &row.key);
+        let (money, up) = positions.get(&place).copied().unwrap_or_default();
+        let result: (Decimal, Decimal) = (money + booked(row, today), up + open(row, prices));
+        with_key(positions, place, result)
+    });
+    let positions = positions.into_iter();
+    positions.fold(kept.clone(), |kept, ((account, _), (money, up))| {
+        let earlier = kept.get(account).copied().unwrap_or_default();
+        let result = earlier + money + up.min(Decimal::ZERO);
+        with_key(kept, account.clone(), result)
     })
+}
+
+fn with_key<K: Ord, V>(map: BTreeMap<K, V>, key: K, value: V) -> BTreeMap<K, V> {
+    map.into_iter().chain([(key, value)]).collect()
 }
 
 /// One account's profit or loss today: what was booked today plus what the open
@@ -202,7 +212,8 @@ pub fn day_pnl(
     prices: &BTreeMap<InstrumentId, Decimal>,
     today: NaiveDate,
 ) -> Decimal {
-    let own = book.held.iter().filter(|row| row.account == *account);
+    let rows = book.held.iter().chain(&book.by_hand);
+    let own = rows.filter(|row| row.account == *account);
     own.map(|row| booked(row, today) + open(row, prices)).sum()
 }
 

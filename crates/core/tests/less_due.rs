@@ -235,6 +235,7 @@ fn with_a_lot_due(units: i64, in_doubt: &[(&str, i64, i64, i64)]) -> Book {
         key: key("I1"),
         side: Sell,
         units: *units,
+        is_by_hand: false,
         not_due: *not_due,
         lot: *lot,
     });

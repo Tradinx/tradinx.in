@@ -2,8 +2,10 @@
 //!
 //! No network, clock or database here. Time is always passed in.
 
+mod aside;
 mod average;
 mod book;
+mod by_hand;
 mod catch_up;
 mod contract;
 mod copy;
@@ -30,6 +32,7 @@ mod types;
 
 pub use average::on_average_changed;
 pub use book::{Book, Carried, Exiting, Held, LeadOrder, LeadProgress, Planned, Waiting};
+pub use by_hand::{done_by_hand, exit_by_hand, take_lead_position, units_by_hand, NotYet};
 pub use catch_up::{catch_up, CatchUp};
 pub use contract::{on_expired, with_multiplier};
 pub use copy::{Copy, CopyKind, CopyState, ExitTry, Refused, StillOpen};

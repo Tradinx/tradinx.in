@@ -1,0 +1,188 @@
+//! Copied units that go only when the user asks for it.
+//!
+//! The lead's position can change without an order that could be counted. The
+//! user looks at it and says so, and the book takes the new position over. What
+//! followers then hold too much is put aside: no fill, login, start or market
+//! that opens may sell it. So it is not in `Book::held`, which the rules work
+//! out all exits from, but in `Book::by_hand`.
+//!
+//! An exit that the user asks for leaves its units there until they have
+//! filled. So when it fails they wait for the user again.
+
+use std::fmt;
+
+use chrono::{DateTime, Utc};
+
+use crate::book::{Book, Held};
+use crate::catch_up::exit;
+use crate::copy::Copy;
+use crate::exit::Share;
+use crate::held::{shares_left, shares_sum, without_shares};
+use crate::layers::{closed, with_own};
+use crate::lot_due::units_with_lot;
+use crate::step::{has_left, with_exit};
+use crate::types::{AccountId, PositionKey, Side};
+
+/// Why the lead's position cannot be taken over now. Nobody knows yet what a
+/// follower will hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotYet {
+    /// An entry is on its way, or an exit that sells more than is due.
+    OnItsWay,
+    /// Nobody knows what became of an exit, and it may have sold units that are
+    /// not due.
+    InDoubt,
+}
+
+impl fmt::Display for NotYet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotYet::OnItsWay => write!(
+                f,
+                "An order for this position is still on its way. Try again shortly."
+            ),
+            NotYet::InDoubt => write!(
+                f,
+                "The result of an exit of this position is not known. Mark that exit as done first."
+            ),
+        }
+    }
+}
+
+/// The book once the user has seen that the lead really holds `net` units, with
+/// their sign. Units of followers that the lead does not hold any more go only
+/// by hand, except those that are owed already. Units that the lead has in
+/// addition are its own, like those from before the start.
+///
+/// Part of a lot is not put aside. It goes with the next close of the rest.
+pub fn take_lead_position(book: &Book, key: &PositionKey, net: i64) -> Result<Book, NotYet> {
+    if let Some(reason) = not_yet(book, key) {
+        return Err(reason);
+    }
+    let before = book.net(key);
+    let left = match before.signum() == net.signum() {
+        true => before.abs().min(net.abs()),
+        false => 0,
+    };
+    let (layers, parts) = closed(&book.lead_layers, key, before.abs() - left);
+    let after = Book {
+        lead_layers: with_own(&layers, key, net.abs() - left),
+        ..book.with_closed(key, &parts, &[]).with_net(key, net)
+    };
+    let share = Share {
+        parts,
+        is_flat: left == 0,
+    };
+    let rows = book.held.iter().filter(|row| row.key == *key);
+    Ok(rows.fold(after, |after, row| {
+        let side = side_against(row);
+        if row.units == 0 {
+            // It can be ahead of its share, and then it still has one.
+            return after.with_held(with_less_shares(row, &share));
+        }
+        match (has_left(before, side), has_left(net, side)) {
+            (false, _) => with_less_of_the_lead(book, &after, row, &share),
+            // All of it is owed, and the lead's own units do not change that.
+            (true, false) => after.with_held(without_shares(row)),
+            (true, true) => after,
+        }
+    }))
+}
+
+/// `after` with the row, which the lead holds less of now. `book` is the one
+/// before.
+fn with_less_of_the_lead(book: &Book, after: &Book, row: &Held, share: &Share) -> Book {
+    let less = with_less_shares(row, share);
+    let units = owed(after, &less) - owed(book, row);
+    after.with_aside(&less, units)
+}
+
+fn with_less_shares(row: &Held, share: &Share) -> Held {
+    Held {
+        shares: shares_left(&row.shares, share),
+        missed: shares_left(&row.missed, share),
+        ..row.clone()
+    }
+}
+
+fn not_yet(book: &Book, key: &PositionKey) -> Option<NotYet> {
+    let is_too_much = |id: &str| book.due_of(id).is_some_and(|exit| exit.not_due > 0);
+    let mut waiting = book.waiting.iter();
+    let mut exiting = book.exiting.iter().filter(|exit| exit.key == *key);
+    let mut in_doubt = book.in_doubt.iter().filter(|lost| lost.key == *key);
+    if waiting.any(|entry| entry.key == *key) || exiting.any(|exit| is_too_much(&exit.copy_id)) {
+        return Some(NotYet::OnItsWay);
+    }
+    let is_unclear = in_doubt.any(|lost| is_too_much(&lost.copy_id));
+    is_unclear.then_some(NotYet::InDoubt)
+}
+
+/// What exits take or will take from the row, once those on their way have
+/// taken their part of the shares.
+fn owed(book: &Book, row: &Held) -> i64 {
+    let held = row.units.abs();
+    if has_left(book.net(&row.key), side_against(row)) {
+        return held;
+    }
+    let kept = shares_sum(&book.with_closes_to_come(row));
+    units_with_lot(held, row.lot_due, kept, row.lot_size)
+}
+
+fn side_against(row: &Held) -> Side {
+    match row.units > 0 {
+        true => Side::Sell,
+        false => Side::Buy,
+    }
+}
+
+/// "Exit now": the book with the exit in it, and the exit. Send it like any
+/// other, also when the follower or the setup is stopped. `id` must be new each
+/// time. None when there is nothing to exit, or while such an exit is on its
+/// way.
+pub fn exit_by_hand(
+    book: &Book,
+    account: &AccountId,
+    key: &PositionKey,
+    id: &str,
+    now: DateTime<Utc>,
+) -> Option<(Book, Copy)> {
+    let row = book.aside(account, key)?;
+    let mut exits = book.exits_by_hand(account, key);
+    if exits.next().is_some() || closable_by_hand(book, account, key) == 0 {
+        return None;
+    }
+    let copy = exit(&book.setup_id, row, side_against(row), false, id, now);
+    Some((with_exit(book, &copy).marked_by_hand(id), copy))
+}
+
+/// The user has taken care of them. At what price is not known, so no profit or
+/// loss is booked. Those that an exit is selling, or may have sold, stay until
+/// that is known.
+pub fn done_by_hand(book: &Book, account: &AccountId, key: &PositionKey) -> Book {
+    let left = crate::open::open_by_hand(book, account, key).left;
+    let all = units_by_hand(book, account, key).abs();
+    book.with_less_aside(account, key, all - left)
+}
+
+/// The units that go only by hand. Above 0 for long, below 0 for short.
+pub fn units_by_hand(book: &Book, account: &AccountId, key: &PositionKey) -> i64 {
+    book.aside(account, key).map_or(0, |row| row.units)
+}
+
+/// Those that an order of `side` would close, without their sign.
+pub(crate) fn by_hand_against(
+    book: &Book,
+    account: &AccountId,
+    key: &PositionKey,
+    side: Side,
+) -> i64 {
+    (-units_by_hand(book, account, key) * side.sign()).max(0)
+}
+
+/// Those that may be sold now, because they are not in doubt.
+pub(crate) fn closable_by_hand(book: &Book, account: &AccountId, key: &PositionKey) -> i64 {
+    let rows = book.in_doubt.iter().filter(|lost| lost.is_by_hand);
+    let own = rows.filter(|lost| lost.account == *account && lost.key == *key);
+    let doubted: i64 = own.map(|lost| lost.units).sum();
+    (units_by_hand(book, account, key).abs() - doubted).max(0)
+}

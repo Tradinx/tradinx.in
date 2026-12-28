@@ -12,6 +12,8 @@ use tradinx_core::{
     PositionKey, Product, Seen, Segment, Setup, SetupState, Side, Size, Step,
 };
 
+pub mod hand;
+
 pub const OWN_APP: &str = "app-1";
 
 pub fn now() -> DateTime<Utc> {

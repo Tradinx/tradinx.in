@@ -67,6 +67,23 @@ pub(crate) fn closed(layers: &[Layer], key: &PositionKey, units: i64) -> (Vec<La
     (kept, parts)
 }
 
+/// Adds `units` of the lead that are not from an order to those from before the
+/// start. They are the last that it closes.
+pub(crate) fn with_own(layers: &[Layer], key: &PositionKey, units: i64) -> Vec<Layer> {
+    if units == 0 {
+        return layers.to_vec();
+    }
+    let is_own = |layer: &&Layer| layer.key == *key && layer.order_id == BEFORE_START;
+    let earlier = layers.iter().find(is_own).map_or(0, |layer| layer.units);
+    let own = Layer {
+        key: key.clone(),
+        order_id: BEFORE_START.to_string(),
+        units: earlier + units,
+    };
+    let others = layers.iter().filter(|layer| !is_own(layer));
+    [own].into_iter().chain(others.cloned()).collect()
+}
+
 /// Adds `units` to the layer of the order, or puts a new one on top.
 pub(crate) fn opened(
     layers: &[Layer],

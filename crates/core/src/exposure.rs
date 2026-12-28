@@ -3,6 +3,7 @@
 use rust_decimal::prelude::ToPrimitive;
 
 use crate::book::Book;
+use crate::by_hand::by_hand_against;
 use crate::copy::Copy;
 use crate::entry::Exposure;
 use crate::held::{closing_side, holds_other_side};
@@ -28,15 +29,21 @@ pub(crate) fn exposure(
         .is_some_and(|closing| is_leaving(book, account, key, closing));
     let held = book.held.iter().filter(|row| row.account == *account);
     let held = held.filter(|row| !(is_held_leaving && row.key == *key));
+    let by_hand = book.by_hand.iter().filter(|row| row.account == *account);
     let waiting = book.waiting.iter().filter(|row| row.account == *account);
     let waiting = waiting.filter(|row| !(is_reversing && row.key == *key && row.side != side));
     let open_lots = total(
-        held.map(|row| lots_of(row.units, row.lot_size))
+        held.chain(by_hand)
+            .map(|row| lots_of(row.units, row.lot_size))
             .chain(waiting.map(|row| lots_of(row.units, row.lot_size))),
     );
     Exposure {
         open_lots: open_lots.to_u32().unwrap_or(u32::MAX),
-        holds_other_side: !is_reversing && holds_other_side(book, account, key, side),
+        // No full exit takes those that go only by hand.
+        holds_other_side: match is_reversing {
+            true => by_hand_against(book, account, key, side) > 0,
+            false => holds_other_side(book, account, key, side),
+        },
     }
 }
 
@@ -45,7 +52,8 @@ pub(crate) fn exposure(
 /// false: an exit that should have made room did not fill. Everything held
 /// counts, and so do the entries given before this one.
 pub fn is_within_maximum(book: &Book, entry: &Copy, max_lots: u32) -> bool {
-    let held = book.held.iter().filter(|row| row.account == entry.follower);
+    let held = book.held.iter().chain(&book.by_hand);
+    let held = held.filter(|row| row.account == entry.follower);
     let earlier = book
         .waiting
         .iter()

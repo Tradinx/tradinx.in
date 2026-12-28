@@ -9,7 +9,7 @@ use crate::entry::{check_entry, entry_lots, limit_price, Conditions, SkipReason}
 use crate::exit::Share;
 use crate::exposure::{exposure, is_leaving};
 use crate::fills::{late_price, see, Fill, Seen};
-use crate::held::{close_unheld_shares, closing_side, holds_other_side, owes_an_exit, with_missed};
+use crate::held::{close_unheld_shares, closing_side, owes_an_exit, units_against, with_missed};
 use crate::setup::{Follower, Setup};
 use crate::types::Side;
 
@@ -229,7 +229,7 @@ impl<'a> Update<'a> {
     /// the closed units.
     fn is_due_for(&self, book: &Book, follower: &Follower, share: &Share) -> bool {
         let (account, key, side) = (&follower.account, &self.order.key, self.order.side);
-        let is_holding = holds_other_side(book, account, key, side);
+        let is_holding = units_against(book, account, key, side) > 0;
         if self.fill.is_none() {
             let planned = book.planned_for(account, self.order_id);
             let is_leaving = share.is_flat && is_leaving(book, account, key, side);
@@ -403,6 +403,7 @@ pub(crate) fn with_exit(book: &Book, copy: &Copy) -> Book {
         to_take,
         units: 0,
         lot: 0,
+        is_by_hand: false,
     };
     Book {
         exiting: with_last(&book.exiting, row),

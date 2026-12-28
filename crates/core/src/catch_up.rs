@@ -56,12 +56,13 @@ pub fn catch_up(
     if !is_flat && !owes_an_exit(book, follower, key, side, held.lot_size) {
         return CatchUp::Nothing;
     }
-    let copy = exit(setup, held, side, is_flat, id, now);
+    let copy = exit(&setup.id, held, side, is_flat, id, now);
     CatchUp::Exit(Box::new((with_exit(book, &copy), copy)))
 }
 
-fn exit(
-    setup: &Setup,
+/// An exit that belongs to no fill and no lead order.
+pub(crate) fn exit(
+    setup_id: &str,
     held: &Held,
     side: Side,
     is_flat: bool,
@@ -74,7 +75,7 @@ fn exit(
     };
     Copy {
         id: id.to_string(),
-        setup_id: setup.id.clone(),
+        setup_id: setup_id.to_string(),
         fill_id: String::new(),
         lead_order_id: String::new(),
         follower: held.account.clone(),

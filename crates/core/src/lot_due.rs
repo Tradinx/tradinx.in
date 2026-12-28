@@ -21,7 +21,8 @@ pub(crate) fn units_with_lot(held: i64, due: i64, kept: Decimal, lot_size: i64) 
 
 pub(crate) fn is_of(lost: &InDoubt, row: &Held) -> bool {
     let is_against = lost.side.sign() * row.units < 0;
-    is_against && lost.account == row.account && lost.key == row.key
+    let is_meant = is_against && !lost.is_by_hand;
+    is_meant && lost.account == row.account && lost.key == row.key
 }
 
 impl Book {

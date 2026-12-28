@@ -34,13 +34,18 @@ pub fn on_expired(book: &Book, instrument: &InstrumentId) -> Book {
     };
     let over = book.held.iter();
     let over = over.filter(|row| !is_other(&row.key.instrument));
-    over.fold(start, |book, row| {
+    let after = over.fold(start, |book, row| {
         let empty = Held {
             shares: Vec::new(),
             missed: Vec::new(),
             ..row.clone()
         };
         on_units_gone(&book.with_held(empty), &row.account, &row.key, 0)
+    });
+    let by_hand = book.by_hand.iter();
+    let by_hand = by_hand.filter(|row| !is_other(&row.key.instrument));
+    by_hand.fold(after, |book, row| {
+        on_units_gone(&book, &row.account, &row.key, 0)
     })
 }
 

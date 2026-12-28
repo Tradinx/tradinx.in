@@ -150,6 +150,7 @@ fn a_new_book_leaves_one_alert_for_each_unit_that_was_open() {
         units: 75,
         not_due: 0,
         lot: 0,
+        is_by_hand: false,
     };
     let running = Exiting {
         copy_id: "C2".into(),
@@ -160,6 +161,7 @@ fn a_new_book_leaves_one_alert_for_each_unit_that_was_open() {
         to_take: None,
         units: 75,
         lot: 0,
+        is_by_hand: false,
     };
     let before = Book {
         in_doubt: vec![lost],

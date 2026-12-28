@@ -28,12 +28,15 @@ pub struct HoldsLess {
 /// what price the others went, so no profit or loss is booked.
 ///
 /// What should be held is never more than what is left. Otherwise a later exit
-/// would be too small. A lot that was due goes first.
+/// would be too small. What goes only by hand goes first, and then a lot that
+/// was due.
 ///
 /// With nothing left, nothing is in doubt either. When one of those exits is
 /// found later, it changes nothing here.
 pub fn on_units_gone(book: &Book, account: &AccountId, key: &PositionKey, left: i64) -> Book {
     let left = left.max(0);
+    let held = book.held_by(account, key).map_or(0, |row| row.units.abs());
+    let book = &book.with_less_aside(account, key, (left - held).max(0));
     let book = match left {
         0 => book.without_doubt(account, key),
         _ => book.clone(),

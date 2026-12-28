@@ -40,7 +40,8 @@ pub fn prune(book: &Book, today: NaiveDate) -> Book {
         lead_orders: orders.collect(),
         lead_net: with_units(book),
         planned: planned.cloned().collect(),
-        held: rows_in_use(book, today),
+        held: rows_in_use(book, &book.held, today),
+        by_hand: rows_in_use(book, &book.by_hand, today),
         ..book.clone()
     }
 }
@@ -77,12 +78,12 @@ fn with_units(book: &Book) -> Vec<(PositionKey, i64)> {
 
 /// The rows without those that hold nothing, once their day is over. Until then
 /// the money that was booked counts, and a price can still be corrected.
-fn rows_in_use(book: &Book, today: NaiveDate) -> Vec<Held> {
+fn rows_in_use(book: &Book, rows: &[Held], today: NaiveDate) -> Vec<Held> {
     let is_in_use = |row: &&Held| {
         let is_empty = row.units == 0 && row.shares.is_empty();
         !is_empty || row.day >= today || is_worked_on(book, row)
     };
-    book.held.iter().filter(is_in_use).cloned().collect()
+    rows.iter().filter(is_in_use).cloned().collect()
 }
 
 /// A copy that is not finished compares what it saw with the row.

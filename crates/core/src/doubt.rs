@@ -34,6 +34,10 @@ pub struct InDoubt {
     /// Those of `units` that are of `Held::lot_due`. They are due.
     #[serde(default)]
     pub lot: i64,
+    /// True for an exit that the user asked for. Its units are in
+    /// `Book::by_hand`, and all of them are due.
+    #[serde(default)]
+    pub is_by_hand: bool,
 }
 
 /// The exit has ended, and nobody knows whether the rest of it fills. When that
@@ -44,7 +48,11 @@ pub fn on_exit_unknown(book: &Book, exit: &Copy) -> Book {
     let lot = lot.map_or(0, |row| row.lot);
     let units = exit.units - exit.filled_units;
     // An order of an earlier exit can have closed them meanwhile.
-    let due = units_due(book, exit).min(units);
+    let is_by_hand = book.is_by_hand(&exit.id);
+    let due = match is_by_hand {
+        true => units,
+        false => units_due(book, exit).min(units),
+    };
     let after = without_copy(book, &exit.id);
     let book = match book.due_of(&exit.id) {
         Some(lost) => after.with_due_of_unknown(&lost),
@@ -61,6 +69,7 @@ pub fn on_exit_unknown(book: &Book, exit: &Copy) -> Book {
         units,
         not_due: units - due,
         lot: lot.min(due),
+        is_by_hand,
     };
     Book {
         in_doubt: with_last(&book.in_doubt, row),
@@ -86,15 +95,15 @@ pub fn on_exit_failed(book: &Book, exit: &Copy) -> Book {
     on_copy_ended(book, &exit.id)
 }
 
-/// Copied units that an order of `side` may close now: those that are held and
-/// not in doubt.
+/// Copied units that the rules may close now with an order of `side`: those that
+/// are held and not in doubt.
 pub fn closable(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> i64 {
     let held = units_against(book, account, key, side);
     (held - units_in_doubt(book, account, key, side)).max(0)
 }
 
 fn units_in_doubt(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> i64 {
-    let rows = book.in_doubt.iter();
+    let rows = book.in_doubt.iter().filter(|row| !row.is_by_hand);
     let own = rows.filter(|row| row.side == side && row.account == *account && row.key == *key);
     own.map(|row| row.units).sum()
 }

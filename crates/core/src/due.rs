@@ -35,9 +35,11 @@ impl Book {
 
     /// What is still due of an exit, as if it were in doubt. Another order can
     /// have closed its units while it was on its way.
+    ///
+    /// None for an exit that the user asked for: `held` has no units of it.
     pub(crate) fn due_of(&self, copy_id: &str) -> Option<InDoubt> {
-        let mut in_doubt = self.in_doubt.iter();
-        let mut exiting = self.exiting.iter();
+        let mut in_doubt = self.in_doubt.iter().filter(|lost| !lost.is_by_hand);
+        let mut exiting = self.exiting.iter().filter(|exit| !exit.is_by_hand);
         let lost = in_doubt.find(|lost| lost.copy_id == copy_id).cloned();
         let on_way = exiting.find(|exit| exit.copy_id == copy_id);
         lost.or_else(|| {
@@ -52,6 +54,7 @@ impl Book {
                     units: exit.units,
                     not_due: exit.units - due,
                     lot: exit.lot.min(due),
+                    is_by_hand: false,
                 }
             })
         })
@@ -110,7 +113,8 @@ impl Book {
     /// first of the one that was lost last.
     pub(crate) fn with_less_due(&self, row: &Held, side: Side) -> Book {
         let is_own = |lost: &InDoubt| {
-            lost.side == side && lost.account == row.account && lost.key == row.key
+            let is_meant = lost.side == side && !lost.is_by_hand;
+            is_meant && lost.account == row.account && lost.key == row.key
         };
         let own = self.in_doubt.iter().filter(|lost| is_own(lost));
         let due: i64 = own.map(InDoubt::due).sum();

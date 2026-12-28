@@ -4,8 +4,9 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 
 use crate::book::{Book, Exiting, Held};
-use crate::copy::Copy;
-use crate::doubt::closable;
+use crate::by_hand::{by_hand_against, closable_by_hand, units_by_hand};
+use crate::copy::{Copy, CopyKind};
+use crate::doubt::{closable, InDoubt};
 use crate::exit::OWED_DECIMALS;
 use crate::held::{closing_side, shares_of_the_lead, shares_sum, units_against};
 use crate::lot_due::units_with_lot;
@@ -32,7 +33,46 @@ pub struct OpenUnits {
 ///
 /// What the lead has closed while the follower did not copy is in no exit until
 /// the lead has left the side, also when it copies again.
+///
+/// Units that go only by hand are in `left` until the user has asked for their
+/// exit.
 pub fn open_units(
+    book: &Book,
+    setup: Option<&Setup>,
+    account: &AccountId,
+    key: &PositionKey,
+) -> OpenUnits {
+    let (held, by_hand) = (
+        open_of_held(book, setup, account, key),
+        open_by_hand(book, account, key),
+    );
+    OpenUnits {
+        exiting: held.exiting + by_hand.exiting,
+        in_doubt: [held.in_doubt, by_hand.in_doubt].concat(),
+        left: held.left + by_hand.left,
+    }
+}
+
+/// The same for those that go only by hand.
+pub(crate) fn open_by_hand(book: &Book, account: &AccountId, key: &PositionKey) -> OpenUnits {
+    let all = units_by_hand(book, account, key).abs();
+    let lost = book.in_doubt.iter().filter(|lost| lost.is_by_hand);
+    let lost = lost.filter(|lost| lost.account == *account && lost.key == *key);
+    let in_doubt = within(lost, all);
+    let rest = all - in_doubt.iter().map(|(_, units)| *units).sum::<i64>();
+    let mut exits = book.exits_by_hand(account, key);
+    let exiting = exits.next().map_or(0, |exit| match exit.to_take {
+        Some(_) => rest,
+        None => exit.units.min(rest),
+    });
+    OpenUnits {
+        exiting,
+        in_doubt,
+        left: rest - exiting,
+    }
+}
+
+fn open_of_held(
     book: &Book,
     setup: Option<&Setup>,
     account: &AccountId,
@@ -46,7 +86,7 @@ pub fn open_units(
     let in_doubt = in_doubt(book, row, side, all);
     let doubt: i64 = in_doubt.iter().map(|(_, units)| *units).sum();
     let owed = (beyond(book, row, side, shares_sum(row)) - doubt).max(0);
-    let exits = book.exiting.iter();
+    let exits = book.exiting.iter().filter(|exit| !exit.is_by_hand);
     let exits = exits.filter(|exit| is_of(row, &exit.account, &exit.key));
     let is_copying = setup.is_some_and(|setup| setup.is_copying(account));
     // One for the other side has nothing to close, and its end gives the next.
@@ -74,11 +114,32 @@ fn is_of(row: &Held, account: &AccountId, key: &PositionKey) -> bool {
 /// than the lead did not hold by then. Another exit had closed them, or they
 /// were never copied.
 pub fn units_too_many(book: &Book, exit: &Copy, filled_units: i64) -> i64 {
-    let held = units_against(book, &exit.follower, &exit.key, exit.side);
     let new = filled_units - exit.filled_units;
+    let by_hand = by_hand_against(book, &exit.follower, &exit.key, exit.side);
+    (new - due_of_held(book, exit) - by_hand).max(0)
+}
+
+/// Held units that the lead does not hold and an order of this side closes.
+fn due_of_held(book: &Book, exit: &Copy) -> i64 {
+    let held = units_against(book, &exit.follower, &exit.key, exit.side);
     let due = |row: &Held| not_of_the_lead(book, row, exit.side, (held, row.lot_due));
     let due = book.held_by(&exit.follower, &exit.key).map_or(0, due);
-    (new - due.clamp(0, held)).max(0)
+    due.clamp(0, held)
+}
+
+/// How many of `units` that filled of a copy were units that go only by hand. An
+/// exit of the user closes those first. One of the rules has nothing to do with
+/// them, but the account has only one position: when it fills more than is due,
+/// they are gone before those that the lead still holds. An entry of the other
+/// side was not meant to close any, so they go first too.
+pub(crate) fn closes_by_hand(book: &Book, copy: &Copy, units: i64) -> i64 {
+    let by_hand = by_hand_against(book, &copy.follower, &copy.key, copy.side);
+    let is_of_a_rule = matches!(copy.kind, CopyKind::Exit { .. }) && !book.is_by_hand(&copy.id);
+    let others = match is_of_a_rule && by_hand > 0 {
+        true => due_of_held(book, copy),
+        false => 0,
+    };
+    (units - others).clamp(0, by_hand)
 }
 
 /// Units that this exit may still sell: held from copying, not in doubt, and
@@ -86,6 +147,9 @@ pub fn units_too_many(book: &Book, exit: &Copy, filled_units: i64) -> i64 {
 /// an exit before it can have closed what it was planned for.
 pub fn units_due(book: &Book, exit: &Copy) -> i64 {
     let (account, key, side) = (&exit.follower, &exit.key, exit.side);
+    if book.is_by_hand(&exit.id) {
+        return closable_by_hand(book, account, key);
+    }
     let free = closable(book, account, key, side);
     units_to_exit(book, account, key, side).min(free)
 }
@@ -133,9 +197,13 @@ fn beyond(book: &Book, row: &Held, side: Side, kept: Decimal) -> i64 {
 
 /// Never more than `most` together: what is not held any more is not open.
 fn in_doubt(book: &Book, row: &Held, side: Side, most: i64) -> Vec<(String, i64)> {
-    let rows = book.in_doubt.iter();
+    let rows = book.in_doubt.iter().filter(|lost| !lost.is_by_hand);
     let own = rows.filter(|lost| lost.side == side && is_of(row, &lost.account, &lost.key));
-    let (_, units) = own.fold((most, Vec::new()), |(most, mut units), lost| {
+    within(own, most)
+}
+
+fn within<'a>(rows: impl Iterator<Item = &'a InDoubt>, most: i64) -> Vec<(String, i64)> {
+    let (_, units) = rows.fold((most, Vec::new()), |(most, mut units), lost| {
         let open = lost.due().min(most);
         units.extend((open > 0).then(|| (lost.copy_id.clone(), open)));
         (most - open, units)
