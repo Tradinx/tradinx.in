@@ -13,7 +13,7 @@ use super::books::next;
 use super::open::{Bookless, Units, Writer};
 use super::rows::{bson_date, by_id, check_size, CopyRow};
 use super::transaction::{Failure, Work};
-use super::{all, limited, names, Lease, Store, StoreError};
+use super::{all, limited, names, Found, Lease, Store, StoreError};
 
 impl Store {
     /// Puts `after` in place of the copy `before`, which is what the caller
@@ -98,30 +98,60 @@ impl Store {
     }
 
     /// The copies of a user that are not finished: pending and sent, the oldest
-    /// first, and those of one step in their own order.
+    /// first, and those of one step in their own order. Without those that cannot
+    /// be read: see `found_copies`.
     pub async fn open_copies(&self, user: &str) -> Result<Vec<Copy>, StoreError> {
-        self.sorted_copies(doc! { "user": user, "state": is_open()? })
-            .await
+        let filter = doc! { "user": user, "state": is_open()? };
+        Ok(self.found_sorted(filter).await?.rows)
     }
 
-    pub(super) async fn users_with_copies(&self) -> Result<Vec<String>, StoreError> {
-        let (copies, filter) = (self.copies(), doc! { "state": is_open()? });
+    /// With them all that have an order that can still fill or show up, and what is
+    /// known of those that cannot be read.
+    pub async fn found_copies(
+        &self,
+        user: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Found<Copy>, StoreError> {
+        let today = doc! { "$gte": bson_date(india::midnight(now)) };
+        let unknown = doc! { "state": to_bson(&CopyState::Unknown)?, "created_at": today };
+        let any = [
+            &[doc! { "state": is_open()? }, unknown][..],
+            &with_old_orders(now),
+        ];
+        let filter = doc! { "user": user, "$or": any.concat() };
+        self.found_sorted(filter).await
+    }
+
+    pub(super) async fn users_with_copies(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<String>, StoreError> {
+        let any = [&[doc! { "state": is_open()? }][..], &with_old_orders(now)];
+        let (copies, filter) = (self.copies(), doc! { "$or": any.concat() });
         names(limited(async { copies.distinct("user", filter).await }).await?)
     }
 
     /// The open copies of one follower, and with them those of today that are
-    /// `Unknown`: their orders can still show up.
+    /// `Unknown`: their orders can still show up. Without those that cannot be
+    /// read, which is only right for who looks at each on its own.
     pub async fn watched_copies(
         &self,
         user: &str,
         follower: &AccountId,
         now: DateTime<Utc>,
     ) -> Result<Vec<Copy>, StoreError> {
-        let today = doc! { "$gte": bson_date(india::midnight(now)) };
-        let unknown = doc! { "state": to_bson(&CopyState::Unknown)?, "created_at": today };
-        let any = [doc! { "state": is_open()? }, unknown];
-        let filter = doc! { "user": user, "copy.follower": &follower.0, "$or": any.to_vec() };
-        self.sorted_copies(filter).await
+        let filter = watched(user, follower, now)?;
+        Ok(self.found_sorted(filter).await?.rows)
+    }
+
+    /// The same, and an error when one of them cannot be read.
+    pub async fn all_watched_copies(
+        &self,
+        user: &str,
+        follower: &AccountId,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Copy>, StoreError> {
+        self.sorted_copies(watched(user, follower, now)?).await
     }
 
     /// The exits of one follower of today of which units were taken for never
@@ -140,27 +170,20 @@ impl Store {
             "created_at": { "$gte": bson_date(india::midnight(now)) },
             "copy.never_placed": { "$gt": 0 },
         };
-        self.sorted_copies(filter).await
+        Ok(self.found_sorted(filter).await?.rows)
     }
 
-    /// The exits of one follower whose units left the book without them: those of
-    /// today, and those with an order that counts as open.
-    pub async fn exits_written_off(
+    /// The exits of one follower with an order that can still fill or show up,
+    /// although nobody waits for it any more.
+    pub async fn exits_with_old_orders(
         &self,
         user: &str,
         follower: &AccountId,
         now: DateTime<Utc>,
     ) -> Result<Vec<Copy>, StoreError> {
-        let filter = doc! {
-            "user": user,
-            "copy.follower": &follower.0,
-            "copy.is_written_off": true,
-            "$or": [
-                { "created_at": { "$gte": bson_date(india::midnight(now)) } },
-                { "copy.still_open.open_units": { "$gt": 0 } },
-            ],
-        };
-        self.sorted_copies(filter).await
+        let any = with_old_orders(now).to_vec();
+        let filter = doc! { "user": user, "copy.follower": &follower.0, "$or": any };
+        Ok(self.found_sorted(filter).await?.rows)
     }
 
     /// The other exits of today for the position of this one whose units are in
@@ -201,10 +224,23 @@ impl Store {
     }
 
     async fn sorted_copies(&self, filter: Document) -> Result<Vec<Copy>, StoreError> {
-        let order = doc! { "created_at": 1, "version": 1, "position": 1 };
         let copies = self.copies();
-        let rows = limited(async { all(copies.find(filter).sort(order).await?).await });
+        let rows = limited(async { all(copies.find(filter).sort(in_order()).await?).await });
         Ok(rows.await?.into_iter().map(|row| row.copy).collect())
+    }
+
+    async fn found_sorted(&self, filter: Document) -> Result<Found<Copy>, StoreError> {
+        let copies = self.copies();
+        let what = ("copies", ["copy", "follower"]);
+        let found = limited(async {
+            let cursor = copies.find(filter).sort(in_order()).await?;
+            self.found((what.0, &what.1), cursor).await
+        });
+        let found = found.await?;
+        Ok(Found {
+            rows: found.rows.into_iter().map(|row| row.copy).collect(),
+            unreadable: found.unreadable,
+        })
     }
 
     async fn copy_row(
@@ -456,6 +492,28 @@ impl SaveCopy<'_> {
         let units = Units::Book { book, news };
         store.tell_open_units(by, units, session).await
     }
+}
+
+fn in_order() -> Document {
+    doc! { "created_at": 1, "version": 1, "position": 1 }
+}
+
+fn watched(user: &str, follower: &AccountId, now: DateTime<Utc>) -> Result<Document, StoreError> {
+    let today = doc! { "$gte": bson_date(india::midnight(now)) };
+    let unknown = doc! { "state": to_bson(&CopyState::Unknown)?, "created_at": today };
+    let any = [doc! { "state": is_open()? }, unknown];
+    Ok(doc! { "user": user, "copy.follower": &follower.0, "$or": any.to_vec() })
+}
+
+/// True for the exits of today whose units left the book without them or were
+/// taken for never placed, and for those with an order that counts as open.
+fn with_old_orders(now: DateTime<Utc>) -> [Document; 3] {
+    let today = doc! { "$gte": bson_date(india::midnight(now)) };
+    [
+        doc! { "created_at": today.clone(), "copy.is_written_off": true },
+        doc! { "created_at": today, "copy.never_placed": { "$gt": 0 } },
+        doc! { "copy.still_open.open_units": { "$gt": 0 } },
+    ]
 }
 
 fn is_open() -> Result<Document, StoreError> {

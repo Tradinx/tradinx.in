@@ -7,6 +7,7 @@ mod behind;
 #[allow(dead_code)]
 #[path = "../login/browser.rs"]
 mod browser;
+mod by_hand;
 #[allow(dead_code)]
 #[path = "../entries/desk.rs"]
 mod desk;
@@ -24,6 +25,7 @@ mod midnight;
 mod mongo;
 mod one_lot;
 mod open;
+mod open_after_all;
 mod order;
 mod owed;
 mod positions;

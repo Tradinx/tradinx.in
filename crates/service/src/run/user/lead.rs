@@ -11,19 +11,18 @@ use tradinx_core::{
 
 use super::super::market::{tick_now, until_answered};
 use super::super::orders::lead_order;
+use super::conflicts::Conflicts;
 use super::state::{Report, UserLoop};
 use super::today::{book_of_today, contracts_of};
 use crate::india;
 use crate::open::holds_copied;
-use crate::store::StoreError;
+use crate::store::{Found, StoreError};
 
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// So often is one order tried while the database does not answer. After that
 /// its setup is one that fails, and the others go on.
 const MOST_OUTAGES: u32 = 3;
-/// The same for a save that finds something else than was read.
-pub(super) const MOST_CONFLICTS: u32 = 50;
 
 /// Growing waits while the database is away.
 pub(super) struct Waits(Duration);
@@ -57,7 +56,13 @@ impl UserLoop {
             return Ok(());
         }
         let orders = usable(account, rows);
-        for setup in self.setups_patiently().await? {
+        let setups = self.setups_patiently().await?;
+        for setup in &setups.unreadable {
+            if setup.account.as_ref() == Some(account) {
+                self.cannot_read(setup, &orders).await;
+            }
+        }
+        for setup in setups.rows {
             if setup.lead == *account {
                 self.count_in(&setup, &orders, seen).await?;
             }
@@ -65,10 +70,10 @@ impl UserLoop {
         Ok(())
     }
 
-    async fn setups_patiently(&self) -> Result<Vec<Setup>, StoreError> {
+    async fn setups_patiently(&self) -> Result<Found<Setup>, StoreError> {
         let mut waits = Waits::default();
         loop {
-            match self.ctx.store.setups(&self.ctx.user).await {
+            match self.ctx.store.found_setups(&self.ctx.user).await {
                 Err(StoreError::Unavailable) => self.wait(&mut waits).await?,
                 result => return result,
             }
@@ -83,7 +88,7 @@ impl UserLoop {
         seen: Seen,
     ) -> Result<(), StoreError> {
         let (mut orders, mut waits) = (orders.iter().peekable(), Waits::default());
-        let (mut view, mut outages, mut conflicts) = (None, 0, 0);
+        let (mut view, mut outages, mut conflicts) = (None, 0, Conflicts::default());
         while let Some(order) = orders.peek() {
             let result = match view.take() {
                 Some(view) => self.copy_order(view, order, seen).await,
@@ -97,12 +102,11 @@ impl UserLoop {
             match result {
                 Ok(unchanged) => {
                     view = unchanged;
-                    (waits, outages, conflicts) = (Waits::default(), 0, 0);
+                    (waits, outages, conflicts) = (Waits::default(), 0, Conflicts::default());
                     orders.next();
                 }
-                Err(StoreError::Conflict | StoreError::NotFound) if conflicts < MOST_CONFLICTS => {
-                    conflicts += 1;
-                    tokio::task::yield_now().await;
+                Err(StoreError::Conflict | StoreError::NotFound) if conflicts.can_go_on() => {
+                    conflicts.wait().await;
                 }
                 Err(error @ StoreError::Unavailable) if outages < MOST_OUTAGES => {
                     outages += 1;
@@ -118,12 +122,11 @@ impl UserLoop {
     /// The setup and its book as they are saved. One that is off and holds copied
     /// units still counts what its lead does: it sends nothing, but the user is
     /// told when the lead is out.
-    async fn view(&self, setup_id: &str) -> Result<Option<(Setup, Book)>, StoreError> {
+    pub(super) async fn view(&self, setup_id: &str) -> Result<Option<(Setup, Book)>, StoreError> {
         let (store, user) = (&self.ctx.store, &self.ctx.user);
         let setup = store.setup(user, setup_id).await?;
         let book = store.book(user, setup_id).await?;
         let both = setup.zip(book);
-        let both = both.filter(|_| !self.not_off.contains(setup_id));
         Ok(both.filter(|(setup, book)| setup.state != SetupState::Off || holds_copied(book)))
     }
 

@@ -25,6 +25,7 @@ mod position;
 mod prepare;
 mod progress;
 mod repeat;
+mod resting;
 mod run;
 #[cfg(test)]
 mod samples;

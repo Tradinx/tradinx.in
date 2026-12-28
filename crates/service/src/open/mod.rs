@@ -31,11 +31,12 @@ use crate::alerts::{About, Alert, AlertKind};
 
 /// Alerts of the first two kinds are about all units that nothing closes: only
 /// one of them is open for a position in a setup.
-pub const KINDS: [AlertKind; 4] = [
+pub const KINDS: [AlertKind; 5] = [
     AlertKind::ExitNeeded,
     AlertKind::LateFillNotExited,
     AlertKind::UnknownResult,
     AlertKind::LeftBehind,
+    AlertKind::LeftBehindClosed,
 ];
 
 /// The copy that a save is for, and why units of it are open.
@@ -82,13 +83,21 @@ pub fn of_the_book(
     alerts.filter(|alert| is_change(alert, open)).collect()
 }
 
+/// True for what no save of the book of now ends: it is about units from before.
+fn is_from_before(alert: &Alert) -> bool {
+    matches!(
+        alert.kind,
+        AlertKind::LeftBehind | AlertKind::LeftBehindClosed
+    )
+}
+
 /// Every position that the book or an alert knows.
 fn places<'a>(book: &'a Book, open: &'a [Alert]) -> Vec<Place<'a>> {
     let held = book.held.iter().chain(&book.by_hand);
     let held = held.map(|row| (&row.account, &row.key));
     let told = open
         .iter()
-        .filter(|alert| alert.kind != AlertKind::LeftBehind)
+        .filter(|alert| !is_from_before(alert))
         .filter_map(|alert| alert.account.as_ref().zip(alert.key.as_ref()));
     let mut places: Vec<Place<'a>> = Vec::new();
     for (account, key) in held.chain(told) {

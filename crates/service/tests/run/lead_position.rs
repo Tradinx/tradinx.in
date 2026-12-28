@@ -248,7 +248,7 @@ async fn the_alert_ends_with_its_setup() {
     house.looked_at().await;
     assert!(changed(&house).await.is_some());
     let off = house.setup().await;
-    house.store().delete_setup(USER, &off).await.unwrap();
+    house.store().delete_setup(USER, &off, true).await.unwrap();
     until_told(&house, false).await;
 }
 

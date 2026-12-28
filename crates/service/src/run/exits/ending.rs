@@ -22,9 +22,14 @@ pub enum Ending {
     Dropped(SkipReason),
     /// Nothing of it is on its way, and it is not tried again.
     Failed { kind: AlertKind, why: String },
+    /// An order of an exit before it could still close the units for too long.
+    HeldBack,
     /// Nobody knows what became of it.
     Unknown,
 }
+
+const HELD_BACK: &str = "An order of an earlier exit is still open at the broker and can close \
+                         these units too. Cancel it there first.";
 
 impl Ending {
     pub fn failed(why: String) -> Ending {
@@ -36,6 +41,7 @@ impl Ending {
     pub fn cause(&self) -> Option<Cause> {
         match self {
             Ending::Failed { why, .. } => Some(Cause::Failed(why.clone())),
+            Ending::HeldBack => Some(Cause::Failed(HELD_BACK.to_string())),
             Ending::Dropped(_) => Some(Cause::Stopped),
             // Its own units are in doubt, which is told apart from the others.
             Ending::Unknown => None,
@@ -126,7 +132,7 @@ pub fn after_try(
 fn ended(copy: &Copy, ending: &Ending) -> Copy {
     let is_partly = copy.filled_units > 0;
     let unsent = match ending {
-        Ending::Failed { .. } => CopyState::Rejected,
+        Ending::Failed { .. } | Ending::HeldBack => CopyState::Rejected,
         _ => CopyState::Skipped,
     };
     Copy {
@@ -142,10 +148,11 @@ fn ended(copy: &Copy, ending: &Ending) -> Copy {
             Ending::Flat => Some(SkipReason::AlreadyFlat),
             Ending::Turned { .. } => Some(SkipReason::PositionTurned),
             Ending::Dropped(reason) => Some(*reason),
-            Ending::Done | Ending::Failed { .. } | Ending::Unknown => None,
+            Ending::Done | Ending::Failed { .. } | Ending::HeldBack | Ending::Unknown => None,
         },
         message: match ending {
             Ending::Failed { why, .. } => Some(why.clone()),
+            Ending::HeldBack => Some(HELD_BACK.to_string()),
             _ => copy.message.clone(),
         },
         ..copy.clone()

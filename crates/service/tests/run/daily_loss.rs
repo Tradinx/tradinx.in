@@ -75,7 +75,7 @@ async fn turn_on_again(house: &House, service: &Service) {
 async fn move_to_another_setup(house: &House, service: &Service) {
     turn_off(house).await;
     let off = house.setup().await;
-    house.store().delete_setup(USER, &off).await.unwrap();
+    house.store().delete_setup(USER, &off, true).await.unwrap();
     house.looked_at().await;
     let mut other = setup("S2", "L2", &["F1"]);
     limited(&mut other);

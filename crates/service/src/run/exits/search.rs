@@ -134,7 +134,7 @@ pub async fn is_wanted_by_others(
     whole: &Whole,
 ) -> Result<bool, StoreError> {
     let now = ctx.clock.now();
-    let watched = ctx.store.watched_copies(&ctx.user, &copy.follower, now);
+    let watched = ctx.store.all_watched_copies(&ctx.user, &copy.follower, now);
     let could_be = |other: &Copy| {
         let is_open = other.tries.last().is_some_and(|last| {
             !last.is_answered && whole.created_at >= last.sent_at - CLOCKS_DIFFER_BY

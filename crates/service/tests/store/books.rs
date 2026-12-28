@@ -85,7 +85,7 @@ async fn fills_counted_by_another_setup_of_the_lead_count_too() {
         ..running()
     };
     store.change_setup(USER, &running(), &off).await.unwrap();
-    store.delete_setup(USER, &off).await.unwrap();
+    store.delete_setup(USER, &off, true).await.unwrap();
     let second = setup("S2", "L", &["G"]);
     store.create_setup(USER, &second).await.unwrap();
 
@@ -199,7 +199,7 @@ async fn a_book_needs_the_setup_that_was_read() {
         lead: account("M"),
         ..running()
     };
-    db.store.create_setup(USER, &other_lead).await.unwrap();
+    db.add_setup(&other_lead).await;
 
     assert_eq!(begin().await, Err(StoreError::Conflict));
     assert_eq!(db.count("books").await, 0);

@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
-use mongodb::bson::doc;
 use mongodb::bson::oid::ObjectId;
+use mongodb::bson::{doc, Document};
 use mongodb::ClientSession;
 use tradinx_core::{validate, Setup, SetupState};
 
@@ -11,11 +11,12 @@ use crate::open::holds_copied;
 use super::error::{code, DUPLICATE_KEY};
 use super::rows::{by_id, AccountRow, BookRow, RowId, SetupRow};
 use super::transaction::{Failure, Work};
-use super::{all, limited, names, Store, StoreError};
+use super::{all, limited, names, Found, Store, StoreError, Unreadable};
 
 impl Store {
     /// Checks a new setup against the user's other ones and saves it together
-    /// with the list of its accounts.
+    /// with the list of its accounts. It has to be off: only turning on begins the
+    /// book that it needs.
     pub async fn create_setup(&self, user: &str, setup: &Setup) -> Result<(), StoreError> {
         self.save_setup(user, None, setup).await
     }
@@ -61,16 +62,39 @@ impl Store {
         Ok(rows.into_iter().map(|row| row.setup).collect())
     }
 
+    /// The same with what is known of those that cannot be read.
+    pub async fn found_setups(&self, user: &str) -> Result<Found<Setup>, StoreError> {
+        let setups = self.setup_rows();
+        let find = setups.find(doc! { "user": user }).sort(doc! { "_id": 1 });
+        let what = ("setups", ["setup", "lead"]);
+        let found = limited(async { self.found((what.0, &what.1), find.await?).await }).await?;
+        let mut unreadable = Vec::new();
+        for row in found.unreadable {
+            let account = match (&row.account, &row.setup_id) {
+                (None, Some(id)) => self.lead_of_book(user, id).await?,
+                _ => row.account,
+            };
+            unreadable.push(Unreadable { account, ..row });
+        }
+        Ok(Found {
+            rows: found.rows.into_iter().map(|row| row.setup).collect(),
+            unreadable,
+        })
+    }
+
     /// Those who have a setup.
     pub async fn users(&self) -> Result<Vec<String>, StoreError> {
         let setups = self.setup_rows();
         names(limited(async { setups.distinct("user", doc! {}).await }).await?)
     }
 
-    /// Those who have open copies or alerts, also without a setup. It reads much
-    /// more than `users`.
-    pub async fn users_with_something_open(&self) -> Result<Vec<String>, StoreError> {
-        let copies = self.users_with_copies().await?;
+    /// Those who have open copies or alerts, or an exit with an order that can still
+    /// show up, also without a setup. It reads much more than `users`.
+    pub async fn users_with_something_open(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<String>, StoreError> {
+        let copies = self.users_with_copies(now).await?;
         let alerts = self.users_with_alerts().await?;
         let users: BTreeSet<String> = copies.into_iter().chain(alerts).collect();
         Ok(users.into_iter().collect())
@@ -81,13 +105,6 @@ impl Store {
         let find = setups.find_one(by_id(user, setup_id));
         let row = limited(async { find.await }).await?;
         Ok(row.map(|row| row.setup))
-    }
-
-    /// Deletes a setup that is off and frees its accounts. `setup` is what the
-    /// caller read. One that does not exist counts as deleted. The book stays,
-    /// because books are only changed under the lease.
-    pub async fn delete_setup(&self, user: &str, setup: &Setup) -> Result<(), StoreError> {
-        self.transact(None, &DeleteSetup { user, setup }).await
     }
 
     /// Makes sure that the setup is still what the caller read, until this
@@ -114,6 +131,18 @@ impl Store {
         Ok(())
     }
 
+    /// Also true for one that cannot be read.
+    pub(super) async fn has_setup(
+        &self,
+        user: &str,
+        setup_id: &str,
+        session: &mut ClientSession,
+    ) -> Result<bool, Failure> {
+        let setups = self.setup_rows().clone_with_type::<Document>();
+        let find = setups.find_one(by_id(user, setup_id)).session(session);
+        Ok(find.await?.is_some())
+    }
+
     pub(super) async fn setup_row(
         &self,
         user: &str,
@@ -125,7 +154,7 @@ impl Store {
         Ok(find.session(session).await?)
     }
 
-    async fn free_accounts(
+    pub(super) async fn free_accounts(
         &self,
         user: &str,
         setup_id: &str,
@@ -158,8 +187,18 @@ impl SaveSetup<'_> {
     }
 
     async fn check_book(&self, store: &Store, session: &mut ClientSession) -> Result<(), Failure> {
-        let (Some(before), after) = (self.before, self.after) else {
-            return Ok(());
+        let after = self.after;
+        let Some(before) = self.before else {
+            if after.state != SetupState::Off {
+                return Err(StoreError::NotOff.into());
+            }
+            // The book of a deleted setup stays, and it is never used for the
+            // orders of another lead.
+            let book = store.book_row(self.user, &after.id, session).await?;
+            return match book.is_some_and(|row| row.lead != after.lead) {
+                true => Err(StoreError::OtherLead.into()),
+                false => Ok(()),
+            };
         };
         let was_off = before.state == SetupState::Off;
         let is_off = after.state == SetupState::Off;
@@ -190,11 +229,11 @@ impl SaveSetup<'_> {
     ) -> Result<(), Failure> {
         let setups = store.setup_rows();
         let find = setups.find(doc! { "user": self.user });
-        let mut cursor = find.session(&mut *session).await?;
-        let mut others = Vec::new();
-        while let Some(row) = cursor.next(session).await {
-            others.push(row?.setup);
-        }
+        let cursor = find.session(&mut *session).await?;
+        // The accounts of one that cannot be read stay taken: each has a row of
+        // its own.
+        let others = store.readable("setups", cursor, session).await?;
+        let others: Vec<Setup> = others.into_iter().map(|row| row.setup).collect();
         Ok(validate(self.after, &others).map_err(StoreError::Invalid)?)
     }
 
@@ -263,43 +302,5 @@ impl Work for SaveSetup<'_> {
             Err(error) => Err(error.into()),
             Ok(_) => Ok(()),
         }
-    }
-}
-
-struct DeleteSetup<'a> {
-    user: &'a str,
-    setup: &'a Setup,
-}
-
-impl Work for DeleteSetup<'_> {
-    type Done = ();
-
-    async fn done(
-        &self,
-        store: &Store,
-        session: &mut ClientSession,
-    ) -> Result<Option<()>, Failure> {
-        let row = store.setup_row(self.user, &self.setup.id, session).await?;
-        Ok(row.is_none().then_some(()))
-    }
-
-    async fn write(
-        &self,
-        store: &Store,
-        session: &mut ClientSession,
-        _now: DateTime<Utc>,
-    ) -> Result<(), Failure> {
-        let (user, id) = (self.user, &self.setup.id);
-        let saved = store.setup_row(user, id, session).await?;
-        if saved.is_some_and(|row| row.setup != *self.setup) {
-            return Err(StoreError::Conflict.into());
-        }
-        if self.setup.state != SetupState::Off {
-            return Err(StoreError::NotOff.into());
-        }
-        let setups = store.setup_rows();
-        let delete = setups.delete_one(by_id(user, id));
-        delete.session(&mut *session).await?;
-        store.free_accounts(user, id, session).await
     }
 }

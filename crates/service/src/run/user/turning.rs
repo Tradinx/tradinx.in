@@ -96,9 +96,8 @@ impl From<StoreError> for Not {
     fn from(error: StoreError) -> Not {
         match error {
             // Each is over with a newer look.
-            StoreError::Conflict | StoreError::OldOrders | StoreError::Unavailable => {
-                Not::Yet(NotReady::OrdersNotRead)
-            }
+            StoreError::Conflict | StoreError::OldOrders => Not::Yet(NotReady::LeadIsTrading),
+            StoreError::Unavailable => Not::Yet(NotReady::DatabaseAway),
             StoreError::NotFound => Not::Ever(TurnOnError::NotFound),
             error => Not::Ever(TurnOnError::Store(error)),
         }
@@ -123,6 +122,14 @@ impl UserLoop {
         self.read_leads();
     }
 
+    /// Without an access nothing can come any more that they wait for.
+    pub(super) fn end_turning(&mut self) {
+        for row in std::mem::take(&mut self.turning) {
+            // Nobody waits for the answer any more when this fails.
+            let _ = row.request.answer.send(Err(TurnOnError::AccessRemoved));
+        }
+    }
+
     /// Those that wait are looked at again, until it takes too long or nobody
     /// waits for the answer any more.
     pub(super) async fn go_on_turning(&mut self) -> Result<(), StoreError> {
@@ -133,13 +140,12 @@ impl UserLoop {
         let (late, others): (Vec<_>, Vec<_>) = turning.partition(is_late);
         self.turning = others;
         for row in late {
-            let error = match (self.is_out, self.is_ready()) {
-                (true, _) => TurnOnError::AccessRemoved,
-                (false, true) => TurnOnError::NotReady(row.why),
-                (false, false) => TurnOnError::NotReady(NotReady::NoFeed),
+            let why = match self.is_ready() {
+                true => row.why,
+                false => NotReady::NoFeed,
             };
             // Nobody waits for the answer any more when this fails.
-            let _ = row.request.answer.send(Err(error));
+            let _ = row.request.answer.send(Err(TurnOnError::NotReady(why)));
         }
         self.read_leads();
         Ok(())
@@ -230,7 +236,7 @@ impl UserLoop {
         let positions = self.positions_to_keep(&setup.lead, kept.take(), read)?;
         if !has_every_order(&positions, &setup.lead, read) {
             *kept = Some(positions);
-            return Err(Not::Yet(NotReady::OrdersNotRead));
+            return Err(Not::Yet(self.why_not_every_order(&setup.lead)));
         }
         if request.answer.is_closed() {
             // Whoever asked has gone, and would not know that it is on.

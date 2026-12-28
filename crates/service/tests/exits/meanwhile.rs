@@ -11,11 +11,14 @@ use tradinx::clock::Clock;
 use tradinx::run::Ctx;
 use tradinx_cirrus::OrderData;
 use tradinx_core::{CopyState, Side};
-use tradinx_fake_cirrus::{Behaviour, FakeCirrus};
+use tradinx_fake_cirrus::{Behaviour, FakeCirrus, Settlement};
 
 use crate::desk::*;
 use crate::endings::trades_options;
+use crate::lost::FORGOTTEN;
 use crate::room::*;
+use crate::settled::answered_with_a_tag;
+use crate::still_open::refuse_cancels;
 
 /// More often than the clock is read before the next request has left.
 const LOOKS: u32 = 9;
@@ -267,4 +270,35 @@ async fn units_beyond_those_of_the_exit_are_told_and_leave_the_book() {
         let units = format!("{too_many} units of I1 in account F1");
         assert!(text.contains(&units), "{text}");
     }
+}
+
+/// An exit was settled as never placed, although Cirrus had said the tag of its
+/// order. The next one was refused once, and before it is sent again the order
+/// is seen open.
+#[tokio::test]
+async fn an_order_that_is_seen_open_before_the_next_try_holds_it_back() {
+    let mut in_time = 0;
+    for look in 1..=LOOKS {
+        let (mut room, lost, tag) = answered_with_a_tag(&format!("seen_open_{look}")).await;
+        room.fake().settle(&tag, Settlement::Resting);
+        room.fake().leave_out_order(&tag);
+        let (code, times) = ("rate_limited", 1);
+        room.fake().script(Behaviour::RefuseTimes { code, times });
+        room.desk.pass(FORGOTTEN).await;
+        // The one after the refusal.
+        let begin = (Duration::from_secs(2), 2);
+        let show: fn(&FakeCirrus, &str) = |fake, _| fake.show_orders();
+        let moment = fill_at(&mut room, (begin, look), show).await;
+        refuse_cancels(&room);
+
+        room.follow_until_known(&lost.id).await;
+        room.ends_by_itself(&format!("{}:next", lost.id)).await;
+
+        if moment.sent_by_then.load(Ordering::SeqCst) != 2 {
+            continue;
+        }
+        in_time += 1;
+        assert_eq!((room.exits().len(), room.sold("F1")), (2, 0), "look {look}");
+    }
+    assert!(in_time > 2, "{in_time} came in time");
 }

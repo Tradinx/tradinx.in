@@ -92,7 +92,8 @@ async fn an_exit_of_a_user_without_a_setup() {
         .change_setup(|setup| setup.state = SetupState::Off)
         .await;
     let setup = house.setup().await;
-    house.store().delete_setup(USER, &setup).await.unwrap();
+    let delete = house.store().delete_setup(USER, &setup, true);
+    delete.await.unwrap();
     assert!(house.store().users().await.unwrap().is_empty());
     let _next = house.start().await;
     house.world.time.pass(LEASE);

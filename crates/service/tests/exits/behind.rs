@@ -145,6 +145,27 @@ async fn orders_that_show_up_one_by_one_are_told_together() {
     assert!(text.contains(maybe), "{text}");
 }
 
+/// The same with one purchase before both. Only its units can be wrong, whichever
+/// of the orders has sold them.
+#[tokio::test]
+async fn units_that_were_bought_once_are_named_once() {
+    let (room, lost) = partly_open("behind_bought_once").await;
+    found_empty(&room, 150).await;
+    buy(&room, "5", 75).await;
+    let maybe = " 75 units of I1 in account F1 may have been sold by it";
+    room.fake().show_one_order();
+    heard(&room).await;
+    assert_eq!(room.desk.copy(&lost.id).await.filled_units, 75);
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    assert!(text.contains(maybe), "{text}");
+
+    shows_up(&room, &lost, 150).await;
+
+    assert_eq!(room.desk.held("F1").await, 75);
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    assert!(text.contains(maybe), "{text}");
+}
+
 /// Units of the book of now leave it with the exit that finds the account
 /// empty, and count once. The user has 150 of their own next to 300 copied ones,
 /// and an order that seemed never to have reached the broker takes those.

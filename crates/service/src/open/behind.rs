@@ -1,68 +1,134 @@
-//! Units that a setup held before it was turned on again. The book of now does
-//! not know them, so the alerts and the exits themselves are all there is.
+//! Units that a setup held before it was turned on again or deleted. The book of
+//! now does not know them, so the alerts and the exits themselves are all there
+//! is.
 
-use tradinx_core::{Book, Copy, CopyState};
+use tradinx_core::{open_units, Book, Copy, CopyState};
 
 use super::late::units_left;
-use super::texts::{too_much, TooMany};
-use super::{is_about_the_same, is_change, of_the_book, place};
+use super::texts::{too_much, Place, TooMany};
+use super::{
+    copied_units, is_about_the_same, is_change, is_from_before, of_the_book, place, places, Cause,
+};
 use crate::alerts::{Alert, AlertKind};
 
-/// The book begins anew. What the one before still owes gets alerts that no
-/// save of the new book ends.
+/// Units that an earlier book has left open without an exit.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Behind {
+    /// The lead had closed its own, so an order that shows up late can be for
+    /// these.
+    due: i64,
+    /// The lead still held its own.
+    not_due: i64,
+}
+
+/// One alert for all of them.
+fn alert_of(place: &Place<'_>, units: Behind) -> Alert {
+    let cause = (units.not_due > 0).then_some(Cause::StillHeld(units.not_due));
+    Alert {
+        cause,
+        ..place.behind(None, Some(units.due + units.not_due), units.not_due)
+    }
+}
+
+/// The book begins anew, or its setup is deleted. What the followers still hold
+/// gets alerts that no save of a new book ends. That is also what the lead still
+/// holds: nobody exits it for them any more.
 pub fn of_the_book_before(before: &Book, open: &[Alert]) -> Vec<Alert> {
     // A setup that is turned on was off, so nobody was copying.
     let last = of_the_book(before, None, open, None);
-    let is_left = |alert: &&Alert| alert.cause.is_some();
     let told = open.iter().filter(|alert| {
-        alert.kind != AlertKind::LeftBehind && !last.iter().any(|new| is_about_the_same(new, alert))
+        !is_from_before(alert) && !last.iter().any(|new| is_about_the_same(new, alert))
     });
     let owed: Vec<&Alert> = last
         .iter()
         .chain(told)
         .filter(|alert| !alert.is_over())
         .collect();
-    let behind = owed.iter().filter_map(|alert| {
+    let places = places(before, open);
+    let left = places.iter().filter_map(|place| {
+        let is_named = |alert: &&&Alert| alert.cause.is_some() && place.is_of(alert);
+        let named = owed.iter().filter(is_named);
+        let due = named.filter_map(|alert| alert.units).sum();
+        let not_due = not_due(before, place, due);
+        let told = earlier(place, open);
+        let all = Behind {
+            due: told.due + due,
+            not_due: told.not_due + not_due,
+        };
+        (all != told).then(|| alert_of(place, all))
+    });
+    let in_doubt = owed.iter().filter(|alert| alert.cause.is_none());
+    let in_doubt = in_doubt.filter_map(|alert| {
         let place = place(
             &before.setup_id,
             alert.account.as_ref()?,
             alert.key.as_ref()?,
         );
-        let units = alert.units?;
-        Some(match is_left(alert) {
-            true => place.behind(None, Some(units + earlier(&place.behind(None, None), open))),
-            false => place.behind_in_doubt(alert.copy_id.as_deref()?, units),
-        })
+        Some(place.behind_in_doubt(alert.copy_id.as_deref()?, alert.units?))
     });
-    let ended = open
-        .iter()
-        .filter(|alert| alert.kind != AlertKind::LeftBehind);
-    ended.map(Alert::ended).chain(behind).collect()
+    let ended = open.iter().filter(|alert| !is_from_before(alert));
+    let ended = ended.map(Alert::ended);
+    ended.chain(left).chain(in_doubt).collect()
 }
 
-/// The units that an open alert names already.
-fn earlier(same: &Alert, open: &[Alert]) -> i64 {
-    let mut open = open.iter();
-    let told = open.find(|alert| is_about_the_same(same, alert));
-    told.and_then(|alert| alert.units).unwrap_or(0)
+/// Units that were in no exit and that no alert names, because the lead still
+/// holds its own. `due` are those that were to be exited.
+fn not_due(book: &Book, place: &Place<'_>, due: i64) -> i64 {
+    let units = open_units(book, None, place.account, place.key);
+    let in_doubt: i64 = units.in_doubt.iter().map(|(_, units)| *units).sum();
+    let held = copied_units(book, place.account, place.key).abs();
+    (held - in_doubt - units.exiting - due).max(0)
+}
+
+/// What an open alert names already.
+fn earlier(place: &Place<'_>, open: &[Alert]) -> Behind {
+    let same = alert_of(place, Behind::default());
+    let told = open.iter().find(|alert| is_about_the_same(&same, alert));
+    let units = told.and_then(|alert| alert.units).unwrap_or(0);
+    let not_due = match told.and_then(|alert| alert.cause.as_ref()) {
+        Some(Cause::StillHeld(units)) => *units,
+        _ => 0,
+    };
+    Behind {
+        due: units - not_due,
+        not_due,
+    }
 }
 
 /// An exit that no book has has filled `units` that no exit had, see
-/// `super::late`. What was open without an exit when the setup was turned on
-/// again has one alert for all. Beyond that it was too much. `unclear` are units
+/// `super::late`. What was to be exited when the setup was turned on again has one
+/// alert for all. Beyond that it was too much, also while units are left that the
+/// lead still held: no exit was for those. `unclear` are units
 /// that it may have closed before the others were bought.
-pub fn of_units_beyond(exit: &Copy, (units, unclear): (i64, i64), open: &[Alert]) -> Vec<Alert> {
+///
+/// Whatever comes off the alert is told: when the user has exited by hand what it
+/// names, the order has closed units of their own.
+pub fn of_units_beyond(
+    exit: &Copy,
+    (units, unclear): (i64, i64),
+    has_setup: bool,
+    open: &[Alert],
+) -> Vec<Alert> {
     let place = place(&exit.setup_id, &exit.follower, &exit.key);
-    let told = earlier(&place.behind(None, None), open);
-    let left = (told > 0 && units > 0).then(|| place.behind(None, Some((told - units).max(0))));
+    let earlier = earlier(&place, open);
+    let told = earlier.due;
+    let left = (told > 0 && units > 0).then(|| {
+        let left = Behind {
+            due: (told - units).max(0),
+            ..earlier
+        };
+        alert_of(&place, left)
+    });
     let too_many = TooMany {
         certain: exit.closed_too_many - units.min(told),
         maybe: exit.maybe_too_many,
         are_uncounted: units > told,
+        has_setup,
     };
     let is_over = units > told || unclear > 0;
     let over = is_over.then(|| too_much(exit, too_many));
-    left.into_iter().chain(over).collect()
+    let sold = closed_after_all(&place, exit, units.min(told), open);
+    left.into_iter().chain(sold).chain(over).collect()
 }
 
 /// An exit of an earlier book has changed. What it did not close is named by an
@@ -77,12 +143,30 @@ pub fn of_an_earlier_exit(before: &Copy, after: &Copy, open: &[Alert]) -> Vec<Al
     let is = behind(after).map(|units| told.map_or(units, |told| units.min((told - new).max(0))));
     let alert = match after.state {
         CopyState::Unknown => place.behind_in_doubt(&after.id, is.unwrap_or(0)),
-        _ => place.behind(Some(&after.id), is),
+        _ => place.behind(Some(&after.id), is, 0),
     };
     // One that the user has solved comes back only for more units.
     let is_more = is.unwrap_or(i64::MAX) > was.unwrap_or(i64::MAX);
     let is_news = (own.is_some() || is_more) && is_change(&alert, open);
-    is_news.then_some(alert).into_iter().collect()
+    let taken = match own {
+        Some(_) => told.map_or(new, |told| told - is.unwrap_or(0)),
+        // It was named and is not any more: the user has marked it as done, or the
+        // account was seen empty.
+        None => was.unwrap_or(new),
+    };
+    let sold = closed_after_all(&place, after, taken.min(new), open);
+    is_news.then_some(alert).into_iter().chain(sold).collect()
+}
+
+/// `new` units that a late order has closed and that an alert had named, with
+/// those that were told of this exit before. None when there are none.
+fn closed_after_all(place: &Place<'_>, exit: &Copy, new: i64, open: &[Alert]) -> Option<Alert> {
+    let told = open.iter().find(|alert| {
+        let is_own = alert.copy_id.as_ref() == Some(&exit.id);
+        alert.kind == AlertKind::LeftBehindClosed && is_own
+    });
+    let told = told.and_then(|alert| alert.units).unwrap_or(0);
+    (new > 0).then(|| place.behind_closed(exit, told + new))
 }
 
 fn own_alert<'a>(exit: &Copy, open: &'a [Alert]) -> Option<&'a Alert> {

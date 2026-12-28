@@ -128,7 +128,7 @@ impl Desk {
         });
         let store = world.db.store.clone();
         let lease = world.db.lease().await;
-        store.create_setup(USER, &setup).await.unwrap();
+        world.db.add_setup(&setup).await;
         let first = Book::begin("S1", &[], &[(key(INSTRUMENT), lead_units)]);
         let begun = store.create_book(&lease, USER, &setup, None, &first);
         begun.await.unwrap();

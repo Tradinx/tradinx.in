@@ -13,7 +13,8 @@ use super::super::market::market_by_now;
 use super::super::Ctx;
 use super::answer::{asked, Asked, Refusal};
 use super::position::may_be_turned;
-use super::progress::{is_counted, is_still_due};
+use super::progress::is_still_due;
+use super::still_open::is_up_to_date;
 use crate::store::StoreError;
 use crate::tokens::TokenError;
 
@@ -98,8 +99,9 @@ impl Request<'_> {
         // fetched.
         let is_uncertain = !self.is_proven && may_be_turned(self.ctx, self.copy);
         // An earlier order can have filled more while this try was saved.
+        let now = self.ctx.clock.now();
         let orders = self.ctx.known.orders(&self.copy.follower);
-        let has_more = |exit: &Copy| !is_counted(exit, &orders);
+        let has_more = |exit: &Copy| !is_up_to_date(exit, &orders, now);
         let is_too_much = !is_still_due(self.copy, &orders) || self.others.iter().any(has_more);
         (is_too_late || is_uncertain || is_too_much).then(Refusal::not_certain)
     }

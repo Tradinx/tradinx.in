@@ -53,6 +53,10 @@ const BROKEN_WAIT: Duration = Duration::from_secs(5);
 pub struct UserLoop {
     pub(super) ctx: Ctx,
     source: Source,
+    /// By the steady clock.
+    pub(super) began: Duration,
+    /// The alert about a task that fails is closed.
+    pub(super) is_told_to_work: bool,
     /// Ends with this loop, however that ends, and everything it has started
     /// with it.
     pub(super) stop: CancellationToken,
@@ -80,6 +84,8 @@ pub struct UserLoop {
     pub(super) heard: BTreeSet<AccountId>,
     /// Setups for which the orders of the lead could not be saved.
     pub(super) failing: BTreeMap<String, Failing>,
+    /// The copies of each setup that cannot be read, as the user was told.
+    pub(super) told_copies: BTreeMap<Option<String>, BTreeSet<String>>,
     /// The leads of all setups.
     pub(super) leads: BTreeSet<AccountId>,
     /// At least one setup is on.
@@ -116,6 +122,8 @@ impl UserLoop {
         UserLoop {
             ctx: ctx.clone(),
             source: source.clone(),
+            began: ctx.clock.steady(),
+            is_told_to_work: false,
             _stop_at_the_end: stop.clone().drop_guard(),
             stop,
             reports,
@@ -131,6 +139,7 @@ impl UserLoop {
             rows: OrderRows::default(),
             heard: BTreeSet::new(),
             failing: BTreeMap::new(),
+            told_copies: BTreeMap::new(),
             leads: BTreeSet::new(),
             is_copying: false,
             followed: BTreeSet::new(),
@@ -166,6 +175,7 @@ impl UserLoop {
                 Some(request) = requests.recv() => self.on_request(request),
                 () = &mut pause => {
                     self.tick().await?;
+                    self.has_worked().await;
                     pause = Box::pin(clock.pause(every));
                 }
             }

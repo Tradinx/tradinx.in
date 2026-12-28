@@ -7,7 +7,7 @@ use tradinx_core::{AccountId, Book, Copy};
 
 use super::super::entries::count::book_of;
 use super::super::Ctx;
-use super::still_open::{is_of_an_earlier_day, is_unseen, units_open};
+use super::still_open::{is_of_an_earlier_day, is_unseen, maybe_too_many, units_open};
 use crate::alerts::{AlertChanges, AlertKind, Solved};
 use crate::open::{copied_against, too_much, TooMany};
 use crate::store::StoreError;
@@ -26,7 +26,9 @@ pub async fn end_unseen(ctx: &Ctx, account: &AccountId) -> Result<(), StoreError
         let Some(copy) = copy.filter(|copy| is_over(copy, now)) else {
             continue;
         };
-        let changes = over(&copy, &book_of(ctx, &copy).await?);
+        let is_of_this_book = ctx.store.is_of_current_book(&ctx.user, &copy).await?;
+        let book = book_of(ctx, &copy).await?;
+        let changes = over(&copy, (&book, is_of_this_book));
         ctx.store.change_alerts(&ctx.user, &changes).await?;
         changes.raised.iter().for_each(|alert| ctx.tell(alert));
     }
@@ -39,14 +41,16 @@ fn is_over(copy: &Copy, now: DateTime<Utc>) -> bool {
 }
 
 /// The units are saved nowhere, as with an order whose end nobody heard.
-fn over(copy: &Copy, book: &Book) -> AlertChanges {
+fn over(copy: &Copy, (book, is_of_this_book): (&Book, bool)) -> AlertChanges {
     let held = copied_against(book, &copy.follower, &copy.key, copy.side);
     let asked = copy.tries.last().map_or(0, |last| last.units);
     let units = asked.min(held);
     let too_many = TooMany {
         certain: copy.closed_too_many,
-        maybe: copy.maybe_too_many + units,
-        are_uncounted: false,
+        maybe: maybe_too_many(copy, units, held),
+        are_uncounted: !is_of_this_book,
+        // Units are held, so it is there: the book of a deleted one is empty.
+        has_setup: true,
     };
     let solved = Solved {
         kinds: vec![AlertKind::UnknownResult],
@@ -126,7 +130,8 @@ mod tests {
             by_hand: vec![held("F", "I1", 30)],
             ..Book::begin("S1", &[], &[])
         };
-        for (asked, may_be) in [(30, 30), (75, 50)] {
+        // 7 were told before, and they can be some of the same units.
+        for (asked, may_be) in [(30, 37), (75, 50)] {
             let copy = Copy {
                 closed_too_many: 5,
                 maybe_too_many: 7,
@@ -134,12 +139,19 @@ mod tests {
             };
             let all = TooMany {
                 certain: 5,
-                maybe: 7 + may_be,
+                maybe: may_be,
                 are_uncounted: false,
+                has_setup: true,
             };
-            assert_eq!(over(&copy, &book).raised, [too_much(&copy, all)]);
+            assert_eq!(over(&copy, (&book, true)).raised, [too_much(&copy, all)]);
+            let of_an_earlier_book = TooMany {
+                are_uncounted: true,
+                ..all
+            };
+            let told = over(&copy, (&book, false)).raised;
+            assert_eq!(told, [too_much(&copy, of_an_earlier_book)]);
         }
         let flat = Book::begin("S1", &[], &[]);
-        assert_eq!(over(&lost(75), &flat).raised, []);
+        assert_eq!(over(&lost(75), (&flat, true)).raised, []);
     }
 }

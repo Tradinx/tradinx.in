@@ -57,6 +57,19 @@ pub fn still_open(copy: &Copy, units: i64) -> Alert {
     alert(copy, AlertKind::UnknownResult, text)
 }
 
+/// The exit was settled as never placed, so its units may have been exited by
+/// another one.
+pub fn open_after_all(copy: &Copy, units: i64) -> Alert {
+    let text = format!(
+        "An exit that seemed never to have reached the broker has an order that is still open at \
+         the broker. It can still close {}. They may have been exited again already, and then \
+         these would be others. It is cancelled as soon as the broker allows that. Cancel it in \
+         your broker's app if you can.",
+        units_of(copy, units)
+    );
+    alert(copy, AlertKind::UnknownResult, text)
+}
+
 /// Nobody knows whether this exit has placed an order, and the account had none
 /// of the copied units any more.
 pub fn unseen(copy: &Copy) -> Alert {

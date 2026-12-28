@@ -24,6 +24,11 @@ pub enum AlertKind {
     /// What the lead does cannot be saved for this setup, so nothing of it is
     /// copied, exits included. The account is the lead.
     CopyingFailed,
+    /// The task that copies fails again and again, so nothing is copied in any
+    /// setup, exits included.
+    CopyingStopped,
+    /// An order that was copied cannot be read, so nobody follows it.
+    CopyUnreadable,
     DailyLoss,
     /// The position of the lead changed without an order.
     PositionChanged,
@@ -40,10 +45,14 @@ pub enum AlertKind {
     /// An order of an exit that was lost has shown up, and it closed more than
     /// was copied.
     ExitedTooMuch,
-    /// Copied units may still be open from before the setup was turned on again.
-    /// It does not know them any more, so nothing exits them, and only the user
-    /// or an account that holds nothing ends this.
+    /// Copied units may still be open from before the setup was turned on again
+    /// or deleted. It does not know them any more, so nothing exits them, and
+    /// only the user or an account that holds nothing ends this.
     LeftBehind,
+    /// An order that showed up late has closed units that `LeftBehind` had named.
+    /// Nobody knows whether the user had exited those already. Then the order has
+    /// closed units of their own, so only the user ends this.
+    LeftBehindClosed,
 }
 
 /// What one text of an alert is about. A newer text takes the place of an older
@@ -65,13 +74,16 @@ impl AlertKind {
             | AlertKind::StillOpen
             | AlertKind::ProtectionLeft
             | AlertKind::ExitedTooMuch
-            | AlertKind::LeftBehind => About::Copy,
-            AlertKind::LoginNeeded | AlertKind::AccessRemoved | AlertKind::FeedLost => {
-                About::Account
-            }
+            | AlertKind::LeftBehind
+            | AlertKind::LeftBehindClosed => About::Copy,
+            AlertKind::LoginNeeded
+            | AlertKind::AccessRemoved
+            | AlertKind::FeedLost
+            | AlertKind::CopyingStopped => About::Account,
             AlertKind::ExitNeeded
             | AlertKind::PositionTurned
             | AlertKind::CopyingFailed
+            | AlertKind::CopyUnreadable
             | AlertKind::DailyLoss
             | AlertKind::PositionChanged
             | AlertKind::HoldsLess
@@ -92,11 +104,18 @@ pub struct Alert {
     /// What happened, what is still open and what the user can do. Never holds
     /// a token.
     pub text: String,
-    /// How many copied units are open. Such an alert is worked out with every
-    /// save, and one about 0 units is over. None for all others.
+    /// How many copied units are open, or were closed for `LeftBehindClosed`. Such
+    /// an alert is worked out with every save, and one about 0 units is over. None
+    /// for all others.
     pub units: Option<i64>,
     /// Why nothing closes them.
     pub cause: Option<Cause>,
+    /// Orders of the lead that could not be saved, by ID, with their filled
+    /// units, for `CopyingFailed`. For `CopyUnreadable` the IDs of the copies. It
+    /// is open until each of them is saved or read, or the user marks it as done.
+    /// Empty for all others.
+    #[serde(default)]
+    pub unsaved: Vec<(String, i64)>,
 }
 
 impl Alert {

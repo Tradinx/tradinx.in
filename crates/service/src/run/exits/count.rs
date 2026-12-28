@@ -11,10 +11,14 @@ use super::super::entries::count::{book_of, count as count_entry};
 use super::super::entries::save::{find, Tries};
 use super::super::Ctx;
 use super::after_all::search_settled;
-use super::finish::with_next;
-use super::progress::{is_counted, is_of, is_same_order, names_of, progress, updated, Progress};
+use super::finish::{id_after, next_id, with_next};
+use super::progress::{is_of, is_same_order, names_of, progress, updated, Progress};
+use super::resting::{is_freed, others_with_old_orders};
 use super::run::start_exit;
-use super::still_open::{ended_unheard, filled_since, in_steps, still_open, told, unheard};
+use super::still_open::{
+    ended_unheard, filled_since, in_steps, is_looked_after, is_up_to_date, maybe_too_many,
+    still_open, told, unheard,
+};
 use super::told::over;
 use crate::alerts::{AlertChanges, AlertKind, Cause};
 use crate::india;
@@ -65,9 +69,9 @@ async fn count_once(
     let stand_in = stand_in(ctx, &before, &progress).await?;
     let after = updated(&changed, &progress, progress.average_price(stand_in));
     let now = ctx.clock.now();
-    let unheard = unheard(&before, &orders, now).filter(|_| before.is_written_off);
+    let unheard = unheard(&before, &orders, now).filter(|_| is_looked_after(&before));
     let is_unheard = unheard.is_some();
-    let after = match before.is_written_off {
+    let after = match is_looked_after(&before) {
         true => Copy {
             still_open: unheard.unwrap_or_else(|| still_open(&after, &orders, now)),
             ..after
@@ -87,7 +91,8 @@ async fn count_once(
 /// All that is known of its orders is counted, and their day is over.
 async fn end_unheard(ctx: &Ctx, copy: &Copy) -> Result<Copy, StoreError> {
     let book = book_of(ctx, copy).await?;
-    let (after, alerts) = ended_unheard(copy, &book);
+    let is_of_this_book = ctx.store.is_of_current_book(&ctx.user, copy).await?;
+    let (after, alerts) = ended_unheard(copy, (&book, is_of_this_book));
     let change = CopyChange {
         alerts: Some(&alerts),
         ..CopyChange::new(copy, &after)
@@ -207,7 +212,7 @@ async fn without_book(
     Ok(News {
         copy: Copy {
             closed_too_many: before.closed_too_many + late.beyond,
-            maybe_too_many: before.maybe_too_many + unclear,
+            maybe_too_many: maybe_too_many(before, unclear, held),
             ..late.copy
         },
         book: None,
@@ -221,12 +226,20 @@ async fn without_book(
 
 fn news(ctx: &Ctx, before: &Copy, copy: Copy, book: &Book, setup: Option<&Setup>) -> News {
     let counted = counted(ctx, before, &copy, book);
-    let (new, next) = match is_settled(before, &copy) {
-        true => {
-            let (book, next) = with_next(ctx, &copy, counted.as_ref().unwrap_or(book), setup);
+    let id = match (is_settled(before, &copy), is_freed(before, &copy)) {
+        (true, _) => Some(next_id(&copy)),
+        (false, true) => Some(id_after(ctx, &copy, book)),
+        (false, false) => None,
+    };
+    let (new, next) = match id {
+        Some(id) => {
+            // The book is saved also when it stays the same: an exit that ends
+            // because it has waited for this order too long must notice.
+            let book = counted.as_ref().unwrap_or(book);
+            let (book, next) = with_next(ctx, &copy, book, (setup, id));
             (Some(book), next)
         }
-        false => (counted, None),
+        None => (counted, None),
     };
     // While it runs, its end tells.
     let is_open = matches!(copy.state, CopyState::Pending | CopyState::Sent);
@@ -248,6 +261,7 @@ fn news(ctx: &Ctx, before: &Copy, copy: Copy, book: &Book, setup: Option<&Setup>
         certain: copy.closed_too_many,
         maybe: copy.maybe_too_many,
         are_uncounted: false,
+        has_setup: setup.is_some(),
     };
     let raised = (too_many > 0).then(|| too_much(&copy, all));
     News {
@@ -318,18 +332,25 @@ pub async fn count_order(ctx: &Ctx, account: &AccountId, tag: &str) -> Result<()
 
 /// The other exits of the same setup and position, once all is counted that is
 /// known of them. An order of one that ended can still fill, and the next exit
-/// must not sell those units again.
+/// must not sell those units again. Those of which an order may still show up are
+/// among them, so that whoever sends looks for that until the last moment.
 pub async fn others_counted(ctx: &Ctx, exit: &Copy) -> Result<Vec<Copy>, StoreError> {
     // Nobody has the orders of a settled exit until they are looked for.
     search_settled(ctx, &exit.follower).await?;
+    let now = ctx.clock.now();
     let orders = ctx.known.orders(&exit.follower);
     let like = orders.iter().filter(|row| is_same_order(exit, row));
     let names: Vec<&str> = like.flat_map(names_of).collect();
     let found = exits_of(ctx, &exit.follower, &names, &orders).await?;
-    let is_other = |copy: &Copy| copy.id != exit.id && copy.setup_id == exit.setup_id;
+    let old = others_with_old_orders(ctx, exit).await?;
+    let is_other = |copy: &Copy| {
+        let is_old = old.iter().any(|old| old.id == copy.id);
+        copy.id != exit.id && copy.setup_id == exit.setup_id && !is_old
+    };
+    let found: Vec<Copy> = found.into_iter().filter(is_other).collect();
     let mut others = Vec::new();
-    for copy in found.into_iter().filter(is_other) {
-        others.push(match is_counted(&copy, &orders) {
+    for copy in old.into_iter().chain(found) {
+        others.push(match is_up_to_date(&copy, &orders, now) {
             true => copy,
             false => count_exit(ctx, &copy.id).await?.copy,
         });

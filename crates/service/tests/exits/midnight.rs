@@ -2,8 +2,9 @@
 
 use tradinx::alerts::AlertKind;
 use tradinx_cirrus::OrderData;
-use tradinx_core::{Copy, OrderState};
+use tradinx_core::{Copy, OrderState, Side};
 
+use crate::endings::turned_on_again;
 use crate::found_gone::told_as_unclear;
 use crate::room::*;
 use crate::still_open::*;
@@ -149,10 +150,12 @@ async fn units_that_were_closed_and_those_that_may_have_been_are_told_apart() {
     assert!(text.contains(closed), "{text}");
     let maybe = " 50 units of I1 in account F1 may have been sold by it";
     assert!(text.contains(maybe), "{text}");
+    // They have left the book.
+    assert!(!text.contains(SELLS_AS_MANY_AGAIN), "{text}");
 }
 
 /// Nobody knows when 75 units of the order have filled, and of the other 75
-/// nobody hears whether they have.
+/// nobody hears whether they have. The same 75 units are held all the time.
 #[tokio::test]
 async fn units_that_were_unclear_before_midnight_are_still_told_after_it() {
     let (room, _) = partly_filled_unseen("unclear_unheard", 75).await;
@@ -164,5 +167,35 @@ async fn units_that_were_unclear_before_midnight_are_still_told_after_it() {
     room.desk.pass(14 * 3600).await;
     room.follow().await;
 
-    told_as_unclear(&room, 150).await;
+    told_as_unclear(&room, 75).await;
+}
+
+/// The order is of an exit of an earlier book, so the 25 units that it has
+/// certainly closed still count as held, also when the day is over.
+#[tokio::test]
+async fn the_next_exit_can_still_sell_too_many_after_midnight() {
+    let (room, _) = resting("unheard_earlier_book").await;
+    turned_on_again(&room, 150).await;
+    let bought = room.desk.lead("3", Side::Buy, 75).await;
+    room.run(&bought).await;
+    sold_by_hand(&room, 225).await;
+    let exit = room.sell("4", 75).await.remove(0);
+    assert_eq!(room.desk.copy(&exit.id).await.found_gone, 75);
+    both_buy(&room).await;
+    room.fake().fill(&old_order(&room).order_tag, 25);
+    heard(&room).await;
+    let closed = " 25 units of I1 in account F1 were closed";
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    assert!(text.contains(closed), "{text}");
+    assert!(text.contains(SELLS_AS_MANY_AGAIN), "{text}");
+
+    room.desk.pass(14 * 3600).await;
+    room.follow().await;
+
+    assert_eq!(room.desk.held("F1").await, 75);
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    assert!(text.contains(closed), "{text}");
+    assert!(text.contains(SELLS_AS_MANY_AGAIN), "{text}");
+    let maybe = " 50 units of I1 in account F1 may have been sold by it";
+    assert!(text.contains(maybe), "{text}");
 }

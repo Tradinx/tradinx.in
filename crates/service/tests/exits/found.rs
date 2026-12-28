@@ -8,6 +8,7 @@ use tradinx_fake_cirrus::{Behaviour, Settlement};
 
 use crate::lost::{with_own_units, FORGOTTEN};
 use crate::room::*;
+use crate::still_open::refuse_cancels;
 
 /// Follows the exits once, while the store fails after so many updates.
 async fn follow_until_the_store_fails(room: &Room, updates: i32) {
@@ -98,6 +99,7 @@ async fn a_late_order_that_fills_after_it_was_found_is_told() {
     room.desk.pass(FORGOTTEN).await;
     room.follow_until_known(&first.id).await;
     room.follow_to_the_end().await;
+    refuse_cancels(&room);
     room.fake().show_orders();
     room.tell().await;
     room.follow_for(3).await;

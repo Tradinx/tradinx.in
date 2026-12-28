@@ -26,12 +26,14 @@ pub enum StoreError {
     Exists,
     /// A setup must be off before it is deleted or gets another lead.
     NotOff,
-    /// A setup gets another lead only when nothing that it has copied is open.
-    /// Nobody would exit it any more.
+    /// A setup gets another lead only when nothing that it has copied is open,
+    /// and is not deleted before unless the user knows. Nobody would exit it any
+    /// more.
     HoldsCopied,
     /// A setup is only turned on with a new book of its lead.
     NotBegun,
-    /// The book is about the orders of another lead.
+    /// The book is about the orders of another lead. A new setup needs another
+    /// ID then.
     OtherLead,
     /// The setup names another user than the one who saves it.
     OtherUser,

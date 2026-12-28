@@ -4,8 +4,8 @@ use tradinx_core::{FollowerState, Setup, SetupError, SetupState};
 
 use crate::mongo::TestDb;
 use crate::samples::{
-    account, empty_book, full_setup, running, save, saved_book, setup, step, turned_on, with_order,
-    USER,
+    account, empty_book, full_setup, now, running, save, saved_book, setup, step, turned_on,
+    with_order, USER,
 };
 
 #[tokio::test]
@@ -61,10 +61,10 @@ async fn setups_come_back_equal_and_belong_to_one_user() {
         ..first.clone()
     };
     db.store.create_setup(USER, &second).await.unwrap();
-    db.store.create_setup(USER, &first).await.unwrap();
+    db.add_setup(&first).await;
 
     // Another user may link the same accounts.
-    db.store.create_setup("U2", &of_another).await.unwrap();
+    db.add_setup(&of_another).await;
     let mixed_up = db.store.create_setup("U2", &first).await;
 
     assert_eq!(mixed_up, Err(StoreError::OtherUser));
@@ -122,19 +122,22 @@ async fn deleting_a_setup_frees_its_accounts() {
         ..on.clone()
     };
     let off = setup("S1", "L", &["F"]);
-    db.store.create_setup(USER, &on).await.unwrap();
+    db.add_setup(&on).await;
     for (busy, next) in [(&on, &paused), (&paused, &off)] {
-        let refused = db.store.delete_setup(USER, busy).await;
+        let refused = db.store.delete_setup(USER, busy, true).await;
         assert_eq!(refused, Err(StoreError::NotOff));
         assert_eq!(db.store.setups(USER).await, Ok(vec![busy.clone()]));
         db.store.change_setup(USER, busy, next).await.unwrap();
     }
-    db.store.delete_setup("U2", &off).await.unwrap();
+    db.store.delete_setup("U2", &off, true).await.unwrap();
     assert_eq!(db.store.setups(USER).await, Ok(vec![off.clone()]));
 
     // The second time it is gone already.
     for _ in 0..2 {
-        assert_eq!(db.store.delete_setup(USER, &off).await, Ok(()));
+        assert_eq!(
+            db.store.delete_setup(USER, &off, true).await,
+            Ok(Vec::new())
+        );
     }
 
     assert_eq!(db.store.setups(USER).await, Ok(Vec::new()));
@@ -156,7 +159,7 @@ async fn a_form_from_an_old_view_changes_nothing() {
     form.followers[0].max_lots = 7;
 
     let changed = db.store.change_setup(USER, &seen, &form).await;
-    let deleted = db.store.delete_setup(USER, &seen).await;
+    let deleted = db.store.delete_setup(USER, &seen, true).await;
     let created = db.store.create_setup(USER, &seen).await;
 
     assert_eq!(changed, Err(StoreError::Conflict));
@@ -171,7 +174,7 @@ async fn a_deleted_setup_does_not_come_back() {
     let seen = setup("S1", "L", &["F"]);
     let changed = setup("S1", "L", &["G"]);
     db.store.create_setup(USER, &seen).await.unwrap();
-    db.store.delete_setup(USER, &seen).await.unwrap();
+    db.store.delete_setup(USER, &seen, true).await.unwrap();
 
     let late = db.store.change_setup(USER, &seen, &changed).await;
 
@@ -205,6 +208,15 @@ async fn two_changes_from_the_same_view_never_both_win() {
     }
 }
 
+#[tokio::test]
+async fn a_new_setup_is_off() {
+    let db = TestDb::new("new_is_off").await;
+    let on = db.store.create_setup(USER, &running()).await;
+    assert_eq!(on, Err(StoreError::NotOff));
+    assert_eq!(db.count("setups").await, 0);
+    assert_eq!(db.count("setup_accounts").await, 0);
+}
+
 /// Its book is about the orders of the first one.
 #[tokio::test]
 async fn only_a_setup_that_is_off_gets_another_lead() {
@@ -214,10 +226,7 @@ async fn only_a_setup_that_is_off_gets_another_lead() {
         state,
         ..setup("S1", lead, &["F"])
     };
-    db.store
-        .create_setup(USER, &with("L", SetupState::On))
-        .await
-        .unwrap();
+    db.add_setup(&with("L", SetupState::On)).await;
     let mut before = with("L", SetupState::On);
     for (state, next) in [
         (SetupState::On, SetupState::On),
@@ -308,6 +317,16 @@ async fn all_users_with_a_setup_are_listed_once() {
 async fn users_with_something_open_are_known_without_a_setup() {
     let (db, lease, book) = turned_on("open_users").await;
     save(&db, &lease, &step(&book, "f1", 15)).await;
+    let copies = db.raw.collection::<Document>("copies");
+    let mut settled = copies.find_one(doc! {}).await.unwrap().unwrap();
+    settled.insert("_id", doc! { "user": "U3", "id": "settled" });
+    settled.insert("user", "U3");
+    settled.insert("state", "Rejected");
+    settled
+        .get_document_mut("copy")
+        .unwrap()
+        .insert("never_placed", 75_i64);
+    copies.insert_one(settled).await.unwrap();
     let alert = tradinx::alerts::Alert {
         kind: tradinx::alerts::AlertKind::LoginNeeded,
         setup_id: None,
@@ -317,14 +336,15 @@ async fn users_with_something_open_are_known_without_a_setup() {
         text: "x".to_string(),
         units: None,
         cause: None,
+        unsaved: Vec::new(),
     };
     db.store.raise_alert("U2", &alert).await.unwrap();
     let setups = db.raw.collection::<Document>("setups");
     setups.delete_many(doc! {}).await.unwrap();
 
     assert_eq!(db.store.users().await, Ok(Vec::new()));
-    let open = db.store.users_with_something_open().await;
-    assert_eq!(open, Ok(vec![USER.into(), "U2".into()]));
+    let open = db.store.users_with_something_open(now()).await;
+    assert_eq!(open, Ok(vec![USER.into(), "U2".into(), "U3".into()]));
 }
 
 /// With one text as the key, both of these would be `a/b/c`.

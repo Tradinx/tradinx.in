@@ -11,14 +11,18 @@ use super::super::market::tick_now;
 use super::state::{Report, UserLoop};
 use crate::store::StoreError;
 
-pub(super) fn is_exit(copy: &Copy) -> bool {
+fn is_exit(copy: &Copy) -> bool {
     matches!(copy.kind, CopyKind::Exit { .. })
+}
+
+pub(super) fn is_open_exit(copy: &Copy) -> bool {
+    is_exit(copy) && matches!(copy.state, CopyState::Pending | CopyState::Sent)
 }
 
 /// Entries that are sent have their own loop, and nothing sends them again.
 fn is_to_run(copy: &Copy) -> bool {
     match copy.kind {
-        CopyKind::Exit { .. } => matches!(copy.state, CopyState::Pending | CopyState::Sent),
+        CopyKind::Exit { .. } => is_open_exit(copy),
         CopyKind::Entry { limit } => copy.state == CopyState::Pending && limit.is_some(),
     }
 }

@@ -198,7 +198,7 @@ async fn units_of_an_earlier_book_that_were_never_exited_are_told() {
 
 /// Cirrus answered the exit with the tag of its order, and nobody knows what the
 /// broker did with it. Gives the tag.
-async fn answered_with_a_tag(name: &str) -> (Room, Copy, String) {
+pub async fn answered_with_a_tag(name: &str) -> (Room, Copy, String) {
     let state = OrderState::Submitted;
     let (room, lost) = with_own_units(name, Behaviour::UnknownSlice { state }).await;
     let tag = room.sells("F1").pop().unwrap().order_tag;

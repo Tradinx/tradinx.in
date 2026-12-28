@@ -2,8 +2,11 @@
 
 use tradinx_core::{AccountId, Copy, PositionKey, Side};
 
-use super::Cause;
+use super::{is_from_before, Cause};
 use crate::alerts::{Alert, AlertKind};
+
+/// TradinX does not see what is exited by hand, so only this ends the alert.
+const MARK: &str = "Mark this as done once you have exited them.";
 
 /// `units` of the instrument in the account.
 pub fn units_at(account: &AccountId, key: &PositionKey, units: i64) -> String {
@@ -36,7 +39,7 @@ pub struct Place<'a> {
 impl Place<'_> {
     /// True for what is told about this position in the book of now.
     pub(super) fn is_of(&self, alert: &Alert) -> bool {
-        alert.kind != AlertKind::LeftBehind
+        !is_from_before(alert)
             && alert.setup_id.as_deref() == Some(self.setup_id)
             && alert.account.as_ref() == Some(self.account)
             && alert.key.as_ref() == Some(self.key)
@@ -66,6 +69,7 @@ impl Place<'_> {
             },
             units,
             cause: None,
+            unsaved: Vec::new(),
         }
     }
 
@@ -74,13 +78,15 @@ impl Place<'_> {
         let is_all = left.by_hand >= left.units;
         let kind = match &cause {
             Cause::Late(_) => AlertKind::LateFillNotExited,
-            Cause::Failed(_) | Cause::Stopped | Cause::NoExit => AlertKind::ExitNeeded,
+            Cause::Failed(_) | Cause::Stopped | Cause::NoExit | Cause::StillHeld(_) => {
+                AlertKind::ExitNeeded
+            }
         };
         let text = match &cause {
             Cause::Failed(why) if is_all => failed_by_hand(&open, why),
-            Cause::NoExit if is_all => only_by_hand(&open),
+            Cause::NoExit | Cause::StillHeld(_) if is_all => only_by_hand(&open),
             Cause::Failed(why) => failed(&open, why) + &some_by_hand(left.by_hand),
-            Cause::NoExit => no_exit(&open) + &some_by_hand(left.by_hand),
+            Cause::NoExit | Cause::StillHeld(_) => no_exit(&open) + &some_by_hand(left.by_hand),
             // Nothing exits the others either.
             Cause::Stopped => stopped(&open),
             Cause::Late(_) => late(&open),
@@ -104,20 +110,23 @@ impl Place<'_> {
     }
 
     /// `units` from before the setup was turned on again, None when nobody has
-    /// worked them out. Without a `copy_id` they are all that no exit was on its
-    /// way for.
-    pub(super) fn behind(&self, copy_id: Option<&str>, units: Option<i64>) -> Alert {
+    /// worked them out. The lead still held `not_due` of them.
+    pub(super) fn behind(&self, copy_id: Option<&str>, units: Option<i64>, not_due: i64) -> Alert {
         let open = match units {
-            Some(units) => format!("{} are still to be exited", self.units(units)),
+            Some(units) => format!("{} are still open", self.units(units)),
             None => format!(
                 "Copied units of {} in account {} may still be open",
                 self.key.instrument.0, self.account.0
             ),
         };
+        let held = match not_due {
+            0 => String::new(),
+            units => format!(" The lead still held {units} of them then."),
+        };
         let text = format!(
-            "The setup was turned off and on again before everything was exited. {open}, and \
-             nothing exits them, because the setup does not know them any more. Check the \
-             position in your broker's app and exit them there if you do not want them."
+            "The setup was turned on again or deleted before everything was exited. {open}, and \
+             nothing exits them, because the setup does not know them any more.{held} Check the \
+             position in your broker's app and exit them there if you do not want them. {MARK}"
         );
         let copy_id = copy_id.map(str::to_string);
         self.alert(AlertKind::LeftBehind, copy_id, units, text)
@@ -126,13 +135,27 @@ impl Place<'_> {
     /// The same of an exit that nobody knows the end of.
     pub(super) fn behind_in_doubt(&self, copy_id: &str, units: i64) -> Alert {
         let text = format!(
-            "The setup was turned off and on again, and nobody knows what became of an exit from \
+            "The setup was turned on again or deleted, and nobody knows what became of an exit from \
              before. {} may still be open, and nothing exits them. Check the position in your \
-             broker's app and exit them there if they are open and you do not want them.",
+             broker's app and exit them there if they are open and you do not want them. {MARK}",
             self.units(units)
         );
         let copy_id = Some(copy_id.to_string());
         self.alert(AlertKind::LeftBehind, copy_id, Some(units), text)
+    }
+
+    /// `units` of those, which an order of before has closed after all.
+    pub(super) fn behind_closed(&self, exit: &Copy, units: i64) -> Alert {
+        let (_, done, _) = acts(exit);
+        let text = format!(
+            "An order from before the setup was turned on again or deleted has filled late: it has \
+             {done} {}. They were named as still open. If you had already exited them yourself, \
+             these were units of your own. Compare that with the position in your broker's app, \
+             and mark this as done.",
+            self.units(units)
+        );
+        let copy_id = Some(exit.id.clone());
+        self.alert(AlertKind::LeftBehindClosed, copy_id, Some(units), text)
     }
 }
 
@@ -147,12 +170,14 @@ pub struct TooMany {
     /// True when the certain ones come off no book, so nothing knows that they
     /// are gone.
     pub are_uncounted: bool,
+    /// False once it is deleted. No exit follows then.
+    pub has_setup: bool,
 }
 
 /// One alert for all of them, also when they fill one after the other.
 pub fn too_much(exit: &Copy, units: TooMany) -> Alert {
     let (act, ..) = acts(exit);
-    let uncounted = units.certain > 0 && units.are_uncounted;
+    let uncounted = units.certain > 0 && units.are_uncounted && units.has_setup;
     let what = [
         Some(match units.certain {
             0 => "An old order of an exit has filled or may have filled.".to_string(),
@@ -161,7 +186,7 @@ pub fn too_much(exit: &Copy, units: TooMany) -> Alert {
         uncounted.then(|| {
             format!("The setup does not count them, so the next exit can {act} as many again.")
         }),
-        (units.maybe > 0).then(|| maybe_too_many(exit, units.maybe)),
+        (units.maybe > 0).then(|| maybe_too_many(exit, units)),
         Some("Compare that with the position in your broker's app.".to_string()),
     ];
     let what: Vec<String> = what.into_iter().flatten().collect();
@@ -196,13 +221,16 @@ fn closed_too_many(exit: &Copy, units: i64) -> String {
 }
 
 /// Nobody knows here how many of them are still held.
-fn maybe_too_many(exit: &Copy, units: i64) -> String {
+fn maybe_too_many(exit: &Copy, units: TooMany) -> String {
     let (_, done, before) = acts(exit);
+    let next = match units.has_setup {
+        true => format!(" Those that still count as held would be {done} again by the next exit."),
+        false => String::new(),
+    };
     format!(
         "{} may have been {done} by it that were {before} later, and nobody can say when they \
-         filled or whether they did. Those that still count as held would be {done} again by \
-         the next exit.",
-        units_at(&exit.follower, &exit.key, units)
+         filled or whether they did.{next}",
+        units_at(&exit.follower, &exit.key, units.maybe)
     )
 }
 
@@ -216,6 +244,7 @@ fn exited_too_much(exit: &Copy, text: String) -> Alert {
         text,
         units: None,
         cause: None,
+        unsaved: Vec::new(),
     }
 }
 

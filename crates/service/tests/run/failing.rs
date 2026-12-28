@@ -4,16 +4,16 @@
 use std::cell::RefCell;
 
 use mongodb::bson::{doc, Document};
-use tradinx::alerts::AlertKind;
+use tradinx::alerts::{AlertKind, SavedAlert, Solved};
 use tradinx::store::StoreError;
 use tradinx_core::{Setup, SetupState, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeAccount};
 
 use crate::house::*;
-use crate::world::USER;
+use crate::world::{DAY, USER};
 
 /// S1 with F1 behind L1, and S2 with F2 behind L2. Both hold 75.
-async fn two_setups(name: &str) -> (House, Service) {
+pub async fn two_setups(name: &str) -> (House, Service) {
     let house = House::new(name, &["F1"]).await;
     house.add(&setup("S2", "L2", &["F2"])).await;
     let service = house.start().await;
@@ -31,14 +31,14 @@ async fn two_setups(name: &str) -> (House, Service) {
     (house, service)
 }
 
-async fn holds(house: &House, follower: &str, units: i64) {
+pub async fn holds(house: &House, follower: &str, units: i64) {
     let what = format!("{follower} does not hold {units}");
     house
         .pass_until(&what, || async { house.position(follower) == units })
         .await;
 }
 
-async fn until_told(house: &House, is_open: bool) {
+pub async fn until_told(house: &House, is_open: bool) {
     let what = format!("the alert is not open: {is_open}");
     house
         .pass_until(&what, || async {
@@ -244,8 +244,11 @@ async fn a_failure_goes_on_after_a_restart_and_ends_with_the_setup() {
     house
         .change_setup(|setup| setup.state = SetupState::Off)
         .await;
+    // No time passes, so nothing is tried again before it is gone.
+    house.world.db.refuse_setup("books", None).await;
     let off = house.setup().await;
-    house.store().delete_setup(USER, &off).await.unwrap();
+    let delete = house.store().delete_setup(USER, &off, true);
+    delete.await.unwrap();
     until_told(&house, false).await;
 }
 
@@ -265,6 +268,186 @@ async fn turning_on_again_ends_a_failure() {
     house.world.db.refuse_setup("books", None).await;
     house.answered(service.begin(true)).await.unwrap();
     assert!(house.alert(AlertKind::CopyingFailed).await.is_none());
+}
+
+/// The order book of a new day, as it is without the sale of the day before.
+pub async fn without_the_last_order(house: &House) {
+    let tag = house.orders_of("L1").last().unwrap().order_tag.clone();
+    house.fake().leave_out_order(&tag);
+}
+
+/// The one alert, and that it says that an exit may be missing.
+async fn told_as_missing(house: &House) -> SavedAlert {
+    house
+        .pass_until("the alert does not name a missing exit", || async {
+            let alert = house.alert(AlertKind::CopyingFailed).await;
+            alert.is_some_and(|row| row.alert.text.contains("may be missing"))
+        })
+        .await;
+    house.alert(AlertKind::CopyingFailed).await.unwrap()
+}
+
+/// What could not be saved is never given again, so nobody knows it but the
+/// alert.
+#[tokio::test]
+async fn an_alert_stays_when_an_order_that_was_not_saved_is_gone() {
+    let (house, mut service) = two_setups("order_gone").await;
+    house.world.db.refuse_setup("books", Some("S1")).await;
+    house.lead(Side::Sell, 75);
+    until_told(&house, true).await;
+    without_the_last_order(&house).await;
+    house.new_stream().await;
+    house.world.db.refuse_setup("books", None).await;
+
+    let alert = told_as_missing(&house).await.alert;
+    assert_eq!(alert.setup_id.as_deref(), Some("S1"));
+    let told = service.told().into_iter();
+    let told = told.filter(|kind| *kind == AlertKind::CopyingFailed);
+    assert_eq!(told.count(), 2);
+    house.new_stream().await;
+    house.looked_at().await;
+    assert!(house.alert(AlertKind::CopyingFailed).await.is_some());
+    assert_eq!(house.position("F1"), 75);
+
+    // Copying goes on meanwhile.
+    house.lead_of("L1", OTHER, Side::Buy, 75);
+    house
+        .pass_until("a new order is not copied", || async {
+            house.entries("F1").await.len() == 2
+        })
+        .await;
+    told_as_missing(&house).await;
+}
+
+/// The book still has the lead holding what it has sold, so nothing else says
+/// that these units are open. The new book does not know them.
+#[tokio::test]
+async fn units_of_a_missing_exit_are_named_when_the_setup_is_turned_on_again() {
+    let (house, service) = two_setups("missing_on_again").await;
+    house.world.db.refuse_setup("books", Some("S1")).await;
+    house.lead(Side::Sell, 75);
+    until_told(&house, true).await;
+    without_the_last_order(&house).await;
+    house.new_stream().await;
+    house.world.db.refuse_setup("books", None).await;
+    told_as_missing(&house).await;
+
+    house
+        .change_setup(|setup| setup.state = SetupState::Off)
+        .await;
+    house.answered(service.begin(true)).await.unwrap();
+
+    until_told(&house, false).await;
+    assert_eq!(house.position("F1"), 75);
+    let left = house.alert(AlertKind::LeftBehind).await;
+    let left = left.expect("nothing is told about them").alert;
+    assert_eq!((left.units, left.account), (Some(75), Some(account("F1"))));
+}
+
+#[tokio::test]
+async fn an_alert_stays_when_the_service_starts_on_the_next_morning() {
+    let (house, service) = two_setups("next_morning").await;
+    house.world.db.refuse_setup("books", Some("S1")).await;
+    house.lead(Side::Sell, 75);
+    until_told(&house, true).await;
+    service.stop().await;
+    house.world.db.refuse_setup("books", None).await;
+    without_the_last_order(&house).await;
+    house.world.time.pass(DAY);
+
+    let service = house.start().await;
+    in_charge(&service).await;
+    told_as_missing(&house).await;
+    house.looked_at().await;
+    assert_eq!(house.position("F1"), 75);
+
+    // The user has compared the accounts.
+    done_by_the_user(&house).await;
+    house.looked_at().await;
+    house.new_stream().await;
+    house.looked_at().await;
+    assert!(house.alert(AlertKind::CopyingFailed).await.is_none());
+}
+
+async fn done_by_the_user(house: &House) {
+    let done = Solved {
+        kinds: vec![AlertKind::CopyingFailed],
+        account: None,
+        key: None,
+        setup_id: Some("S1".into()),
+        copy_id: None,
+    };
+    house.store().solve_alerts(USER, &done).await.unwrap();
+}
+
+/// An order that comes while saving fails is not tried, and is just as
+/// unknown to the book.
+#[tokio::test]
+async fn an_order_that_waits_behind_the_failed_one_is_kept_too() {
+    let (house, _service) = two_setups("waits_behind").await;
+    house.world.db.refuse_setup("books", Some("S1")).await;
+    house.lead_of("L1", OTHER, Side::Buy, 75);
+    until_told(&house, true).await;
+    house.lead(Side::Sell, 75);
+    let kept = || async {
+        let alert = house.alert(AlertKind::CopyingFailed).await;
+        alert.is_some_and(|row| row.alert.unsaved.len() == 2)
+    };
+    house.until("the second order is not kept", kept).await;
+    without_the_last_order(&house).await;
+    house.new_stream().await;
+    house.world.db.refuse_setup("books", None).await;
+
+    let alert = told_as_missing(&house).await.alert;
+    assert_eq!(alert.unsaved.len(), 1);
+    assert_eq!(house.position("F1"), 75);
+}
+
+/// Its orders are all given again after a while, and the saved ones are not
+/// what is missing.
+#[tokio::test]
+async fn an_alert_ends_when_only_saved_orders_are_gone() {
+    let (house, _service) = two_setups("saved_gone").await;
+    let book = saved_book(&house).await;
+    change_row(&house, "books", "S1", doc! { "book": "broken" }).await;
+    house.new_stream().await;
+    until_told(&house, true).await;
+    without_the_last_order(&house).await;
+    house.new_stream().await;
+
+    change_row(&house, "books", "S1", doc! { "book": book }).await;
+    until_told(&house, false).await;
+}
+
+/// The user may close it, but not while an exit may be missing without anybody
+/// being told.
+#[tokio::test]
+async fn an_alert_that_is_closed_too_early_comes_back() {
+    let (house, _service) = two_setups("closed_early").await;
+    house.world.db.refuse_setup("books", Some("S1")).await;
+    house.lead(Side::Sell, 75);
+    until_told(&house, true).await;
+    done_by_the_user(&house).await;
+    until_told(&house, true).await;
+}
+
+#[tokio::test]
+async fn an_alert_about_a_missing_order_ends_with_the_setup() {
+    let (house, _service) = two_setups("gone_with_it").await;
+    house.world.db.refuse_setup("books", Some("S1")).await;
+    house.lead(Side::Sell, 75);
+    until_told(&house, true).await;
+    without_the_last_order(&house).await;
+    house.new_stream().await;
+    house.world.db.refuse_setup("books", None).await;
+    told_as_missing(&house).await;
+    house
+        .change_setup(|setup| setup.state = SetupState::Off)
+        .await;
+    let off = house.setup().await;
+    let delete = house.store().delete_setup(USER, &off, true);
+    delete.await.unwrap();
+    until_told(&house, false).await;
 }
 
 /// Its book cannot even be read after a start.
@@ -315,6 +498,9 @@ async fn one_setup_that_cannot_be_turned_off_keeps_no_other_on() {
     house.lead_of("L1", OTHER, Side::Buy, 75);
     house.looked_at().await;
     assert_eq!(house.entries("F1").await.len(), 1);
+    // Nor does it end without a word: this exit is missing until it is off.
+    house.lead(Side::Sell, 75);
+    until_told(&house, true).await;
 
     house.world.db.refuse_setup("setups", None).await;
     house
@@ -322,6 +508,9 @@ async fn one_setup_that_cannot_be_turned_off_keeps_no_other_on() {
             state("S1").await == SetupState::Off
         })
         .await;
+    until_told(&house, false).await;
+    house.until_alert(AlertKind::ExitNeeded).await;
+    assert_eq!(house.position("F1"), 75);
 }
 
 /// Nobody would tell the exits of the old lead.

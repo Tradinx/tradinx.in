@@ -95,7 +95,7 @@ async fn an_old_book_version_is_refused() {
 async fn a_step_needs_a_book() {
     let db = TestDb::new("no_book").await;
     let lease = db.lease().await;
-    db.store.create_setup(USER, &running()).await.unwrap();
+    db.add_setup(&running()).await;
 
     let refused = db
         .store
@@ -158,7 +158,7 @@ async fn a_fill_of_another_user_does_not_count() {
         user: "U2".to_string(),
         ..running()
     };
-    db.store.create_setup("U2", &setup).await.unwrap();
+    db.add_setup(&setup).await;
     let begun = db.store.create_book(&lease, "U2", &setup, None, &first);
     begun.await.unwrap();
     let step = step(&book, "f1", 15);
@@ -292,7 +292,7 @@ async fn a_step_made_from_an_old_setup_is_refused() {
     assert_eq!(save_with(running()).await, Err(StoreError::Conflict));
 
     store.change_setup(USER, &stopped, &off).await.unwrap();
-    store.delete_setup(USER, &off).await.unwrap();
+    store.delete_setup(USER, &off, false).await.unwrap();
     assert_eq!(save_with(running()).await, Err(StoreError::NotFound));
     assert_eq!(save_with(off).await, Err(StoreError::NotFound));
     assert!(is_untouched(&db, &book).await);

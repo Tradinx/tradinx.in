@@ -8,19 +8,24 @@ mod breaking;
 #[allow(dead_code)]
 #[path = "../login/browser.rs"]
 mod browser;
+mod conflicts;
 mod copying;
 mod daily_loss;
 mod day;
+mod deleting;
 mod failing;
 mod feed;
 #[allow(dead_code)]
 mod house;
 mod lead_position;
 mod lease;
+mod logs;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;
 mod turning;
+mod unreadable;
+mod waiting;
 #[allow(dead_code)]
 #[path = "../login/world.rs"]
 mod world;
