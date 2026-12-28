@@ -27,7 +27,7 @@ pub fn on_average_changed(
     }
     let by_hand = book.aside(&copy.follower, &copy.key);
     let of_it = by_hand.map_or(0, |row| still_open(row, copy, copy.filled_units));
-    let book = match by_hand.filter(|_| of_it > 0) {
+    let book = match by_hand {
         Some(row) => book.with_aside_row(corrected(row, copy, of_it, change, filled_on)),
         None => book.clone(),
     };
@@ -47,8 +47,9 @@ fn still_open(row: &Held, copy: &Copy, units: i64) -> i64 {
     }
 }
 
-/// The row counts for so many `units` of the copy. What is still open of them moves the price that the row counts from.
-/// The rest was closed, by this copy or by a later one, and is booked again.
+/// The row with so many `units` of the copy corrected. What is still open of them
+/// moves the price that the row counts from. The rest was closed, by this copy or
+/// by a later one, and is booked again.
 fn corrected(row: &Held, copy: &Copy, units: i64, change: Decimal, filled_on: NaiveDate) -> Held {
     let open = still_open(row, copy, units);
     let moved = match open {

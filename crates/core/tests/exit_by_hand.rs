@@ -95,6 +95,31 @@ fn only_the_others_can_go_then() {
     assert_eq!((next.units, units_due(&given, &next)), (3, 3));
 }
 
+/// More units come to the list while one of its exits is on its way. That one was
+/// sent for the units of then.
+#[test]
+fn units_that_come_later_are_not_in_an_exit_on_its_way() {
+    let (book, _) = pressed(&four_and_six(), "hand");
+
+    let more = open(&taken(&book, 1), &one_to_one());
+
+    assert_eq!((more.exiting, more.left), (6, 3));
+}
+
+/// A lost exit of the rules may have sold a unit that is not due from it. That
+/// stays so when an exit of the user ends without a fill.
+#[test]
+fn the_end_of_an_exit_by_hand_makes_nothing_due() {
+    let (lost, _) = lost_exit();
+    let (book, exit) = pressed(&taken(&lost, 4), "hand");
+    let mut book = on_exit_unknown(&book, &exit);
+    book.in_doubt[0].not_due = 1;
+
+    let ended = on_copy_ended(&book, &exit.id);
+
+    assert_eq!(ended.in_doubt, book.in_doubt[..1]);
+}
+
 /// The lead closes the rest while the exit of the user is in doubt or on its
 /// way. The exit for that takes only what the lead held.
 #[test]

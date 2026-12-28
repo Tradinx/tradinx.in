@@ -9,7 +9,8 @@ use rust_decimal_macros::dec;
 use tradinx_core::{
     done_by_hand, holds_other_side, is_within_maximum, lead_differs, on_copy_ended, on_exit_failed,
     on_expired, on_late_fill, on_units_gone, open_units, plan_exit, prune, take_lead_position,
-    Book, CatchUp, Copy, CopyState, Follower, FollowerState, NotYet, Setup, Side, SkipReason,
+    Book, CatchUp, CopyKind, CopyState, Follower, FollowerState, LeadOrder, NotYet, Setup, Share,
+    Side, SkipReason,
 };
 use Side::{Buy, Sell};
 
@@ -149,6 +150,21 @@ fn they_count_for_the_maximum() {
     assert!(!is_within_maximum(&book, &entry(2), 11));
 }
 
+#[test]
+fn each_account_has_its_own_maximum() {
+    let limited = |name: &str| Follower {
+        max_lots: 12,
+        ..follower(name, times(dec!(1)))
+    };
+    let bought = [ended(order("A", Buy, 10))];
+    let first = run(&lead_holds(0), &setup(&[limited("F")]), &bought);
+    let book = taken(&first, 0);
+
+    let step = step(&book, &setup(&[limited("G")]), &order("B", Buy, 12));
+
+    assert_eq!(step.copies[0].state, CopyState::Pending);
+}
+
 /// Units that were owed before go like before, also by themselves.
 #[test]
 fn what_was_owed_before_is_still_owed() {
@@ -255,6 +271,13 @@ fn they_end_with_the_contract_and_with_the_position() {
 
     assert_eq!(parts(&on_expired(&book, &i1().instrument)), (0, 0));
     assert_eq!(on_expired(&book, &key("I2").instrument), book);
+    // A night can forget the empty row of the units that rules may exit.
+    let alone = Book {
+        held: vec![],
+        ..taken(&both_hold(), 0)
+    };
+    assert_eq!(parts(&on_expired(&alone, &i1().instrument)), (0, 0));
+    assert_eq!(on_expired(&alone, &key("I2").instrument), alone);
     // The user has sold some, and those go first.
     assert_eq!([gone(20), gone(10), gone(7)], [(4, 6), (4, 6), (4, 3)]);
     assert_eq!([gone(4), gone(3), gone(0)], [(4, 0), (3, 0), (0, 0)]);
@@ -327,19 +350,59 @@ fn both_reasons_say_what_to_do() {
     assert!(texts[1].contains("done"), "{}", texts[1]);
 }
 
-/// An older book has neither the list nor the marks.
+/// It belongs to no order of the lead, and takes no part of what it holds.
 #[test]
-fn copies_are_like_any_other_exit() {
-    let (_, exit) = pressed(&taken(&both_hold(), 0), "hand");
+fn an_exit_by_hand_is_an_exit_of_no_lead_order() {
+    let (_, exit) = pressed(&taken(&both_hold(), 4), "hand");
 
-    let expected = Copy {
-        id: "hand".into(),
-        units: 10,
-        ..exit.clone()
-    };
-    assert_eq!(exit, expected);
+    assert_eq!((exit.id.as_str(), exit.units, exit.side), ("hand", 6, Sell));
+    assert_eq!((exit.lead_order_id, exit.fill_id), Default::default());
     assert_eq!(
-        (exit.lead_order_id.as_str(), exit.state),
-        ("", CopyState::Pending)
+        (exit.setup_id, exit.state),
+        ("S1".into(), CopyState::Pending)
     );
+    let share = Share {
+        parts: vec![],
+        is_flat: false,
+    };
+    assert_eq!(exit.kind, CopyKind::Exit { share });
+}
+
+/// What belongs to units that rules may exit does not go with them.
+#[test]
+fn they_have_no_share_and_no_lot_that_is_due() {
+    let mut book = both_hold();
+    book.held[0].lot_due = 1;
+
+    let book = taken(&book, 4);
+
+    let row = &book.by_hand[0];
+    assert_eq!((row.shares.len(), row.missed.len()), (0, 0));
+    assert_eq!((row.lot_due, row.fills), (0, 0));
+    assert_eq!((parts(&book), book.held[0].lot_due), ((5, 5), 1));
+}
+
+/// Nothing that waits for another position stands in the way.
+#[test]
+fn an_exit_of_another_position_does_not_matter() {
+    let i2 = |id, side, units| LeadOrder {
+        key: key("I2"),
+        ..order(id, side, units)
+    };
+    let both = run(&both_hold(), &one_to_one(), &[ended(i2("X", Buy, 5))]);
+    let sold = step(&both, &one_to_one(), &i2("Y", Sell, 3));
+    let (planned, _) = plan_exit(&sold.book, &sold.copies[0]);
+    let gone = on_units_gone(&planned, &account("F"), &key("I2"), 2);
+    let mut book = gone.clone();
+    book.held.iter_mut().for_each(|row| {
+        if row.key == key("I2") {
+            row.shares = vec![("X".into(), 2.into())];
+        }
+    });
+
+    assert_eq!(
+        take_lead_position(&book, &key("I2"), 0),
+        Err(NotYet::OnItsWay)
+    );
+    assert_eq!(parts(&taken(&book, 4)), (4, 6));
 }

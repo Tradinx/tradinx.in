@@ -10,8 +10,9 @@ use common::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    day_pnl, day_pnls, kept_today, on_average_changed, on_copy_ended, on_copy_filled, start_day,
-    with_closes, with_multiplier, AccountId, Book, Copy, InstrumentId, Side,
+    day_pnl, day_pnls, done_by_hand, kept_today, on_average_changed, on_copy_ended, on_copy_filled,
+    on_units_gone, plan_exit, start_day, with_closes, with_multiplier, AccountId, Book, Copy,
+    InstrumentId, Side,
 };
 use Side::Buy;
 
@@ -178,6 +179,129 @@ fn units_of_two_times_are_one_row() {
 
     assert_eq!((parts(&second), second.by_hand.len()), ((5, 8), 1));
     assert_eq!(pnl(&second, dec!(100)).round_dp(9), dec!(-30));
+}
+
+/// Both parts were carried over a night, from prices that nobody has corrected
+/// yet. The close comes after they were put together.
+#[test]
+fn a_late_close_counts_for_a_joined_row() {
+    let (opened, close) = (BTreeSet::from([i1().instrument]), at(dec!(90)));
+    let tomorrow = today() + Days::new(1);
+    let pnl = |book: &Book| day_pnl(book, &account("F"), &at(dec!(90)), tomorrow).round_dp(9);
+    let none = BTreeMap::new();
+    let night = |book: &Book| start_day(book, &none, &none, tomorrow);
+    let first = taken(&bought(dec!(100), dec!(1)).0, 7);
+    let (dear, _) = buys(&first, "C", 3, today());
+
+    let joined = taken(&night(&dear), 5);
+    assert_eq!(parts(&joined), (5, 8));
+    assert_eq!(joined.by_hand[0].average_price, dec!(101.875));
+    assert_eq!(pnl(&with_closes(&joined, &close, &opened)), dec!(0));
+
+    // Those bought today do not count from the close.
+    let (dear, _) = buys(&taken(&night(&first), 0), "D", 3, tomorrow);
+    let joined = taken(&dear, 0);
+    assert_eq!(parts(&joined), (0, 13));
+    assert_eq!(pnl(&with_closes(&joined, &close, &opened)), dec!(-60));
+}
+
+/// All that was carried over the night is sold, at 95 with a close of 90, and
+/// then the lead loses what it bought at 110.
+#[test]
+fn a_late_close_counts_for_what_was_sold_before_two_rows_were_joined() {
+    let (none, tomorrow) = (BTreeMap::new(), today() + Days::new(1));
+    let whole = bought(dec!(100), dec!(1)).0;
+    let sells = |book: &Book, exit: &Copy| {
+        let (book, units) = plan_exit(book, exit);
+        let book = on_copy_filled(&book, exit, units, dec!(95), dec!(1), tomorrow);
+        on_copy_ended(&book, &exit.id)
+    };
+    let result = |net: i64| {
+        let morning = start_day(&taken(&whole, net), &none, &none, tomorrow);
+        let (book, exit) = pressed(&morning, "hand");
+        let sold = step(
+            &sells(&book, &exit),
+            &one_to_one(),
+            &ended(order("B", Side::Sell, net)),
+        );
+        let book = sold
+            .copies
+            .iter()
+            .fold(sold.book, |book, exit| sells(&book, exit));
+        let joined = taken(&buys(&book, "D", 3, tomorrow).0, 0);
+        assert_eq!(parts(&joined), (0, 3));
+        let opened = BTreeSet::from([i1().instrument]);
+        let late = with_closes(&joined, &at(dec!(90)), &opened);
+        day_pnl(&late, &account("F"), &at(dec!(90)), tomorrow)
+    };
+
+    assert_eq!([result(4), result(0)], [dec!(-10), dec!(-10)]);
+}
+
+/// Nothing of the row that rules may exit was carried over.
+#[test]
+fn a_late_close_counts_only_for_the_part_that_was_carried() {
+    let (none, tomorrow) = (BTreeMap::new(), today() + Days::new(1));
+    let first = taken(&bought(dec!(100), dec!(1)).0, 0);
+    let morning = start_day(&first, &none, &none, tomorrow);
+
+    let joined = taken(&buys(&morning, "D", 3, tomorrow).0, 0);
+
+    assert_eq!(parts(&joined), (0, 13));
+    let opened = BTreeSet::from([i1().instrument]);
+    let late = with_closes(&joined, &at(dec!(90)), &opened);
+    let pnl = day_pnl(&late, &account("F"), &at(dec!(90)), tomorrow);
+    assert_eq!(pnl.round_dp(9), dec!(-60));
+}
+
+/// F buys more at 110.
+fn buys(book: &Book, id: &str, units: i64, day: chrono::NaiveDate) -> (Book, Copy) {
+    let step = step(book, &one_to_one(), &order(id, Buy, units));
+    let entry = step.copies[0].clone();
+    let book = on_copy_filled(&step.book, &entry, units, dec!(110), dec!(1), day);
+    (on_copy_ended(&book, &entry.id), entry)
+}
+
+/// Nobody knows at what price they went, so a close that comes later books
+/// nothing for them.
+#[test]
+fn units_that_are_done_have_no_result() {
+    let split = taken(&bought(dec!(100), dec!(1)).0, 4);
+    let (none, tomorrow) = (BTreeMap::new(), today() + Days::new(1));
+    let morning = start_day(&split, &none, &none, tomorrow);
+
+    let done = done_by_hand(&morning, &account("F"), &i1());
+    let sold_some = on_units_gone(&morning, &account("F"), &i1(), 7);
+
+    for (book, by_hand) in [(done, 0), (sold_some, 3)] {
+        assert_eq!(parts(&book), (4, by_hand));
+        let opened = BTreeSet::from([i1().instrument]);
+        let late = with_closes(&book, &at(dec!(90)), &opened);
+        let pnl = day_pnl(&late, &account("F"), &at(dec!(89)), tomorrow);
+        assert_eq!(pnl, Decimal::from(-4 - by_hand));
+    }
+}
+
+/// An order that opened none of them leaves them alone: one of the other side,
+/// and an exit of a short position from before.
+#[test]
+fn a_corrected_average_of_another_order_is_not_theirs() {
+    let (whole, entry) = bought(dec!(120), dec!(1));
+    let split = taken(&whole, 4);
+    let (_, exit) = pressed(&split, "hand");
+    for (side, kind) in [(Side::Sell, entry.kind.clone()), (Buy, exit.kind)] {
+        let other = Copy {
+            side,
+            kind,
+            filled_units: 2,
+            average_price: Some(dec!(120)),
+            ..entry.clone()
+        };
+
+        let after = on_average_changed(&split, &other, dec!(121), today());
+
+        assert_eq!(after.by_hand, split.by_hand);
+    }
 }
 
 /// They are taken over again on the next day.

@@ -147,8 +147,6 @@ fn count_filled(
     let book = book.with_less_due(&closed, copy.side);
     match copy.kind {
         CopyKind::Exit { .. } if closes + by_hand == 0 => book,
-        // The fill changed the position all the same.
-        CopyKind::Exit { .. } if closes == 0 => book.with_held(closed),
         CopyKind::Exit { .. } if closed.units == 0 => book.with_held(Held {
             shares: with_layers(&book, &closed.key, &closed.shares),
             missed: with_layers(&book, &closed.key, &closed.missed),

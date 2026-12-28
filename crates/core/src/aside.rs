@@ -125,7 +125,6 @@ impl Book {
 fn joined(earlier: &Held, new: &Held) -> Held {
     // Nothing was put aside for a while, and then the row is of an earlier day.
     let earlier = &earlier.started(new.day, None, None);
-    let earlier = &earlier.with_factor(new.multiplier);
     let (before, more) = (
         Decimal::from(earlier.units.abs()),
         Decimal::from(new.units.abs()),
@@ -140,7 +139,7 @@ fn joined(earlier: &Held, new: &Held) -> Held {
                 units: one.units + two.units,
                 left: one.left + two.left,
                 base: average((one.base, one.left), (two.base, two.left)),
-                is_close: one.is_close && two.is_close,
+                ..one.clone()
             }),
             (one, two) => one.clone().or_else(|| two.clone()),
         },
@@ -149,7 +148,7 @@ fn joined(earlier: &Held, new: &Held) -> Held {
     }
 }
 
-/// The first price when both are of nothing.
+/// The first price when both are of nothing. What was sold still counts from it.
 fn average(one: (Decimal, Decimal), two: (Decimal, Decimal)) -> Decimal {
     let sum = one.0 * one.1 + two.0 * two.1;
     sum.checked_div(one.1 + two.1).unwrap_or(one.0)
