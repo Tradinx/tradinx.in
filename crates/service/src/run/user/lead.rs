@@ -10,6 +10,7 @@ use tradinx_core::{
 
 use super::super::market::{tick_now, until_answered};
 use super::super::orders::lead_order;
+use super::conflicts::Conflicts;
 use super::state::{Report, UserLoop};
 use crate::open::holds_copied;
 use crate::store::{Found, StoreError};
@@ -19,8 +20,6 @@ const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// So often is one order tried while the database does not answer. After that
 /// its setup is one that fails, and the others go on.
 const MOST_OUTAGES: u32 = 3;
-/// The same for a save that finds something else than was read.
-pub(super) const MOST_CONFLICTS: u32 = 50;
 
 /// Growing waits while the database is away.
 pub(super) struct Waits(Duration);
@@ -86,7 +85,7 @@ impl UserLoop {
         seen: Seen,
     ) -> Result<(), StoreError> {
         let (mut orders, mut waits) = (orders.iter().peekable(), Waits::default());
-        let (mut view, mut outages, mut conflicts) = (None, 0, 0);
+        let (mut view, mut outages, mut conflicts) = (None, 0, Conflicts::default());
         while let Some(order) = orders.peek() {
             let result = match view.take() {
                 Some(view) => self.copy_order(view, order, seen).await,
@@ -100,12 +99,11 @@ impl UserLoop {
             match result {
                 Ok(unchanged) => {
                     view = unchanged;
-                    (waits, outages, conflicts) = (Waits::default(), 0, 0);
+                    (waits, outages, conflicts) = (Waits::default(), 0, Conflicts::default());
                     orders.next();
                 }
-                Err(StoreError::Conflict | StoreError::NotFound) if conflicts < MOST_CONFLICTS => {
-                    conflicts += 1;
-                    tokio::task::yield_now().await;
+                Err(StoreError::Conflict | StoreError::NotFound) if conflicts.can_go_on() => {
+                    conflicts.wait().await;
                 }
                 Err(error @ StoreError::Unavailable) if outages < MOST_OUTAGES => {
                     outages += 1;

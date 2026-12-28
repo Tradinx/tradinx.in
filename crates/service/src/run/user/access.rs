@@ -5,7 +5,8 @@ use tradinx_core::{CopyKind, CopyState, Setup, SetupState, SkipReason};
 
 use super::super::entries::save::skip;
 use super::super::hours::{is_open, Purpose};
-use super::lead::{Waits, MOST_CONFLICTS};
+use super::conflicts::Conflicts;
+use super::lead::Waits;
 use super::state::UserLoop;
 use super::texts;
 use crate::alerts::{Alert, AlertKind};
@@ -18,11 +19,11 @@ impl UserLoop {
         self.feed = None;
         self.end_turning();
         let mut waits = Waits::default();
-        let (mut was_on, mut conflicts) = (false, 0);
+        let (mut was_on, mut conflicts) = (false, Conflicts::default());
         let held = loop {
-            match self.end_copying(&mut was_on, conflicts).await {
+            match self.end_copying(&mut was_on, &conflicts).await {
                 Ok(held) => break held,
-                Err(StoreError::Conflict | StoreError::NotFound) => conflicts += 1,
+                Err(StoreError::Conflict | StoreError::NotFound) => conflicts.wait().await,
                 Err(StoreError::Unavailable) => self.wait(&mut waits).await?,
                 Err(error) => return Err(error),
             }
@@ -40,7 +41,7 @@ impl UserLoop {
     async fn end_copying(
         &mut self,
         was_on: &mut bool,
-        conflicts: u32,
+        conflicts: &Conflicts,
     ) -> Result<Vec<String>, StoreError> {
         let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
         let Found {
@@ -164,9 +165,9 @@ impl UserLoop {
 }
 
 /// Another try can work, or this loop is to end.
-fn is_passing(error: &StoreError, conflicts: u32) -> bool {
+fn is_passing(error: &StoreError, conflicts: &Conflicts) -> bool {
     match error {
-        StoreError::Conflict | StoreError::NotFound => conflicts < MOST_CONFLICTS,
+        StoreError::Conflict | StoreError::NotFound => conflicts.can_go_on(),
         StoreError::Unavailable | StoreError::LeaseLost => true,
         _ => false,
     }

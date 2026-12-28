@@ -18,6 +18,7 @@
 mod access;
 mod accounts;
 mod begin;
+mod conflicts;
 mod failing;
 mod feed;
 mod follow;
