@@ -128,14 +128,18 @@ impl Place<'_> {
         self.alert(AlertKind::LeftBehind, copy_id, Some(units), text)
     }
 
-    /// `units` of those, which an order of before has closed after all.
-    pub(super) fn behind_closed(&self, exit: &Copy, units: i64) -> Alert {
+    /// `units` that an alert had named, and that an order has closed after all.
+    /// With `is_of_now` the book still had them.
+    pub(super) fn closed_late(&self, exit: &Copy, units: i64, is_of_now: bool) -> Alert {
         let (_, done, _) = acts(exit);
+        let what = match is_of_now {
+            true => "An order of an exit that seemed never to have reached the broker",
+            false => "An order from before the setup was turned on again or deleted",
+        };
         let text = format!(
-            "An order from before the setup was turned on again or deleted has filled late: it has \
-             {done} {}. They were named as still open. If you had already exited them yourself, \
-             these were units of your own. Compare that with the position in your broker's app, \
-             and mark this as done.",
+            "{what} has filled late: it has {done} {}. They were named as still open. If you had \
+             already exited them yourself, these were units of your own. Compare that with the \
+             position in your broker's app, and mark this as done.",
             self.units(units)
         );
         let copy_id = Some(exit.id.clone());

@@ -23,6 +23,11 @@ pub enum Cause {
 }
 
 impl Cause {
+    /// False when the user is told that the units are exited by themselves.
+    pub(crate) fn is_for_the_user(&self) -> bool {
+        *self != Cause::HeldBack
+    }
+
     fn late_units(&self) -> Option<i64> {
         match self {
             Cause::Late(units) => Some(*units),

@@ -41,7 +41,7 @@ pub async fn only_the_sale_is_told(room: &Room, units: i64) {
     names(room, AlertKind::LeftBehindClosed, units).await;
 }
 
-async fn fills(room: &Room, units: i64) {
+pub async fn fills(room: &Room, units: i64) {
     room.fake().fill(&old_order(room).order_tag, units);
     room.fake().show_orders();
     heard(room).await;
@@ -131,7 +131,7 @@ async fn a_sale_is_told_when_the_alert_was_marked_as_done() {
     names(&room, AlertKind::ExitedTooMuch, 75).await;
 }
 
-async fn is_marked_as_done(room: &Room, kind: AlertKind) {
+pub async fn is_marked_as_done(room: &Room, kind: AlertKind) {
     let done = Solved {
         kinds: vec![kind],
         account: None,

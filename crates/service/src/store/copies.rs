@@ -7,7 +7,7 @@ use tradinx_core::{AccountId, Book, Copy, CopyKind, CopyState, Setup};
 
 use crate::alerts::{Alert, AlertChanges, Cause};
 use crate::india;
-use crate::open::News;
+use crate::open::{closed_late, News};
 
 use super::books::next;
 use super::open::{Bookless, Units, Writer};
@@ -488,9 +488,16 @@ impl SaveCopy<'_> {
             let tell = store.tell_without_book(by, exit, (&others, rest), session);
             return tell.await;
         };
+        // Asked before the alerts of now change.
+        let named = match closed_late(before, copy) {
+            0 => 0,
+            units => units.min(store.asked_to_exit(self.user, copy, session).await?),
+        };
         let news = self.change.cause.map(|cause| News { copy, cause });
         let units = Units::Book { book, news };
-        store.tell_open_units(by, units, session).await
+        let told = store.tell_open_units(by, units, session).await?;
+        let late = store.tell_named_units(by, (copy, named), session).await?;
+        Ok(told.into_iter().chain(late).collect())
     }
 }
 

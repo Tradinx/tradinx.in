@@ -126,7 +126,7 @@ pub fn of_units_beyond(
     };
     let is_over = units > told || unclear > 0;
     let over = is_over.then(|| too_much(exit, too_many));
-    let sold = closed_after_all(&place, exit, units.min(told), open);
+    let sold = closed_after_all(&place, exit, (units.min(told), false), open);
     left.into_iter().chain(sold).chain(over).collect()
 }
 
@@ -153,19 +153,42 @@ pub fn of_an_earlier_exit(before: &Copy, after: &Copy, open: &[Alert]) -> Vec<Al
         // account was seen empty.
         None => was.unwrap_or(new),
     };
-    let sold = closed_after_all(&place, after, taken.min(new), open);
+    let sold = closed_after_all(&place, after, (taken.min(new), false), open);
     is_news.then_some(alert).into_iter().chain(sold).collect()
+}
+
+/// How many units that were due an exit of the book of now has closed late: it
+/// was settled as never placed, and an order of it has filled. What it closed
+/// too much is told apart.
+pub fn closed_late(before: &Copy, after: &Copy) -> i64 {
+    if before.never_placed == 0 || before.is_written_off {
+        return 0;
+    }
+    let too_many = after.closed_too_many - before.closed_too_many;
+    after.filled_units - before.filled_units - too_many
+}
+
+/// So many of those had been named by an alert that says to exit them. The user
+/// may have done that, and then the order has closed units of their own.
+pub fn of_named_units(exit: &Copy, units: i64, open: &[Alert]) -> Option<Alert> {
+    let place = place(&exit.setup_id, &exit.follower, &exit.key);
+    closed_after_all(&place, exit, (units, true), open)
 }
 
 /// `new` units that a late order has closed and that an alert had named, with
 /// those that were told of this exit before. None when there are none.
-fn closed_after_all(place: &Place<'_>, exit: &Copy, new: i64, open: &[Alert]) -> Option<Alert> {
+fn closed_after_all(
+    place: &Place<'_>,
+    exit: &Copy,
+    (new, is_of_now): (i64, bool),
+    open: &[Alert],
+) -> Option<Alert> {
     let told = open.iter().find(|alert| {
         let is_own = alert.copy_id.as_ref() == Some(&exit.id);
         alert.kind == AlertKind::LeftBehindClosed && is_own
     });
     let told = told.and_then(|alert| alert.units).unwrap_or(0);
-    (new > 0).then(|| place.behind_closed(exit, told + new))
+    (new > 0).then(|| place.closed_late(exit, told + new, is_of_now))
 }
 
 fn own_alert<'a>(exit: &Copy, open: &'a [Alert]) -> Option<&'a Alert> {

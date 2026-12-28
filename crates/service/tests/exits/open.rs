@@ -200,7 +200,7 @@ async fn an_order_that_shows_up_exits_what_an_earlier_book_has_left() {
     only_the_sale_is_told(&room, 75).await;
 }
 
-/// The same in the book of the exit: nothing was exited twice.
+/// The same in the book of the exit.
 #[tokio::test]
 async fn an_order_that_shows_up_exits_what_is_still_owed() {
     let room = Room::holding("open_once", &["F1"], 75).await;
@@ -222,7 +222,7 @@ async fn an_order_that_shows_up_exits_what_is_still_owed() {
     let found = room.desk.copy(&lost.id).await;
     assert_eq!(end(&found), (CopyState::Copied, 75, 75));
     assert_eq!((room.desk.held("F1").await, room.position("F1")), (0, 0));
-    assert!(room.alerts().await.is_empty());
+    only_the_sale_is_told(&room, 75).await;
 }
 
 /// Cirrus had answered with the tag of the order, and the broker had it in no

@@ -47,7 +47,7 @@ async fn settled_for(
     (room, settled)
 }
 
-async fn lose(room: &Room, number: &str, units: i64) -> Copy {
+pub async fn lose(room: &Room, number: &str, units: i64) -> Copy {
     room.fake().script(Behaviour::RestUnseen);
     let lost = room.sell(number, units).await.remove(0);
     room.fake().leave_out_orders();
@@ -158,7 +158,8 @@ async fn no_other_exit_is_sent_for_the_units_of_an_open_order() {
     assert!(room.alerts().await.is_empty());
 }
 
-/// The cancel fails because the order has just filled, so nothing is due.
+/// The cancel fails because the order has just filled, so nothing is due. The user
+/// was asked to exit the units, so the sale is told.
 #[tokio::test]
 async fn an_open_order_that_fills_before_its_cancel_is_the_exit() {
     let (room, lost) = settled("filled_first", 75, Some(REFUSED)).await;
@@ -173,10 +174,11 @@ async fn an_open_order_that_fills_before_its_cancel_is_the_exit() {
     assert_eq!(end(&found), (CopyState::Copied, 75, 75));
     assert_eq!(room.exits().len(), requests);
     assert_eq!((room.sold("F1"), room.position("F1")), (75, 75));
-    assert!(room.alerts().await.is_empty());
+    only_the_sale_is_told(&room, 75).await;
 }
 
-/// Some of it fills before it is cancelled. The rest is due, and only that.
+/// Some of it fills before it is cancelled. The rest is due, and only that. What
+/// has filled is told, because the user was asked to exit it.
 #[tokio::test]
 async fn what_an_open_order_has_not_filled_is_exited_once_it_is_cancelled() {
     let (room, lost) = settled_for("partly", (150, 150), Some(REFUSED)).await;
@@ -197,7 +199,7 @@ async fn what_an_open_order_has_not_filled_is_exited_once_it_is_cancelled() {
     assert_eq!(asked_units(&room.exits()[requests..]), [75]);
     assert_eq!((room.sold("F1"), room.position("F1")), (150, 75));
     assert_eq!(room.desk.held("F1").await, 0);
-    assert!(room.alerts().await.is_empty());
+    only_the_sale_is_told(&room, 75).await;
 }
 
 /// The next exit has sold the units. What the order fills before it is cancelled

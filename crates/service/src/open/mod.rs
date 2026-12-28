@@ -17,7 +17,9 @@ mod texts;
 
 use tradinx_core::{open_units, AccountId, Book, Copy, CopyKind, PositionKey, Setup};
 
-pub use behind::{of_an_earlier_exit, of_the_book_before, of_units_beyond};
+pub use behind::{
+    closed_late, of_an_earlier_exit, of_named_units, of_the_book_before, of_units_beyond,
+};
 use cause::cause_and_units;
 pub use cause::Cause;
 pub use late::{late, own_units, units_left, Late};
