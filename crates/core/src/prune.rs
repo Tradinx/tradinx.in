@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use chrono::{Days, NaiveDate};
 
-use crate::book::{Book, Exiting, Held, LeadProgress};
+use crate::book::{Book, Exiting, Held, LeadProgress, SeenClose};
 use crate::types::PositionKey;
 
 /// Until it opens again, a broker can go on showing the orders of its last day,
@@ -37,14 +37,28 @@ pub fn prune(book: &Book, today: NaiveDate) -> Book {
     // An order can still be corrected after its end, so its plans stay as long.
     let planned = book.planned.iter();
     let planned = planned.filter(|row| is_remembered(&row.order_id));
-    Book {
+    let pruned = Book {
         lead_orders: orders.collect(),
         lead_net: with_units(book),
         planned: planned.cloned().collect(),
         held: rows_in_use(book, &book.held, today),
         by_hand: rows_in_use(book, &book.by_hand, today),
         ..book.clone()
+    };
+    Book {
+        closes: closes_in_use(&pruned),
+        ..pruned
     }
+}
+
+/// Those of contracts that the lead or a follower holds.
+fn closes_in_use(book: &Book) -> Vec<SeenClose> {
+    let held = book.held.iter().chain(&book.by_hand).map(|row| &row.key);
+    let keys = held.chain(book.lead_net.iter().map(|(key, _)| key));
+    let used: BTreeSet<_> = keys.map(|key| &key.instrument).collect();
+    let closes = book.closes.iter();
+    let closes = closes.filter(|row| used.contains(&row.instrument));
+    closes.cloned().collect()
 }
 
 /// The day that the ID of an order starts with.

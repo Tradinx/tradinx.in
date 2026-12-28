@@ -7,6 +7,7 @@ mod average;
 mod book;
 mod by_hand;
 mod catch_up;
+mod closes;
 mod contract;
 mod copy;
 mod daily_loss;
@@ -31,9 +32,12 @@ mod still_held;
 mod types;
 
 pub use average::on_average_changed;
-pub use book::{Book, Carried, Exiting, Expiry, Held, LeadOrder, LeadProgress, Planned, Waiting};
+pub use book::{
+    Book, Carried, Exiting, Expiry, Held, LeadOrder, LeadProgress, Planned, SeenClose, Waiting,
+};
 pub use by_hand::{done_by_hand, exit_by_hand, take_lead_position, units_by_hand, NotYet};
 pub use catch_up::{catch_up, CatchUp};
+pub use closes::{is_new_close, with_close_seen};
 pub use contract::{is_over, on_expired, with_expired, with_expiry, with_multiplier};
 pub use copy::{Copy, CopyKind, CopyState, ExitTry, Refused, StillOpen};
 pub use daily_loss::{resume, stop_for_loss};

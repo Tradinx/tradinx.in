@@ -258,6 +258,20 @@ pub struct Book {
     /// The last days of contracts, as far as they are known.
     #[serde(default)]
     pub expiries: Vec<Expiry>,
+    /// The previous closes that were seen last, of contracts that are held.
+    #[serde(default)]
+    pub closes: Vec<SeenClose>,
+}
+
+/// The previous close of a contract.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenClose {
+    pub instrument: InstrumentId,
+    /// Of the first price that it came with.
+    pub day: NaiveDate,
+    pub close: Decimal,
+    /// The last one of the days before.
+    pub before: Option<Decimal>,
 }
 
 impl Book {
@@ -278,6 +292,7 @@ impl Book {
             in_doubt: Vec::new(),
             still_held: Vec::new(),
             expiries: Vec::new(),
+            closes: Vec::new(),
         };
         // An order without an ID cannot be saved. If it was already filled and
         // gets an ID later, it will look like a new fill.

@@ -6,7 +6,8 @@ use tradinx::store::{Lease, Saved, StoreError};
 use tradinx_core::{
     AccountId, Book, Carried, Copy, CopyKind, CopyState, ExitTry, Exiting, Expiry, Fill, Follower,
     FollowerState, Held, InDoubt, InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey,
-    Product, Refused, Setup, SetupState, Share, Side, Size, SkipReason, Step, StillHeld, Waiting,
+    Product, Refused, SeenClose, Setup, SetupState, Share, Side, Size, SkipReason, Step, StillHeld,
+    Waiting,
 };
 
 use crate::mongo::TestDb;
@@ -186,6 +187,12 @@ pub fn full_book(setup_id: &str) -> Book {
             instrument: InstrumentId("I1".to_string()),
             last_day: now().date_naive(),
             is_over: true,
+        }],
+        closes: vec![SeenClose {
+            instrument: InstrumentId("I1".to_string()),
+            day: now().date_naive(),
+            close: dec!(101.05),
+            before: Some(dec!(99.95)),
         }],
     }
 }

@@ -2,13 +2,13 @@
 //! now. It is worked out before each update of the lead is counted, and once a
 //! second, so nothing depends on the moment at which a day begins.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use tradinx_core::{
-    start_day, with_closes, with_expired, with_expiry, with_multiplier, AccountId, Book, Held,
-    InstrumentId,
+    is_new_close, start_day, with_close_seen, with_closes, with_expired, with_expiry,
+    with_multiplier, AccountId, Book, Held, InstrumentId,
 };
 
 use super::super::hours::has_opened;
@@ -21,8 +21,9 @@ use crate::india;
 #[derive(Clone, Debug, Default)]
 pub struct Contracts {
     pub last_days: Vec<(InstrumentId, NaiveDate)>,
-    /// The previous closes that came with a price of today's market.
-    pub closes: Prices,
+    /// The previous closes, each with the day whose market the price that it came
+    /// with is from.
+    pub closes: BTreeMap<InstrumentId, (NaiveDate, Decimal)>,
     /// The last prices of a day before today, as far as they are known.
     pub last_prices: Prices,
     /// Those whose market has opened today.
@@ -40,20 +41,31 @@ pub fn book_of_today(book: &Book, contracts: &Contracts, today: NaiveDate) -> Bo
     let known = last_days.fold(rest, |book, (instrument, last_day)| {
         with_expiry(&book, instrument, *last_day, today)
     });
-    let held = with_expired(&known, today);
-    let started = with_day(&held, contracts, today);
+    let closes = contracts.closes.iter();
+    let seen = closes.fold(known, |book, (instrument, (day, close))| {
+        with_close_seen(&book, instrument, *day, *close)
+    });
+    let held = with_expired(&seen, today);
+    let closes = &new_closes(&held, contracts, today);
+    let started = with_day(&held, closes, &contracts.last_prices, today);
     let factors = contracts.multipliers.iter();
     let priced = factors.fold(started, |book, (account, id, factor)| {
         with_multiplier(&book, account, id, *factor)
     });
-    with_closes(&priced, &contracts.closes, &contracts.opened)
+    with_closes(&priced, closes, &contracts.opened)
+}
+
+/// Without those that a feed has kept from an earlier day.
+fn new_closes(book: &Book, contracts: &Contracts, today: NaiveDate) -> Prices {
+    let closes = contracts.closes.iter();
+    let new = closes.filter(|(id, (_, close))| is_new_close(book, id, *close, today));
+    new.map(|(id, (_, close))| (id.clone(), *close)).collect()
 }
 
 /// A row of which no price is known stays on its day. Otherwise it would count
 /// from what it has cost, and an old loss would be one of today as soon as a
 /// price comes.
-fn with_day(book: &Book, contracts: &Contracts, today: NaiveDate) -> Book {
-    let (closes, last_prices) = (&contracts.closes, &contracts.last_prices);
+fn with_day(book: &Book, closes: &Prices, last_prices: &Prices, today: NaiveDate) -> Book {
     let is_known = |row: &Held| {
         let instrument = &row.key.instrument;
         closes.contains_key(instrument) || last_prices.contains_key(instrument)
@@ -108,16 +120,20 @@ pub fn contracts_of(ctx: &Ctx, book: &Book) -> Contracts {
         let factor = ctx.known.known_multiplier(account, instrument)?;
         Some((account.clone(), instrument.clone(), factor))
     };
-    let today = india::day(now);
     // A price from before the opening can still come with the close before.
-    let is_of_today = |id: &InstrumentId, at: DateTime<Utc>| {
-        let is_from_the_market = || has_opened(market_seldom(ctx, id).as_ref(), at);
-        all.contains(id) && india::day(at) == today && is_from_the_market()
+    let day_of = |id: &InstrumentId, at: DateTime<Utc>| {
+        let is_from_the_market = has_opened(market_seldom(ctx, id).as_ref(), at);
+        let days_ago = Days::new(u64::from(!is_from_the_market));
+        india::day(at) - days_ago
     };
+    let closes = all.iter().filter_map(|id| {
+        let (at, close) = quotes.close(id)?;
+        Some((id.clone(), (day_of(id, at), close)))
+    });
     Contracts {
         last_days,
-        closes: quotes.closes(is_of_today),
-        last_prices: quotes.before(today),
+        closes: closes.collect(),
+        last_prices: quotes.before(india::day(now)),
         opened: opened.collect(),
         multipliers: held().filter_map(factor).collect(),
     }
@@ -141,7 +157,6 @@ fn instruments(book: &Book) -> BTreeSet<InstrumentId> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::Days;
     use rust_decimal_macros::dec;
     use tradinx_core::{day_pnl, is_over};
 
@@ -210,7 +225,7 @@ mod tests {
     #[test]
     fn a_close_counts_until_the_market_has_opened() {
         let with = |close, opened: &[&str]| Contracts {
-            closes: [(id("I1"), close)].into(),
+            closes: [(id("I1"), (monday(), close))].into(),
             opened: opened.iter().map(|name| id(name)).collect(),
             ..known()
         };
@@ -220,7 +235,7 @@ mod tests {
         assert_eq!(result(&second, &known(), monday()), dec!(-10));
 
         let late = book_of_today(&second, &with(dec!(110), &["I1"]), monday());
-        assert_eq!(late, second);
+        assert_eq!(late.held, second.held);
     }
 
     /// Its account was away, and a price of Friday comes later.
@@ -298,7 +313,7 @@ mod tests {
     fn the_second_time_changes_nothing() {
         let contracts = Contracts {
             last_days: vec![(id("I1"), friday()), (id("I2"), friday() + Days::new(9))],
-            closes: [(id("I2"), dec!(97))].into(),
+            closes: [(id("I2"), (monday(), dec!(97)))].into(),
             multipliers: vec![(AccountId("F1".into()), id("I2"), dec!(2))],
             ..known()
         };

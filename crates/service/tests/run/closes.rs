@@ -190,3 +190,91 @@ async fn units_sold_before_the_first_price_count_from_the_right_close() {
 
     until_paused(&house, "S1", "F1").await;
 }
+
+/// What the service does between Friday and the first price of Monday.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Down {
+    Never,
+    /// It starts again before the opening.
+    OverNight,
+    /// It hears the first price of Monday only at its start.
+    OverTheOpening,
+}
+
+/// Monday, 10:00. The first price has come with the close of Thursday, which no
+/// feed has cleared.
+async fn with_a_kept_close(name: &str, thursday: Decimal, price: Decimal, down: Down) -> Monday {
+    let (house, service) = on_friday(&format!("{name}_{down:?}"), thursday).await;
+    let running = match down {
+        Down::Never => {
+            on_monday(&house).await;
+            at_ten(&house).await;
+            house.price(price);
+            service
+        }
+        Down::OverNight => {
+            house.until_tomorrow().await;
+            service.stop().await;
+            house.world.time.pass(2 * DAY + 8 * HOUR + 30 * MINUTE);
+            let service = house.start().await;
+            in_charge(&service).await;
+            house.looked_at().await;
+            at_ten(&house).await;
+            house.price(price);
+            service
+        }
+        Down::OverTheOpening => {
+            service.stop().await;
+            house.world.time.pass(2 * DAY + 10 * HOUR + 10 * MINUTE);
+            house.price(price);
+            let service = house.start().await;
+            in_charge(&service).await;
+            service
+        }
+    };
+    house.looked_at().await;
+    (house, running)
+}
+
+type Monday = (House, Service);
+const ALL: [Down; 3] = [Down::Never, Down::OverNight, Down::OverTheOpening];
+
+/// Some feeds send a price without a close, and the one of an earlier day stays.
+#[tokio::test]
+async fn nobody_is_stopped_for_an_old_close_that_comes_with_a_new_price() {
+    for down in ALL {
+        let monday = with_a_kept_close("kept_high", dec!(115), dec!(101), down);
+        let (house, mut service) = monday.await;
+        assert_eq!(
+            (state(&house).await, base(&house).await),
+            (FollowerState::On, dec!(101)),
+            "{down:?}"
+        );
+
+        // The right one comes with a later price.
+        house.fake().first_price(INSTRUMENT, dec!(101), dec!(102));
+
+        house.looked_at().await;
+        assert_eq!(
+            (state(&house).await, base(&house).await),
+            (FollowerState::On, dec!(102)),
+            "{down:?}"
+        );
+        let told = service.told();
+        assert!(!told.contains(&AlertKind::DailyLoss), "{told:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_loss_is_seen_although_an_old_close_comes_with_a_new_price() {
+    for down in ALL {
+        let monday = with_a_kept_close("kept_low", dec!(90), dec!(86), down);
+        let (house, _service) = monday.await;
+        // Without the last price of Friday there is nothing to compare with.
+        if down == Down::OverTheOpening {
+            assert_eq!(state(&house).await, FollowerState::On);
+            house.fake().first_price(INSTRUMENT, dec!(86), dec!(101));
+        }
+        until_paused(&house, "S1", "F1").await;
+    }
+}

@@ -92,18 +92,11 @@ impl Quotes {
         before.collect()
     }
 
-    /// The previous closes, except those that came with a price for which
-    /// `is_of_today` is false. Until the first price of a day, Cirrus sends the
-    /// close that came with the last one before.
-    pub fn closes(&self, is_of_today: impl Fn(&InstrumentId, DateTime<Utc>) -> bool) -> Prices {
+    /// The previous close, and the time of the price that it came with. Until the
+    /// first price of a day, Cirrus sends the one that came with the last before.
+    pub fn close(&self, of: &InstrumentId) -> Option<(DateTime<Utc>, Decimal)> {
         let inner = self.inner();
-        let of_today = inner
-            .closes
-            .iter()
-            .filter(|(id, close)| is_of_today(id, close.at));
-        of_today
-            .map(|(id, close)| (id.clone(), close.price))
-            .collect()
+        inner.closes.get(of).map(|close| (close.at, close.price))
     }
 
     /// The last day of this contract, as far as it is known.
@@ -172,10 +165,6 @@ mod tests {
         InstrumentId(name.into())
     }
 
-    fn all(_: &InstrumentId, _: DateTime<Utc>) -> bool {
-        true
-    }
-
     #[test]
     fn a_price_stays_until_there_is_another_one() {
         let quotes = Quotes::default();
@@ -220,15 +209,13 @@ mod tests {
     fn a_close_is_as_old_as_the_price_that_it_came_with() {
         let quotes = Quotes::default();
         quotes.take(&[row("I1", (101.0, 115.0), Some(friday()))], monday());
-        let of_monday = |_: &InstrumentId, at| india::day(at) == india::day(monday());
-        assert_eq!(quotes.closes(of_monday), Prices::new());
-        assert_eq!(quotes.closes(all), [(id("I1"), dec!(115))].into());
+        assert_eq!(quotes.close(&id("I1")), Some((friday(), dec!(115))));
 
         quotes.take(&[row("I1", (99.0, 101.0), Some(monday()))], monday());
         // Of another account, for which Cirrus has not read the price again.
         quotes.take(&[row("I1", (101.0, 115.0), Some(friday()))], monday());
 
-        assert_eq!(quotes.closes(of_monday), [(id("I1"), dec!(101))].into());
+        assert_eq!(quotes.close(&id("I1")), Some((monday(), dec!(101))));
     }
 
     /// Some feeds send the time of India as if it were UTC.
@@ -238,7 +225,7 @@ mod tests {
         for at in [None, Some(far_ahead)] {
             let quotes = Quotes::default();
             quotes.take(&[row("I1", (101.0, 115.0), at)], friday());
-            assert_eq!(quotes.closes(all), Prices::new());
+            assert_eq!(quotes.close(&id("I1")), None);
             assert_eq!(quotes.last(), [(id("I1"), dec!(101))].into());
         }
     }
