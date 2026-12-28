@@ -14,7 +14,9 @@ use super::after_all::search_settled;
 use super::finish::with_next;
 use super::progress::{is_counted, is_of, is_same_order, names_of, progress, updated, Progress};
 use super::run::start_exit;
-use super::still_open::{ended_unheard, filled_since, in_steps, still_open, told, unheard};
+use super::still_open::{
+    ended_unheard, filled_since, in_steps, maybe_too_many, still_open, told, unheard,
+};
 use super::told::over;
 use crate::alerts::{AlertChanges, AlertKind, Cause};
 use crate::india;
@@ -207,7 +209,7 @@ async fn without_book(
     Ok(News {
         copy: Copy {
             closed_too_many: before.closed_too_many + late.beyond,
-            maybe_too_many: before.maybe_too_many + unclear,
+            maybe_too_many: maybe_too_many(before, unclear, held),
             ..late.copy
         },
         book: None,

@@ -152,7 +152,7 @@ async fn units_that_were_closed_and_those_that_may_have_been_are_told_apart() {
 }
 
 /// Nobody knows when 75 units of the order have filled, and of the other 75
-/// nobody hears whether they have.
+/// nobody hears whether they have. The same 75 units are held all the time.
 #[tokio::test]
 async fn units_that_were_unclear_before_midnight_are_still_told_after_it() {
     let (room, _) = partly_filled_unseen("unclear_unheard", 75).await;
@@ -164,5 +164,5 @@ async fn units_that_were_unclear_before_midnight_are_still_told_after_it() {
     room.desk.pass(14 * 3600).await;
     room.follow().await;
 
-    told_as_unclear(&room, 150).await;
+    told_as_unclear(&room, 75).await;
 }

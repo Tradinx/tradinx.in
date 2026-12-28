@@ -66,12 +66,20 @@ pub fn ended_unheard(before: &Copy, book: &Book) -> (Copy, AlertChanges) {
     // how many they were.
     let too_many = TooMany {
         certain: before.closed_too_many,
-        maybe: before.maybe_too_many + units,
+        maybe: maybe_too_many(before, units, held),
         are_uncounted: false,
     };
     let maybe = (units > 0).then(|| too_much(&after, too_many));
     let raised = alerts.raised.into_iter().chain(maybe).collect();
     (after, AlertChanges { raised, ..alerts })
+}
+
+/// Units that `before` may have closed too much, with `new` ones. The same held
+/// units can be meant each time, so all together are no more than are `held`.
+/// What was told before stays.
+pub fn maybe_too_many(before: &Copy, new: i64, held: i64) -> i64 {
+    let told = before.maybe_too_many;
+    (told + new).min(held.max(told))
 }
 
 fn last_heard(copy: &Copy, orders: &[OrderData]) -> Vec<StillOpen> {
