@@ -102,7 +102,12 @@ fn earlier(place: &Place<'_>, open: &[Alert]) -> Behind {
 ///
 /// Whatever comes off the alert is told: when the user has exited by hand what it
 /// names, the order has closed units of their own.
-pub fn of_units_beyond(exit: &Copy, (units, unclear): (i64, i64), open: &[Alert]) -> Vec<Alert> {
+pub fn of_units_beyond(
+    exit: &Copy,
+    (units, unclear): (i64, i64),
+    has_setup: bool,
+    open: &[Alert],
+) -> Vec<Alert> {
     let place = place(&exit.setup_id, &exit.follower, &exit.key);
     let earlier = earlier(&place, open);
     let told = earlier.due;
@@ -117,6 +122,7 @@ pub fn of_units_beyond(exit: &Copy, (units, unclear): (i64, i64), open: &[Alert]
         certain: exit.closed_too_many - units.min(told),
         maybe: exit.maybe_too_many,
         are_uncounted: units > told,
+        has_setup,
     };
     let is_over = units > told || unclear > 0;
     let over = is_over.then(|| too_much(exit, too_many));

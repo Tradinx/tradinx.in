@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
-use mongodb::bson::doc;
 use mongodb::bson::oid::ObjectId;
+use mongodb::bson::{doc, Document};
 use mongodb::ClientSession;
 use tradinx_core::{validate, Setup, SetupState};
 
@@ -129,6 +129,18 @@ impl Store {
             return Err(StoreError::Conflict.into());
         }
         Ok(())
+    }
+
+    /// Also true for one that cannot be read.
+    pub(super) async fn has_setup(
+        &self,
+        user: &str,
+        setup_id: &str,
+        session: &mut ClientSession,
+    ) -> Result<bool, Failure> {
+        let setups = self.setup_rows().clone_with_type::<Document>();
+        let find = setups.find_one(by_id(user, setup_id)).session(session);
+        Ok(find.await?.is_some())
     }
 
     pub(super) async fn setup_row(

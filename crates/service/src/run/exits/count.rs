@@ -257,6 +257,7 @@ fn news(ctx: &Ctx, before: &Copy, copy: Copy, book: &Book, setup: Option<&Setup>
         certain: copy.closed_too_many,
         maybe: copy.maybe_too_many,
         are_uncounted: false,
+        has_setup: setup.is_some(),
     };
     let raised = (too_many > 0).then(|| too_much(&copy, all));
     News {

@@ -2,7 +2,7 @@
 //! an order from before shows up, and sells units of their own.
 
 use tradinx::alerts::{AlertKind, Solved};
-use tradinx_core::{Copy, CopyState, Side};
+use tradinx_core::{Copy, CopyState, Setup, SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::endings::{begun_again, turned_on_again};
@@ -184,4 +184,21 @@ async fn a_sale_of_that_exit_is_told_when_its_alert_was_marked_as_done() {
 
     assert_eq!(room.position("F1"), 0);
     names(&room, AlertKind::LeftBehindClosed, 75).await;
+}
+
+/// There is no next exit once the setup is deleted.
+#[tokio::test]
+async fn nothing_is_said_of_a_next_exit_when_the_setup_is_gone() {
+    let (room, _) = left_behind("deleted", 75).await;
+    is_marked_as_done(&room, AlertKind::LeftBehind).await;
+    let off = |setup: &mut Setup| setup.state = SetupState::Off;
+    room.desk.change_setup(off).await;
+    let setup = room.desk.setup().await;
+    let store = &room.desk.ctx.store;
+    store.delete_setup(USER, &setup, true).await.unwrap();
+
+    fills(&room, 75).await;
+
+    let text = names(&room, AlertKind::ExitedTooMuch, 75).await;
+    assert!(!text.contains("next exit"), "{text}");
 }

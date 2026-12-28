@@ -76,7 +76,10 @@ impl Store {
                 exit,
                 units,
                 unclear,
-            } => of_units_beyond(exit, (units, unclear), &open),
+            } => {
+                let has_setup = self.has_setup(by.user, setup_id, session).await?;
+                of_units_beyond(exit, (units, unclear), has_setup, &open)
+            }
         };
         self.change_each(by.user, &changed, by.write, by.now, session)
             .await?;

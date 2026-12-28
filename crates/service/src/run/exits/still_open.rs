@@ -87,6 +87,8 @@ pub fn ended_unheard(
         certain: before.closed_too_many,
         maybe: maybe_too_many(before, units, held),
         are_uncounted: !is_of_this_book,
+        // Units are held, so it is there: the book of a deleted one is empty.
+        has_setup: true,
     };
     let maybe = (units > 0).then(|| too_much(&after, too_many));
     let raised = alerts.raised.into_iter().chain(maybe).collect();

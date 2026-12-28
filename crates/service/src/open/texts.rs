@@ -153,12 +153,14 @@ pub struct TooMany {
     /// True when the certain ones come off no book, so nothing knows that they
     /// are gone.
     pub are_uncounted: bool,
+    /// False once it is deleted. No exit follows then.
+    pub has_setup: bool,
 }
 
 /// One alert for all of them, also when they fill one after the other.
 pub fn too_much(exit: &Copy, units: TooMany) -> Alert {
     let (act, ..) = acts(exit);
-    let uncounted = units.certain > 0 && units.are_uncounted;
+    let uncounted = units.certain > 0 && units.are_uncounted && units.has_setup;
     let what = [
         Some(match units.certain {
             0 => "An old order of an exit has filled or may have filled.".to_string(),
@@ -167,7 +169,7 @@ pub fn too_much(exit: &Copy, units: TooMany) -> Alert {
         uncounted.then(|| {
             format!("The setup does not count them, so the next exit can {act} as many again.")
         }),
-        (units.maybe > 0).then(|| maybe_too_many(exit, units.maybe)),
+        (units.maybe > 0).then(|| maybe_too_many(exit, units)),
         Some("Compare that with the position in your broker's app.".to_string()),
     ];
     let what: Vec<String> = what.into_iter().flatten().collect();
@@ -202,13 +204,16 @@ fn closed_too_many(exit: &Copy, units: i64) -> String {
 }
 
 /// Nobody knows here how many of them are still held.
-fn maybe_too_many(exit: &Copy, units: i64) -> String {
+fn maybe_too_many(exit: &Copy, units: TooMany) -> String {
     let (_, done, before) = acts(exit);
+    let next = match units.has_setup {
+        true => format!(" Those that still count as held would be {done} again by the next exit."),
+        false => String::new(),
+    };
     format!(
         "{} may have been {done} by it that were {before} later, and nobody can say when they \
-         filled or whether they did. Those that still count as held would be {done} again by \
-         the next exit.",
-        units_at(&exit.follower, &exit.key, units)
+         filled or whether they did.{next}",
+        units_at(&exit.follower, &exit.key, units.maybe)
     )
 }
 

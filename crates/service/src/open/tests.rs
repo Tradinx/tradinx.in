@@ -223,7 +223,7 @@ fn units_that_the_lead_still_held_are_named_and_not_taken_by_a_late_order() {
             closed_too_many: units,
             ..exit()
         };
-        of_units_beyond(&exit, (units, 0), open)
+        of_units_beyond(&exit, (units, 0), true, open)
     };
     let kinds = |alerts: &[Alert]| alerts.iter().map(|alert| alert.kind).collect::<Vec<_>>();
     let part = beyond(50, &open);
@@ -338,7 +338,7 @@ fn a_late_order_takes_what_the_earlier_book_had_left() {
             maybe_too_many: unclear,
             ..settled.clone()
         };
-        of_units_beyond(&settled, (units, unclear), &open)
+        of_units_beyond(&settled, (units, unclear), true, &open)
     };
     let changed = |units| of(units, 0);
     let sold = |units| (LeftBehindClosed, Some("C1"), Some(units));
@@ -367,7 +367,7 @@ fn only_units_that_no_alert_had_named_were_closed_too_much() {
         maybe_too_many: 25,
         ..exit()
     };
-    let text = &of_units_beyond(&exit, (150, 25), &open)[2].text;
+    let text = &of_units_beyond(&exit, (150, 25), true, &open)[2].text;
     assert!(
         text.contains(" 75 units of I1 in account F were closed"),
         "{text}"
@@ -389,7 +389,7 @@ fn an_exit_that_buys_is_told_as_one() {
             maybe_too_many: unclear,
             ..exit()
         };
-        let mut alerts = of_units_beyond(&exit, (units, unclear), &[]);
+        let mut alerts = of_units_beyond(&exit, (units, unclear), true, &[]);
         alerts.remove(0).text
     };
     let maybe = told(0, 75);
@@ -460,8 +460,8 @@ fn what_a_late_order_has_closed_adds_up_and_no_book_ends_it() {
         ..exit()
     };
     let named = of_the_book_before(&owes(75), &[]);
-    let open = after(&named, &of_units_beyond(&exit, (25, 0), &named));
-    let open = after(&open, &of_units_beyond(&exit, (50, 0), &open));
+    let open = after(&named, &of_units_beyond(&exit, (25, 0), true, &named));
+    let open = after(&open, &of_units_beyond(&exit, (50, 0), true, &open));
 
     assert_eq!(summary(&open), [(LeftBehindClosed, Some("C1"), Some(75))]);
     let text = &open[0].text;
@@ -472,5 +472,20 @@ fn what_a_late_order_has_closed_adds_up_and_no_book_ends_it() {
         for alerts in [now, replaced] {
             assert!(alerts.contains(&open[0]), "{alerts:?}");
         }
+    }
+}
+
+#[test]
+fn no_next_exit_is_named_when_the_setup_is_gone() {
+    let exit = Copy {
+        closed_too_many: 75,
+        maybe_too_many: 25,
+        ..exit()
+    };
+    for (has_setup, times) in [(true, 2), (false, 0)] {
+        let told = of_units_beyond(&exit, (75, 25), has_setup, &[]).remove(0);
+        let named = told.text.matches("next exit").count();
+        assert_eq!(named, times, "{}", told.text);
+        assert!(told.text.contains(" 25 units of I1"), "{}", told.text);
     }
 }
