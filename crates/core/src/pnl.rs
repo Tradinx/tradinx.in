@@ -139,20 +139,6 @@ impl Held {
     }
 }
 
-/// The last prices after some news. A price of 0 or none is not known, and then
-/// the last one stays.
-pub fn with_prices(
-    known: &BTreeMap<InstrumentId, Decimal>,
-    news: &[(InstrumentId, Option<Decimal>)],
-) -> BTreeMap<InstrumentId, Decimal> {
-    let news = news.iter().filter_map(|(instrument, price)| {
-        let price = price.filter(|price| *price > Decimal::ZERO)?;
-        Some((instrument.clone(), price))
-    });
-    let known = known.iter().map(|(id, price)| (id.clone(), *price));
-    known.chain(news).collect()
-}
-
 /// `day_pnl` of every follower of the setup, for `Conditions` and
 /// `stop_for_loss`. `kept` is what `kept_today` gave when earlier books of today
 /// ended, also those of other setups.

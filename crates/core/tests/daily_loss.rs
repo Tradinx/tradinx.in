@@ -9,8 +9,8 @@ use common::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    check_state, day_pnls, resume, stop_for_loss, with_prices, AccountId, Follower, FollowerState,
-    InstrumentId, Setup, SetupState, Side, SkipReason,
+    check_state, day_pnls, resume, stop_for_loss, AccountId, Follower, FollowerState, InstrumentId,
+    Setup, SetupState, Side, SkipReason,
 };
 use FollowerState::{On, Paused, Stopped};
 
@@ -144,29 +144,6 @@ fn a_new_day_ends_no_pause_of_the_user() {
 
 fn instrument(id: &str) -> InstrumentId {
     InstrumentId(id.into())
-}
-
-#[test]
-fn a_price_that_is_not_known_leaves_the_last_one() {
-    let known = with_prices(
-        &BTreeMap::new(),
-        &[
-            (instrument("I1"), Some(dec!(100))),
-            (instrument("I2"), Some(dec!(50))),
-            (instrument("I3"), Some(dec!(20))),
-        ],
-    );
-
-    let news = [
-        (instrument("I1"), None),
-        (instrument("I2"), Some(dec!(0))),
-        (instrument("I3"), Some(dec!(21))),
-    ];
-    let after = with_prices(&known, &news);
-
-    let expected = [("I1", dec!(100)), ("I2", dec!(50)), ("I3", dec!(21))];
-    let expected = expected.map(|(id, price)| (instrument(id), price));
-    assert_eq!(after, BTreeMap::from(expected));
 }
 
 #[test]
