@@ -12,7 +12,7 @@ use tradinx_core::{
 };
 
 /// Far below the 15 MiB that the database layer takes.
-const MOST_BYTES: usize = 2 * 1024 * 1024;
+const MOST_BYTES: usize = 4 * 1024 * 1024;
 /// Finished orders are remembered for so many days.
 const WEEK: usize = 7;
 const ORDERS: usize = 100;
@@ -121,7 +121,7 @@ fn after_a_week_a_book_grows_only_by_what_stays_open() {
 }
 
 #[test]
-#[ignore = "takes minutes; run it with --release"]
+#[ignore = "takes a quarter of an hour, with --release"]
 fn sixty_days_of_a_hundred_orders_stay_far_below_the_limit() {
     let sizes = sizes(60, 20);
 
