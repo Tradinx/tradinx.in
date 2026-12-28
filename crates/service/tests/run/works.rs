@@ -230,7 +230,7 @@ async fn a_stop_that_the_user_marked_as_done_is_not_saved_again() {
 
     is_marked_as_done(&house, AlertKind::CopyingStopped).await;
 
-    house.pass(10).await;
+    house.looked_at().await;
     assert!(house.alert(AlertKind::CopyingStopped).await.is_none());
 }
 

@@ -26,10 +26,7 @@ pub(super) fn removals(open: &[&Alert]) -> Vec<Removal> {
 impl UserLoop {
     /// Also after a restart, which knows nothing of the time without a login.
     pub(super) async fn look_at_the_next_login(&mut self) {
-        if self.is_out || self.removals.is_empty() {
-            return;
-        }
-        if self.ctx.tokens.get(&self.ctx.user).await.is_err() {
+        if self.removals.is_empty() || self.ctx.tokens.get(&self.ctx.user).await.is_err() {
             return;
         }
         for (account, told) in self.removals.clone() {

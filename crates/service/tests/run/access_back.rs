@@ -2,12 +2,12 @@
 //! nothing exits what they have copied.
 
 use mongodb::bson::{doc, Document};
-use tradinx::alerts::AlertKind;
+use tradinx::alerts::{Alert, AlertKind};
 use tradinx::run::TurnOnError;
 use tradinx_core::{Setup, SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
-use crate::failing::two_setups;
+use crate::failing::{change_row, two_setups};
 use crate::house::*;
 use crate::unreadable::{is_marked_as_done, until_open};
 use crate::world::{DAY, USER};
@@ -108,6 +108,12 @@ async fn it_is_over_when_no_setup_that_is_off_holds_copied_units() {
         .await;
     let text = until_text(&house, BACK).await;
     assert!(text.contains("75 units of I1 in account F2"), "{text}");
+    // What the new book copies is exited again, so it is not named.
+    house.new_stream().await;
+    house.lead_of("L1", OTHER, Side::Buy, 75);
+    house.until_held("F1", 75).await;
+    house.looked_at().await;
+    assert_eq!(until_text(&house, BACK).await, text);
     let behind = house.until_alert(AlertKind::LeftBehind).await.alert.text;
     assert!(behind.contains("75 units of I1 in account F1"), "{behind}");
 
@@ -163,6 +169,57 @@ async fn an_access_that_is_removed_again_is_told_again() {
     assert_eq!(service.told(), [AlertKind::AccessRemoved]);
     house.world.logged_in(USER).await;
     until_text(&house, BACK).await;
+}
+
+/// An alert about one account says that it waits for the login, so it is over.
+#[tokio::test]
+async fn the_next_login_ends_what_was_told_about_one_account() {
+    let (house, _service) = two_setups("back_account").await;
+    remove(&house).await;
+    let of_all = house.alert(AlertKind::AccessRemoved).await.unwrap().alert;
+    let of_one = Alert {
+        account: Some(account("F1")),
+        ..of_all
+    };
+    house.store().raise_alert(USER, &of_one).await.unwrap();
+    let accounts = || async {
+        let open = house.alerts().await.into_iter();
+        let open = open.filter(|row| row.alert.kind == AlertKind::AccessRemoved);
+        open.map(|row| row.alert.account).collect::<Vec<_>>()
+    };
+    assert_eq!(accounts().await.len(), 2);
+
+    house.world.logged_in(USER).await;
+
+    house
+        .pass_until("it is still open", || async { accounts().await == [None] })
+        .await;
+}
+
+/// Only a login that works is told as one.
+#[tokio::test]
+async fn a_restart_without_a_login_is_not_told_as_one() {
+    let (house, service) = two_setups("back_not_yet").await;
+    remove(&house).await;
+    let told = house.alert(AlertKind::AccessRemoved).await;
+    service.stop().await;
+
+    let service = house.start().await;
+    in_charge(&service).await;
+
+    // Each look tells of a setup that cannot be read. By the second one the first
+    // is over.
+    for (id, looks) in [("S1", 1), ("S2", 2)] {
+        change_row(&house, "setups", id, doc! { "setup": "broken" }).await;
+        house
+            .pass_until("nobody looks", || async {
+                let open = house.alerts().await.into_iter();
+                let failed = open.filter(|row| row.alert.kind == AlertKind::CopyingFailed);
+                failed.count() == looks
+            })
+            .await;
+    }
+    assert_eq!(house.alert(AlertKind::AccessRemoved).await, told);
 }
 
 /// The service was not there for the login.

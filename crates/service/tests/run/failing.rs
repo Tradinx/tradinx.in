@@ -47,7 +47,7 @@ pub async fn until_told(house: &House, is_open: bool) {
         .await;
 }
 
-async fn change_row(house: &House, collection: &str, setup_id: &str, change: Document) {
+pub async fn change_row(house: &House, collection: &str, setup_id: &str, change: Document) {
     let rows = house.world.db.raw.collection::<Document>(collection);
     let filter = doc! { "setup_id": setup_id };
     let changed = rows.update_one(filter, doc! { "$set": change }).await;
@@ -490,7 +490,9 @@ async fn one_setup_that_cannot_be_turned_off_keeps_no_other_on() {
     house
         .pass_until("nobody says that the login works", || async {
             let alert = house.alert(AlertKind::AccessRemoved).await.unwrap();
-            alert.alert.text.contains("accepts the login again")
+            let text = alert.alert.text;
+            // S1 is on in the database, but it copies nothing either.
+            text.contains("accepts the login again") && text.contains("account F1")
         })
         .await;
     house.new_stream().await;
