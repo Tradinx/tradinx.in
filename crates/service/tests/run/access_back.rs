@@ -82,6 +82,9 @@ async fn units_that_are_still_open_stay_told_after_the_next_login() {
     let refused = refused.to_string();
     assert!(refused.contains("turn it on all the same"), "{refused}");
     house.answered(service.begin(true)).await.unwrap();
+    let behind = house.until_alert(AlertKind::LeftBehind).await.alert.text;
+    let done = "If you have exited them yourself already, only mark this as done.";
+    assert!(behind.contains(done), "{behind}");
     house.lead_of("L1", INSTRUMENT, Side::Buy, 75);
     copies(&house, 150, 75).await;
     house.lead_of("L1", INSTRUMENT, Side::Sell, 75);
