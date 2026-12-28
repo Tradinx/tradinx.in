@@ -9,6 +9,7 @@ use crate::endings::{begun_again, turned_on_again};
 use crate::lost::{never_placed, FORGOTTEN};
 use crate::owed::stop;
 use crate::room::*;
+use crate::unseen;
 
 /// The one open alert is of this kind and about so many units.
 async fn names(room: &Room, kind: AlertKind, units: i64) {
@@ -99,7 +100,9 @@ async fn units_that_were_written_off_are_not_named_by_a_later_book() {
         &[(Side::Buy, 150), (Side::Sell, 75), (Side::Sell, 75)],
     )
     .await;
-    assert!(room.alerts().await.is_empty());
+    // Only that its order may still be there, and no units.
+    assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
+    unseen::is_told(&room).await;
 
     room.desk.pass(FORGOTTEN).await;
     let lost = room.follow_until_known(&lost.id).await;

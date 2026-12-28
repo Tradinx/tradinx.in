@@ -10,7 +10,7 @@ use super::super::entries::save::Tries;
 use super::super::Ctx;
 use super::count::count_exit;
 use super::ending::{ended_in_book, ended_without_book, is_exiting, is_seen_as_now, Ending};
-use super::still_open::{others_open, told};
+use super::still_open::{others_that_can_fill, told};
 use super::told::at_the_end;
 use crate::alerts::AlertChanges;
 use crate::store::{CopyChange, StoreError};
@@ -53,10 +53,6 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
     // The last units can fill while it is given up.
     let is_done = copy.units > 0 && copy.filled_units >= copy.units;
     let ending = if is_done { &Ending::Done } else { ending };
-    let others = match ending.are_units_gone() {
-        true => others_open(ctx, copy).await?,
-        false => Vec::new(),
-    };
     let setup = ctx.store.setup(&ctx.user, &copy.setup_id).await?;
     let book = ctx.store.book(&ctx.user, &copy.setup_id).await?;
     // Another book knows nothing of this exit.
@@ -70,6 +66,10 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
         None => ended_without_book(copy, ending),
     };
     let is_write_off = book.is_some() && ending.are_units_gone();
+    let others = match ending.are_units_gone() {
+        true => others_that_can_fill(ctx, copy, is_write_off).await?,
+        false => Vec::new(),
+    };
     let (book, next) = match book {
         Some(book) => next_of(ctx, copy, ending, book, setup.as_ref()),
         None => (None, None),

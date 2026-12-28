@@ -7,6 +7,7 @@ use tradinx_fake_cirrus::{Behaviour, FakeInstrument, Settlement};
 
 use crate::desk::*;
 use crate::room::*;
+use crate::unseen;
 
 /// By then Cirrus has forgotten the key, and an order book that is read shows
 /// all that has come out of the request.
@@ -184,7 +185,7 @@ async fn units_that_were_written_off_are_not_counted_again() {
     room.by_hand("F1", Side::Sell, 75);
     room.sell("3", 75).await;
     assert_eq!(room.desk.held("F1").await, 0);
-    assert!(room.alerts().await.is_empty(), "nothing is open any more");
+    unseen::is_told(&room).await;
     let more = room.desk.lead("4", Side::Buy, 75).await;
     room.run(&more).await;
     room.tell().await;
@@ -196,6 +197,7 @@ async fn units_that_were_written_off_are_not_counted_again() {
 
     assert_eq!(end(&first), (CopyState::Copied, 75, 75));
     assert_eq!((room.desk.held("F1").await, room.position("F1")), (75, 75));
+    assert!(!room.alert_kinds().await.contains(&AlertKind::UnknownResult));
 }
 
 /// The lead turns to short and back. The sell of the follower for that was

@@ -17,26 +17,26 @@ use crate::room::*;
 /// Only said when no book has counted the units.
 const SELLS_AS_MANY_AGAIN: &str = "the next exit can sell as many again";
 
-fn refuse_cancels(room: &Room) {
+pub fn refuse_cancels(room: &Room) {
     let reason = "broker_rejected";
     (0..400).for_each(|_| room.fake().script(Behaviour::RefuseCancel { reason }));
 }
 
 /// The first order of this app that sells.
-fn old_order(room: &Room) -> FakeOrder {
+pub fn old_order(room: &Room) -> FakeOrder {
     let mut sells = room.sells("F1").into_iter();
     sells.find(|row| row.app.is_some()).unwrap()
 }
 
 /// The copied units are sold by hand, long enough ago for the broker to know.
-async fn sold_by_hand(room: &Room, units: i64) {
+pub async fn sold_by_hand(room: &Room, units: i64) {
     room.by_hand("F1", Side::Sell, units);
     room.tell().await;
     room.desk.pass(10).await;
 }
 
 /// The lead buys 75, which are copied, and the user buys 75 of their own.
-async fn both_buy(room: &Room) {
+pub async fn both_buy(room: &Room) {
     let bought = room.desk.lead("5", Side::Buy, 75).await;
     room.run(&bought).await;
     room.by_hand("F1", Side::Buy, 75);
@@ -45,7 +45,7 @@ async fn both_buy(room: &Room) {
     assert_eq!(room.desk.held("F1").await, 75);
 }
 
-async fn heard(room: &Room) {
+pub async fn heard(room: &Room) {
     room.tell().await;
     room.follow_for(3).await;
 }

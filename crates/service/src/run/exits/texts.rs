@@ -1,6 +1,6 @@
 //! What alerts say about exits.
 
-use tradinx_core::Copy;
+use tradinx_core::{Copy, Side};
 
 use super::super::texts::{alert, units_of};
 use crate::alerts::{Alert, AlertKind};
@@ -53,6 +53,22 @@ pub fn still_open(copy: &Copy, units: i64) -> Alert {
          account any more. It can still close {}, which would not be copied ones. It is \
          cancelled as soon as the broker allows that. Cancel it in your broker's app if you can.",
         units_of(copy, units)
+    );
+    alert(copy, AlertKind::UnknownResult, text)
+}
+
+/// Nobody knows whether this exit has placed an order, and the account had none
+/// of the copied units any more.
+pub fn unseen(copy: &Copy) -> Alert {
+    let what = match copy.side {
+        Side::Sell => "sell units that were bought since",
+        Side::Buy => "buy units that were sold since",
+    };
+    let text = format!(
+        "Nobody answered an exit of {} in account {}, and its order was not found. The units it \
+         was for are not in the account any more, so an order that is still open may still \
+         {what}. Look for it in your broker's app and cancel it there.",
+        copy.key.instrument.0, copy.follower.0
     );
     alert(copy, AlertKind::UnknownResult, text)
 }

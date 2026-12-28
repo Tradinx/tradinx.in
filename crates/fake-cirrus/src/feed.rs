@@ -107,6 +107,14 @@ impl FakeCirrus {
         });
     }
 
+    /// Another app has placed all orders without an app.
+    pub fn name_other_app(&self, app: &str) {
+        self.change(|world| {
+            let unnamed = world.orders.iter_mut().filter(|row| row.app.is_none());
+            unnamed.for_each(|row| row.app = Some(app.to_string()));
+        });
+    }
+
     /// Cirrus lists the orders that were left out.
     pub fn show_orders(&self) {
         self.show_some(usize::MAX);

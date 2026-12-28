@@ -107,14 +107,52 @@ pub fn in_steps(before: &Copy, after: Copy) -> Vec<Copy> {
     vec![first, after]
 }
 
+/// True when nobody knows whether the last try of a written off exit has placed
+/// an order, so one may rest at the broker unseen.
+fn is_unseen(copy: &Copy) -> bool {
+    let is_asked = copy.tries.last().is_some_and(|last| !last.is_answered);
+    copy.is_written_off && copy.state == CopyState::Unknown && is_asked
+}
+
 pub fn units_open(copy: &Copy) -> i64 {
     copy.still_open.iter().map(|order| order.open_units).sum()
 }
 
-/// The other exits of the position with an order that is open now, each as it is
-/// and as one that is written off. Read the order book before. Those that are
-/// written off already know their orders.
-pub async fn others_open(ctx: &Ctx, exit: &Copy) -> Others {
+/// The other exits of the position whose order can still fill, each as it is and
+/// as one that is written off: an order that is open now, and one that nobody
+/// has seen. Read the order book before. Those that are written off already know
+/// their orders.
+pub async fn others_that_can_fill(ctx: &Ctx, exit: &Copy, is_write_off: bool) -> Others {
+    let open = others_open(ctx, exit).await?;
+    // An exit of an earlier book speaks only for its own units.
+    let unseen = match is_write_off {
+        true => others_unseen(ctx, exit).await?,
+        false => Vec::new(),
+    };
+    let is_new = |(copy, _): &(Copy, Copy)| open.iter().all(|(other, _)| other.id != copy.id);
+    let unseen: Vec<(Copy, Copy)> = unseen.into_iter().filter(is_new).collect();
+    Ok(open.into_iter().chain(unseen).collect())
+}
+
+async fn others_unseen(ctx: &Ctx, exit: &Copy) -> Others {
+    let (store, now) = (&ctx.store, ctx.clock.now());
+    let watched = store.watched_copies(&ctx.user, &exit.follower, now);
+    let is_other = |copy: &Copy| {
+        matches!(copy.kind, CopyKind::Exit { .. })
+            && copy.id != exit.id
+            && copy.setup_id == exit.setup_id
+            && copy.key == exit.key
+            && !copy.is_written_off
+    };
+    let others = watched.await?.into_iter().filter(is_other);
+    let marked = others.map(|copy| {
+        let after = written_off(&copy, copy.still_open.clone());
+        (copy, after)
+    });
+    Ok(marked.filter(|(_, after)| is_unseen(after)).collect())
+}
+
+async fn others_open(ctx: &Ctx, exit: &Copy) -> Others {
     let (orders, now) = (ctx.known.orders(&exit.follower), ctx.clock.now());
     let like = orders.iter().filter(|row| is_same_order(exit, row));
     let names: Vec<&str> = like.flat_map(names_of).collect();
@@ -146,10 +184,12 @@ fn written_off(copy: &Copy, still_open: Vec<StillOpen>) -> Copy {
     }
 }
 
-/// What the user is told while such an order can fill. No save of a book ends
-/// it, because it is not about units that are copied.
+/// What the user is told while such an order can fill, or may be there. No save
+/// of a book ends it, because it is not about units that are copied.
 pub fn told(before: &Copy, after: &Copy) -> AlertChanges {
     let (was, is) = (units_open(before), units_open(after));
+    let can_fill = |copy: &Copy| units_open(copy) > 0 || is_unseen(copy);
+    let is_new = is != was || is_unseen(before) != is_unseen(after);
     let over = Solved {
         kinds: vec![AlertKind::UnknownResult],
         account: Some(after.follower.clone()),
@@ -158,9 +198,15 @@ pub fn told(before: &Copy, after: &Copy) -> AlertChanges {
         copy_id: Some(after.id.clone()),
     };
     AlertChanges {
-        solved: (was > 0 && is == 0).then_some(over).into_iter().collect(),
-        raised: (is > 0 && is != was)
-            .then(|| texts::still_open(after, is))
+        solved: (can_fill(before) && !can_fill(after))
+            .then_some(over)
+            .into_iter()
+            .collect(),
+        raised: (can_fill(after) && is_new)
+            .then(|| match is {
+                0 => texts::unseen(after),
+                _ => texts::still_open(after, is),
+            })
             .into_iter()
             .collect(),
     }

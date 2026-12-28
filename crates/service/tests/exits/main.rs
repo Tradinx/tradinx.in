@@ -33,6 +33,7 @@ mod still_open;
 mod stops;
 mod unclear;
 mod unheard;
+mod unseen;
 #[allow(dead_code)]
 #[path = "../login/world.rs"]
 mod world;
