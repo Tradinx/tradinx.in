@@ -2,13 +2,13 @@
 //! be made up for.
 
 use tradinx::alerts::AlertKind;
-use tradinx_core::SetupState;
+use tradinx_core::{Setup, SetupState};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::failing::{holds, two_setups, without_the_last_order};
 use crate::house::*;
 use crate::unreadable::{sold_while_nothing_works, told_as_missed, until_open};
-use crate::world::DAY;
+use crate::world::{DAY, USER};
 
 /// Whoever works from now on has connected after this call.
 async fn connected_anew(house: &House) {
@@ -139,10 +139,53 @@ async fn copying_is_not_said_to_work_while_the_access_is_gone() {
 
     // The next start with a login says nothing new.
     service.stop().await;
-    house.world.logged_in(crate::world::USER).await;
+    house.world.logged_in(USER).await;
     let mut service = house.start().await;
     house.pass(180).await;
     assert!(!service.told().contains(&AlertKind::CopyingStopped));
     let after = house.alert(AlertKind::CopyingStopped).await.unwrap().alert;
     assert_eq!(after, alert);
+}
+
+/// The database was away for so long that the alert was not saved either. The
+/// orders of L1 are not read yet, so it is saved now.
+#[tokio::test]
+async fn a_stop_that_was_not_saved_is_told_while_the_orders_of_a_lead_are_missing() {
+    let (house, service) = two_setups("not_saved").await;
+    house.change_account("L1", |row| row.status = "login_required");
+    let db = &house.world.db;
+    db.refuse_inserts("alerts", true).await;
+    house.world.time.break_off_always("UserLoop>::tick");
+    house
+        .pass_until("the task does not fail", || async {
+            service.runner.health().failing_users == 1
+        })
+        .await;
+    connected_anew(&house).await;
+    house.world.time.break_nothing_off();
+    db.refuse_inserts("alerts", false).await;
+
+    until_open(&house, AlertKind::CopyingStopped, true).await;
+
+    house.change_account("L1", |_| {});
+    until_open(&house, AlertKind::CopyingStopped, false).await;
+}
+
+/// The user has turned the setup off to exit something by hand, as the alert says.
+#[tokio::test]
+async fn a_stop_is_over_with_the_setups_off() {
+    let (house, _service) = two_setups("all_off").await;
+    house.world.time.break_off_always("UserLoop>::tick");
+    until_open(&house, AlertKind::CopyingStopped, true).await;
+    for id in ["S1", "S2"] {
+        let before = house.store().setup(USER, id).await.unwrap().unwrap();
+        let off = Setup {
+            state: SetupState::Off,
+            ..before.clone()
+        };
+        let changed = house.store().change_setup(USER, &before, &off).await;
+        changed.unwrap();
+    }
+    house.world.time.break_nothing_off();
+    until_open(&house, AlertKind::CopyingStopped, false).await;
 }

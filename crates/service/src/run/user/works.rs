@@ -28,11 +28,12 @@ impl UserLoop {
         if self.is_told_to_work || !is_working {
             return;
         }
-        let failures = &self.ctx.failures;
-        self.stopped_at = self.stopped_at.or(failures.failing_since());
-        failures.are_over();
+        self.stopped_at = self.stopped_at.or(self.ctx.failures.failing_since());
         match self.tell_that_it_works().await {
-            Ok(is_told) => self.is_told_to_work = is_told,
+            Ok(is_told) => {
+                self.ctx.failures.are_over();
+                self.is_told_to_work = is_told;
+            }
             Err(error) => tracing::error!(%error, "nobody was told that copying works again"),
         }
     }
@@ -56,6 +57,12 @@ impl UserLoop {
         let accounts = accounts_of(&setups, &books);
         if first.is_none_or(|at| india::day(at) == today) || accounts.is_empty() {
             if first.is_some() && !self.are_leads_heard(&setups, &books) {
+                // The failures are forgotten after this look. When the database was
+                // away, nothing else has saved them.
+                if told.is_none() && self.ctx.failures.is_failing() {
+                    let alert = texts::copying_stopped();
+                    store.raise_alert(user, &alert).await?;
+                }
                 return Ok(false);
             }
             let solved = Solved {
