@@ -184,7 +184,14 @@ pub async fn follow_still_open(
     let is_quiet =
         |exit: &&Copy| units_open(exit) == 0 && still_open(exit, &orders, now) == exit.still_open;
     for exit in exits.iter().filter(|exit| !is_quiet(exit)) {
-        let counted = count_exit(ctx, &exit.id).await?;
+        let counted = match count_exit(ctx, &exit.id).await {
+            Ok(counted) => counted,
+            Err(error) => {
+                // The orders of the others can still fill.
+                tracing::error!(copy = exit.id, %error, "an open order of an exit was not counted");
+                continue;
+            }
+        };
         if units_open(&counted.copy) > 0 && !counted.progress.open.is_empty() {
             cancel_all(ctx, &counted.copy, &counted.progress, cancel_wait(ctx)).await;
         }

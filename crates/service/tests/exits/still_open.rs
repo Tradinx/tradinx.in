@@ -2,6 +2,7 @@
 //! why it was empty, and what they fill then closes units that came later.
 
 use chrono::TimeDelta;
+use mongodb::bson::{doc, Document};
 use tradinx::alerts::AlertKind;
 use tradinx::run::exits::{follow_exits, run_copies};
 use tradinx_cirrus::OrderData;
@@ -160,7 +161,11 @@ async fn resting(name: &str) -> (Room, Copy) {
 
 /// The next exit finds the account empty.
 async fn found_empty(room: &Room) {
-    let exit = room.sell("3", 75).await.remove(0);
+    found_empty_by(room, "3").await;
+}
+
+async fn found_empty_by(room: &Room, number: &str) {
+    let exit = room.sell(number, 75).await.remove(0);
     assert_eq!(exit.reason, Some(SkipReason::AlreadyFlat));
     assert_eq!(room.desk.held("F1").await, 0);
 }
@@ -451,6 +456,42 @@ async fn open_orders_that_fit_several_lost_exits_are_told_too() {
 
     room.text_of(AlertKind::ExitedTooMuch).await;
     assert_eq!(room.desk.held("F1").await, 0);
+}
+
+/// The data of the first exit cannot be used. The order of the second is still
+/// cancelled.
+#[tokio::test]
+async fn an_exit_that_cannot_be_counted_holds_up_no_other() {
+    let room = Room::holding("rests_broken", &["F1"], 225).await;
+    room.desk.pass(10).await;
+    refuse_cancels(&room);
+    let mut lost = Vec::new();
+    for number in ["2", "3"] {
+        room.fake().script(Behaviour::RestUnfilled);
+        lost.push(room.sell(number, 75).await.remove(0));
+        room.desk.pass(10).await;
+    }
+    sold_by_hand(&room, 225).await;
+    found_empty_by(&room, "4").await;
+    let orders = lost.iter().map(|copy| copy.tries[0].order_tags[0].clone());
+    let orders: Vec<String> = orders.collect();
+    let copies = room.desk.world.db.raw.collection::<Document>("copies");
+    let first = doc! { "copy.id": &lost[0].id };
+    let gone = doc! { "$set": { "copy.setup_id": "gone" } };
+    copies.update_one(first, gone).await.unwrap();
+    room.fake().fill(&orders[0], 25);
+    room.tell().await;
+    room.desk.pass(60).await;
+    let rows = room.sells("F1").into_iter();
+    let second = rows.filter(|row| row.order_tag == orders[1]);
+    let second = second.map(|row| row.order_id.unwrap()).next().unwrap();
+    let path = format!("/v1/orders/{second}");
+    let asked = || room.desk.requests_to("DELETE", &path).len();
+    let before = asked();
+
+    room.follow_for(3).await;
+
+    assert!(asked() > before, "nobody cancels the second order");
 }
 
 /// Nobody has seen the order while it was open. The rest of it fills after the
