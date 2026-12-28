@@ -16,8 +16,9 @@ use chrono::{DateTime, Utc};
 use crate::book::{Book, Held, LeadOrder};
 use crate::catch_up::exit;
 use crate::copy::Copy;
+use crate::doubt::units_in_doubt;
 use crate::exit::Share;
-use crate::held::{shares_left, shares_sum, without_shares};
+use crate::held::{shares_left, shares_sum, units_against, without_shares};
 use crate::layers::{closed, with_own};
 use crate::lot_due::units_with_lot;
 use crate::step::{has_left, with_exit};
@@ -216,6 +217,9 @@ pub(crate) fn by_hand_against(
 }
 
 /// Those that an order of `side` may close now, because they are not in doubt.
+///
+/// An exit of the rules in doubt is for units that they hold. When a late order
+/// has closed those, it may have sold some of these instead.
 pub(crate) fn closable_by_hand(
     book: &Book,
     account: &AccountId,
@@ -225,5 +229,7 @@ pub(crate) fn closable_by_hand(
     let lost = book.lost_by_hand(account, key);
     let lost = lost.filter(|lost| lost.side == side);
     let doubted: i64 = lost.map(|lost| lost.units).sum();
-    (by_hand_against(book, account, key, side) - doubted).max(0)
+    let held = units_against(book, account, key, side);
+    let others = (units_in_doubt(book, account, key, side) - held).max(0);
+    (by_hand_against(book, account, key, side) - doubted - others).max(0)
 }

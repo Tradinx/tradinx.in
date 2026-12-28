@@ -306,6 +306,34 @@ fn units_of_a_lost_exit_by_hand_are_not_taken_off_twice() {
     assert_eq!(parts(&seen), (4, 3));
 }
 
+/// The first "Exit now" had ended and fills 4 after all, which the book takes
+/// from the other list. The lost exit was for those, so it may have sold 4 of
+/// the units that are left.
+#[test]
+fn units_that_a_lost_exit_may_have_sold_instead_are_not_offered() {
+    let sold = step(&both_hold(), &one_to_one(), &order("B", Sell, 4));
+    let (planned, units) = plan_exit(&sold.book, &sold.copies[0]);
+    let lost = Copy {
+        units,
+        ..sold.copies[0].clone()
+    };
+    let book = taken(&on_exit_unknown(&planned, &lost), 0);
+    let (book, exit) = pressed(&book, "hand");
+    let book = fill(&on_exit_failed(&book, &exit), &exit, 4);
+    assert_eq!(parts(&book), (0, 6));
+
+    let (book, exit) = pressed(&book, "again");
+
+    assert_eq!((exit.units, units_due(&book, &exit)), (2, 2));
+    let book = on_copy_ended(&fill(&book, &exit, 2), &exit.id);
+    assert!(press(&book).is_none());
+    // It had not sold them, so the user can exit the rest.
+    let (_, exit) = press(&on_exit_failed(&book, &lost)).unwrap();
+    assert_eq!(units_due(&on_exit_failed(&book, &lost), &exit), 0);
+    let (_, exit) = pressed(&on_exit_failed(&book, &lost), "rest");
+    assert_eq!(exit.units, 4);
+}
+
 /// A lost exit that buys can't be why units are missing that were bought.
 #[test]
 fn a_lost_exit_of_the_other_side_does_not_explain_what_is_missing() {

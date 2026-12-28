@@ -64,9 +64,13 @@ impl Aside {
         (-self.units * side.sign()).max(0)
     }
 
-    fn free(&self) -> i64 {
-        let lost: i64 = self.lost.iter().map(|(_, units)| *units).sum();
-        (self.units.abs() - lost).max(0)
+    /// `others` may be sold by exits of the rules.
+    fn free(&self, others: i64) -> i64 {
+        (self.units.abs() - self.lost_units() - others).max(0)
+    }
+
+    fn lost_units(&self) -> i64 {
+        self.lost.iter().map(|(_, units)| *units).sum()
     }
 
     pub fn close(&mut self, units: i64) {
@@ -100,6 +104,13 @@ impl Aside {
 /// So many tenths of the units, in whole lots.
 pub fn part(units: i64, tenths: i64) -> i64 {
     units / LOT * tenths / 10 * LOT
+}
+
+fn closing(units: i64) -> Side {
+    match units > 0 {
+        true => Side::Sell,
+        false => Side::Buy,
+    }
 }
 
 pub fn is_by_hand(copy: &Copy) -> bool {
@@ -195,8 +206,9 @@ impl World {
         self.names += 1;
         let id = format!("{ID}{}", self.names);
         let given = exit_by_hand(&self.book, &account(at.0), &key(at.1), &id, now());
+        let others = self.doubt_beyond(at);
         let aside = self.asides.get_mut(&at).unwrap();
-        let is_expected = aside.exit.is_none() && aside.free() > 0;
+        let is_expected = aside.exit.is_none() && aside.free(others) > 0;
         prop_assert_eq!(given.is_some(), is_expected);
         if let Some((book, copy)) = given {
             prop_assert!(aside.against(copy.side) > 0);
@@ -249,6 +261,13 @@ impl World {
             let adds = exit.side.sign() * self.copied[&at] > 0;
             place(exit) == at && adds && self.is_in_doubt(exit)
         })
+    }
+
+    /// Units that lost exits of the rules may have sold, beyond those that the
+    /// rules hold.
+    fn doubt_beyond(&self, at: Place) -> i64 {
+        let side = closing(self.asides[&at].units);
+        self.positions[&at].doubt_beyond(side)
     }
 
     /// All units of exits that are on their way or lost.
@@ -311,7 +330,11 @@ impl World {
         if self.missing(at) == 0 && !self.positions[&at].is_open_to_doubt() {
             // A late fill can have closed some of its units, so it is asked again.
             let units = exit.units.min(units_due(&self.book, exit));
-            prop_assert!(units <= there, "{units} of {there} at {at:?}");
+            // The rules do not wait for an exit by hand that is in doubt.
+            let aside = &self.asides[&at];
+            let doubted = (aside.lost_units() - aside.units.abs()).max(0);
+            let doubted = if is_by_hand(exit) { 0 } else { doubted };
+            prop_assert!(units <= there + doubted, "{units} of {there} at {at:?}");
         }
         let (fate, filled) = match fate {
             Fate::Fills if there == 0 => (Fate::Gone, 0),
@@ -395,9 +418,10 @@ impl World {
     /// The exit is worked out just before it is sent, also for a follower that
     /// is stopped.
     pub fn work_out_by_hand(&mut self, exit: Copy) -> Checked {
+        let others = self.doubt_beyond(place(&exit));
         let aside = self.asides.get_mut(&place(&exit)).unwrap();
         let (book, units) = plan_exit(&self.book, &exit);
-        prop_assert_eq!(units, aside.free());
+        prop_assert_eq!(units, aside.free(others));
         if units == 0 {
             aside.exit = None;
             self.book = on_exit_dropped(&book, &exit);

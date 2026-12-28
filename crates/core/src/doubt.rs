@@ -102,7 +102,13 @@ pub fn closable(book: &Book, account: &AccountId, key: &PositionKey, side: Side)
     (held - units_in_doubt(book, account, key, side)).max(0)
 }
 
-fn units_in_doubt(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> i64 {
+/// Of the exits of the rules.
+pub(crate) fn units_in_doubt(
+    book: &Book,
+    account: &AccountId,
+    key: &PositionKey,
+    side: Side,
+) -> i64 {
     let rows = book.in_doubt.iter().filter(|row| !row.is_by_hand);
     let own = rows.filter(|row| row.side == side && row.account == *account && row.key == *key);
     own.map(|row| row.units).sum()

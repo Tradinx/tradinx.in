@@ -194,6 +194,13 @@ impl Position {
         (-self.net * side.sign()).max(0)
     }
 
+    /// Units of lost exits of `side`, without those that are held.
+    pub fn doubt_beyond(&self, side: Side) -> i64 {
+        let lost = self.lost.iter().filter(|lost| lost.side == side);
+        let lost: i64 = lost.map(|lost| lost.units).sum();
+        (lost - self.against(side)).max(0)
+    }
+
     fn due(&self) -> i64 {
         self.due.iter().map(|due| due.units).sum()
     }
