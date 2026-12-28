@@ -6,6 +6,7 @@ use std::time::Duration;
 use tradinx_cirrus::{CirrusError, ExitOrder};
 use tradinx_core::{Copy, ExitTry};
 
+use super::super::entries::count::book_of;
 use super::super::hours::{is_open, Market, Purpose};
 use super::super::ids::exit_key;
 use super::super::known::has_passed;
@@ -13,6 +14,7 @@ use super::super::login::Login;
 use super::super::market::market_by_now;
 use super::super::Ctx;
 use super::answer::{asked, Asked, Refusal};
+use super::ending::{is_exiting, why_dropped};
 use super::position::may_be_turned;
 use super::progress::is_still_due;
 use super::search::tags_like;
@@ -70,7 +72,11 @@ impl Request<'_> {
                 Err(error) => return Ok(self.refused(without_login(error))),
             };
             market = market_by_now(ctx, &copy.key.instrument, market).await;
+            let is_dropped = self.is_dropped().await?;
             ctx.store.check_lease(&ctx.lease).await?;
+            if is_dropped {
+                return Ok(self.refused(Refusal::not_certain()));
+            }
             if let Some(refusal) = self.last_look(last, market.as_ref()) {
                 return Ok(self.refused(refusal));
             }
@@ -90,6 +96,16 @@ impl Request<'_> {
             }
         }
         Ok(asked(copy, Err(CirrusError::Unauthorized), self.is_repeat))
+    }
+
+    /// True once the follower gets this exit no more. The user is told to turn the
+    /// setup off before they exit anything by hand, so from then on no request may
+    /// leave, whatever became of the ones before. A new book knows no old exit.
+    async fn is_dropped(&self) -> Result<bool, StoreError> {
+        let (ctx, copy) = (self.ctx, self.copy);
+        let setup = ctx.store.setup(&ctx.user, &copy.setup_id);
+        let (setup, book) = tokio::try_join!(setup, book_of(ctx, copy))?;
+        Ok(why_dropped(copy, setup.as_ref()).is_some() || !is_exiting(&book, copy))
     }
 
     /// Why it does not leave now. Nothing is waited for here.

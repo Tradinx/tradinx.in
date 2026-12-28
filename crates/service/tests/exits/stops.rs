@@ -6,7 +6,7 @@ use std::time::Duration;
 use mongodb::bson::doc;
 use tradinx::alerts::AlertKind;
 use tradinx::run::exits::run_copies;
-use tradinx_core::{Copy, CopyState, ExitTry, Side, SkipReason};
+use tradinx_core::{Copy, CopyState, ExitTry, Setup, SetupState, Side, SkipReason};
 use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::endings::turned_on_again;
@@ -199,4 +199,30 @@ async fn a_number_that_the_broker_uses_again_is_another_order() {
 
     let old = room.desk.copy(&old.id).await;
     assert_eq!(old.filled_units, 0, "today's order is not from yesterday");
+}
+
+/// Cirrus wants a new token for the request, and meanwhile the user turns the
+/// setup off to exit the units by hand.
+#[tokio::test]
+async fn an_exit_does_not_leave_once_the_setup_is_off() {
+    let room = Room::holding("off_in_time", &["F1"], 75).await;
+    let token = room.desk.world.newest_access();
+    room.fake().revoke_token(&token);
+    let gate = Gate::new();
+    room.fake().script(Behaviour::HoldTokens(gate.clone()));
+    let copies = room.desk.lead("2", Side::Sell, 75).await;
+    room.desk.renew_lease().await;
+    let running = run_copies(&room.desk.ctx, &copies);
+    gate.reached().await;
+
+    let off = |setup: &mut Setup| setup.state = SetupState::Off;
+    room.desk.change_setup(off).await;
+    gate.open();
+    let ended = in_time(running).await;
+
+    assert_eq!(attempts(&room.exits()), ["x0"; 2], "only the refused ones");
+    assert_eq!(ended[0].reason, Some(SkipReason::SetupPaused));
+    assert_eq!((room.position("F1"), room.desk.held("F1").await), (75, 75));
+    let text = room.text_of(AlertKind::ExitNeeded).await;
+    assert!(text.contains("nothing exits them now"), "{text}");
 }
