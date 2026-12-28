@@ -6,6 +6,7 @@ mod alerts;
 mod books;
 mod connections;
 mod copies;
+mod deleting;
 mod error;
 mod found;
 mod lease;

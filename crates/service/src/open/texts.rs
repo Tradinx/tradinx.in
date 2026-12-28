@@ -101,7 +101,7 @@ impl Place<'_> {
             ),
         };
         let text = format!(
-            "The setup was turned off and on again before everything was exited. {open}, and \
+            "The setup was turned on again or deleted before everything was exited. {open}, and \
              nothing exits them, because the setup does not know them any more. Check the \
              position in your broker's app and exit them there if you do not want them."
         );
@@ -112,7 +112,7 @@ impl Place<'_> {
     /// The same of an exit that nobody knows the end of.
     pub(super) fn behind_in_doubt(&self, copy_id: &str, units: i64) -> Alert {
         let text = format!(
-            "The setup was turned off and on again, and nobody knows what became of an exit from \
+            "The setup was turned on again or deleted, and nobody knows what became of an exit from \
              before. {} may still be open, and nothing exits them. Check the position in your \
              broker's app and exit them there if they are open and you do not want them.",
             self.units(units)

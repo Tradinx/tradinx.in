@@ -3,6 +3,7 @@
 mod alerts;
 mod books;
 mod copies;
+mod deleting;
 mod failures;
 mod lease;
 mod mongo;

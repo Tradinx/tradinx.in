@@ -1,4 +1,4 @@
-//! Units that a setup held before it was turned on again. The book of now does
+//! Units that a setup held before it was turned on again or deleted. The book of now does
 //! not know them, so the alerts and the exits themselves are all there is.
 
 use tradinx_core::{Book, Copy, CopyState};
@@ -38,6 +38,16 @@ pub fn of_the_book_before(before: &Book, open: &[Alert]) -> Vec<Alert> {
         .iter()
         .filter(|alert| alert.kind != AlertKind::LeftBehind);
     ended.map(Alert::ended).chain(behind).collect()
+}
+
+/// Nobody copies the lead for these followers any more, so all that they hold is
+/// open, also what the lead still holds.
+pub fn of_a_deleted_setup(last: &Book, open: &[Alert]) -> Vec<Alert> {
+    let without_the_lead = Book {
+        lead_net: Vec::new(),
+        ..last.clone()
+    };
+    of_the_book_before(&without_the_lead, open)
 }
 
 /// The units that an open alert names already.

@@ -45,8 +45,8 @@ pub enum AlertKind {
     /// An order of an exit that was lost has shown up, and it closed more than
     /// was copied.
     ExitedTooMuch,
-    /// Copied units may still be open from before the setup was turned on again.
-    /// It does not know them any more, so nothing exits them, and only the user
+    /// Copied units may still be open from before the setup was turned on again
+    /// or deleted. It does not know them any more, so nothing exits them, and only the user
     /// or an account that holds nothing ends this.
     LeftBehind,
 }

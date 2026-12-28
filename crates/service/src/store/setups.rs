@@ -103,13 +103,6 @@ impl Store {
         Ok(row.map(|row| row.setup))
     }
 
-    /// Deletes a setup that is off and frees its accounts. `setup` is what the
-    /// caller read. One that does not exist counts as deleted. The book stays,
-    /// because books are only changed under the lease.
-    pub async fn delete_setup(&self, user: &str, setup: &Setup) -> Result<(), StoreError> {
-        self.transact(None, &DeleteSetup { user, setup }).await
-    }
-
     /// Makes sure that the setup is still what the caller read, until this
     /// transaction ends. The mark on the row of the lead account does that:
     /// every change of a setup writes this row too, and MongoDB lets only one
@@ -145,7 +138,7 @@ impl Store {
         Ok(find.session(session).await?)
     }
 
-    async fn free_accounts(
+    pub(super) async fn free_accounts(
         &self,
         user: &str,
         setup_id: &str,
@@ -178,8 +171,15 @@ impl SaveSetup<'_> {
     }
 
     async fn check_book(&self, store: &Store, session: &mut ClientSession) -> Result<(), Failure> {
-        let (Some(before), after) = (self.before, self.after) else {
-            return Ok(());
+        let after = self.after;
+        let Some(before) = self.before else {
+            // The book of a deleted setup stays, and it is never used for the
+            // orders of another lead.
+            let book = store.book_row(self.user, &after.id, session).await?;
+            return match book.is_some_and(|row| row.lead != after.lead) {
+                true => Err(StoreError::OtherLead.into()),
+                false => Ok(()),
+            };
         };
         let was_off = before.state == SetupState::Off;
         let is_off = after.state == SetupState::Off;
@@ -283,43 +283,5 @@ impl Work for SaveSetup<'_> {
             Err(error) => Err(error.into()),
             Ok(_) => Ok(()),
         }
-    }
-}
-
-struct DeleteSetup<'a> {
-    user: &'a str,
-    setup: &'a Setup,
-}
-
-impl Work for DeleteSetup<'_> {
-    type Done = ();
-
-    async fn done(
-        &self,
-        store: &Store,
-        session: &mut ClientSession,
-    ) -> Result<Option<()>, Failure> {
-        let row = store.setup_row(self.user, &self.setup.id, session).await?;
-        Ok(row.is_none().then_some(()))
-    }
-
-    async fn write(
-        &self,
-        store: &Store,
-        session: &mut ClientSession,
-        _now: DateTime<Utc>,
-    ) -> Result<(), Failure> {
-        let (user, id) = (self.user, &self.setup.id);
-        let saved = store.setup_row(user, id, session).await?;
-        if saved.is_some_and(|row| row.setup != *self.setup) {
-            return Err(StoreError::Conflict.into());
-        }
-        if self.setup.state != SetupState::Off {
-            return Err(StoreError::NotOff.into());
-        }
-        let setups = store.setup_rows();
-        let delete = setups.delete_one(by_id(user, id));
-        delete.session(&mut *session).await?;
-        store.free_accounts(user, id, session).await
     }
 }

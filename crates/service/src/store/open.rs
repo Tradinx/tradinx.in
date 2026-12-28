@@ -7,7 +7,8 @@ use tradinx_core::{Book, Copy, Setup};
 
 use crate::alerts::Alert;
 use crate::open::{
-    is_about_units, of_an_earlier_exit, of_the_book, of_the_book_before, of_units_beyond, News,
+    is_about_units, of_a_deleted_setup, of_an_earlier_exit, of_the_book, of_the_book_before,
+    of_units_beyond, News,
 };
 
 use super::transaction::Failure;
@@ -22,6 +23,8 @@ pub(super) enum Units<'a> {
     },
     /// The book of a setup that is turned on again, before it is replaced.
     Before(&'a Book),
+    /// The book of a setup that is deleted.
+    Deleted(&'a Book),
     /// An exit that this book does not know.
     Exit { before: &'a Copy, after: &'a Copy },
     /// So many that an exit has closed and that no exit had, and those of which
@@ -59,7 +62,7 @@ impl Store {
         session: &mut ClientSession,
     ) -> Result<Vec<Alert>, Failure> {
         let setup_id = match &units {
-            Units::Book { book, .. } | Units::Before(book) => &book.setup_id,
+            Units::Book { book, .. } | Units::Before(book) | Units::Deleted(book) => &book.setup_id,
             Units::Exit { after, .. } => &after.setup_id,
             Units::Beyond { exit, .. } => &exit.setup_id,
         };
@@ -71,6 +74,7 @@ impl Store {
                 of_the_book(book, setup.as_ref(), &open, news)
             }
             Units::Before(book) => of_the_book_before(book, &open),
+            Units::Deleted(book) => of_a_deleted_setup(book, &open),
             Units::Exit { before, after } => of_an_earlier_exit(before, after, &open),
             Units::Beyond {
                 exit,

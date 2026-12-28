@@ -242,8 +242,11 @@ async fn a_failure_goes_on_after_a_restart_and_ends_with_the_setup() {
     house
         .change_setup(|setup| setup.state = SetupState::Off)
         .await;
+    // No time passes, so nothing is tried again before it is gone.
+    house.world.db.refuse_setup("books", None).await;
     let off = house.setup().await;
-    house.store().delete_setup(USER, &off).await.unwrap();
+    let delete = house.store().delete_setup(USER, &off, true);
+    delete.await.unwrap();
     until_told(&house, false).await;
 }
 
@@ -415,7 +418,8 @@ async fn an_alert_about_a_missing_order_ends_with_the_setup() {
         .change_setup(|setup| setup.state = SetupState::Off)
         .await;
     let off = house.setup().await;
-    house.store().delete_setup(USER, &off).await.unwrap();
+    let delete = house.store().delete_setup(USER, &off, true);
+    delete.await.unwrap();
     until_told(&house, false).await;
 }
 

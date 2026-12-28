@@ -85,7 +85,7 @@ async fn fills_counted_by_another_setup_of_the_lead_count_too() {
         ..running()
     };
     store.change_setup(USER, &running(), &off).await.unwrap();
-    store.delete_setup(USER, &off).await.unwrap();
+    store.delete_setup(USER, &off, true).await.unwrap();
     let second = setup("S2", "L", &["G"]);
     store.create_setup(USER, &second).await.unwrap();
 
