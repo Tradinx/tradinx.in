@@ -363,6 +363,18 @@ mod tests {
     }
 
     #[test]
+    fn what_may_have_been_too_much_is_no_more_than_is_held() {
+        let told = |units| Copy {
+            maybe_too_many: units,
+            ..exit()
+        };
+        assert_eq!(maybe_too_many(&told(0), 75, 100), 75);
+        assert_eq!(maybe_too_many(&told(75), 75, 100), 100);
+        // Some were exited since, and that they may be wrong stays told.
+        assert_eq!(maybe_too_many(&told(75), 25, 50), 75);
+    }
+
+    #[test]
     fn units_of_one_kind_are_saved_in_one_step() {
         let before = with(10, (10, 65));
         for after in [with(50, (50, 25)), with(50, (10, 65))] {
