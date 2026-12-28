@@ -216,18 +216,18 @@ async fn an_exit_does_not_trust_positions_from_before_the_loss() {
 /// A part of a set can be older than what was told after it.
 #[tokio::test]
 async fn nothing_is_copied_before_the_set_is_complete() {
-    let (house, _service) = House::on("half_a_set", &["F1"]).await;
+    let (house, _service) = House::holding("half_a_set", &["F1"], 75).await;
     house.fake().script(Behaviour::NoSnapshotDone);
     house.new_stream().await;
-    house.lead(Side::Buy, 75);
-    house.pass(1).await;
-    assert!(house.copies("F1").await.is_empty());
+    house.lead(Side::Sell, 75);
+    house.looked_at().await;
+    assert!(house.exits("F1").await.is_empty());
 
     let done = json!({ "type": "snapshot_done" }).to_string();
     house.fake().send_message(USER, &done);
 
-    house.until_held("F1", 75).await;
-    assert_eq!(house.orders_of("F1").len(), 1);
+    house.until_held("F1", 0).await;
+    assert_eq!(house.orders_of("F1").len(), 2);
 }
 
 #[tokio::test]

@@ -9,17 +9,6 @@ use tradinx_fake_cirrus::{Behaviour, FakeInstrument};
 
 use crate::house::*;
 
-/// The accounts were asked for two times, and between that everything is looked
-/// at once.
-async fn accounts_are_read(house: &House) {
-    let before = house.requests_to("GET", "/v1/accounts").len();
-    house
-        .pass_until("nobody asks for the accounts", || async {
-            house.requests_to("GET", "/v1/accounts").len() >= before + 2
-        })
-        .await;
-}
-
 /// Cirrus says it itself, so nobody has to open the stream again.
 #[tokio::test]
 async fn exit_with_a_lost_login_raises_an_alert() {
@@ -68,11 +57,13 @@ async fn exit_with_a_lost_login_raises_an_alert() {
 async fn owed_units_go_after_a_login_also_when_the_lead_is_in_again() {
     let (house, _service) = House::holding("in_again", &["F1"], 75).await;
     house.change_account("F1", |row| row.status = "login_required");
-    accounts_are_read(&house).await;
+    house.looked_at().await;
     house.lead(Side::Sell, 75);
     house
         .pass_until("the exit has not failed", || async {
+            // It is told before that, while the exit is still tried.
             house.alert(AlertKind::ExitNeeded).await.is_some()
+                && house.open_copies().await.is_empty()
         })
         .await;
     house.lead(Side::Buy, 75);
@@ -84,6 +75,13 @@ async fn owed_units_go_after_a_login_also_when_the_lead_is_in_again() {
     let entry = house.entries("F1").await.remove(1);
     let why = (entry.state, entry.reason);
     assert_eq!(why, (CopyState::Skipped, Some(SkipReason::LoginNeeded)));
+    // The new order has asked for the units once more, and that fails too.
+    house
+        .pass_until("the second exit has not failed", || async {
+            house.exits("F1").await.len() == 2 && house.open_copies().await.is_empty()
+        })
+        .await;
+    let streams = house.streams();
 
     house.change_account("F1", |_| {});
     house
@@ -91,7 +89,8 @@ async fn owed_units_go_after_a_login_also_when_the_lead_is_in_again() {
             house.held("F1").await == 0 && house.alerts().await.is_empty()
         })
         .await;
-    assert_eq!(house.position("F1"), 0);
+    assert_eq!((house.position("F1"), house.streams()), (0, streams));
+    assert_eq!(house.exits("F1").await.len(), 3);
     let filled = house.orders_of("F1").into_iter();
     assert_eq!(filled.filter(|order| order.filled > 0).count(), 2);
 }
@@ -101,7 +100,7 @@ async fn owed_units_go_after_a_login_also_when_the_lead_is_in_again() {
 async fn an_account_without_a_login_gets_no_entries() {
     let (house, _service) = House::on("no_login", &["F1", "F2"]).await;
     house.change_account("F2", |row| row.status = "login_required");
-    accounts_are_read(&house).await;
+    house.looked_at().await;
     house.lead(Side::Buy, 75);
     house.until_held("F1", 75).await;
     let entry = house.entries("F2").await.remove(0);
@@ -168,7 +167,7 @@ async fn an_exit_that_waited_for_the_market_is_sent_when_it_opens() {
 /// The lead is out, and Cirrus takes no exit for so long that it fails.
 async fn exit_fails(house: &House) {
     // The first look at the markets is over. It asks for what is owed too.
-    accounts_are_read(house).await;
+    house.looked_at().await;
     let wait = Duration::from_secs(30 * 60);
     house.fake().script(Behaviour::AskToWait { wait, times: 1 });
     house.lead(Side::Sell, 75);

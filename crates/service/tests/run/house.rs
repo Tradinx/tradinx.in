@@ -271,6 +271,16 @@ impl House {
         assert!(timeout(LONGEST_WAIT, looks).await.is_ok(), "{what}");
     }
 
+    /// The service has asked for the accounts two times, and between that it has
+    /// looked at everything once.
+    pub async fn looked_at(&self) {
+        let before = self.requests_to("GET", "/v1/accounts").len();
+        self.pass_until("nobody asks for the accounts", || async {
+            self.requests_to("GET", "/v1/accounts").len() >= before + 2
+        })
+        .await;
+    }
+
     /// Cirrus cannot be reached any more, and the stream is gone too.
     pub async fn cut_off(&self) {
         self.fake().close().await;

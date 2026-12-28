@@ -125,17 +125,14 @@ async fn a_fill_of_just_now_is_waited_for() {
     let house = House::new("just_now", &["F1"]).await;
     house.fake().lag_positions("L1");
     house.lead(Side::Buy, 75);
+    // The feed and the first two reads have the positions from before the fill.
+    house.fake().script(Behaviour::LoseRefresh { times: 1 });
     let service = house.start().await;
     in_charge(&service).await;
     let runner = service.runner.clone();
     let turning = tokio::spawn(async move { runner.turn_on(USER, "S1", false).await });
-    let is_read = || async {
-        !house
-            .requests_to("GET", "/v1/portfolio/positions")
-            .is_empty()
-    };
-    house.until("the positions were not read", is_read).await;
-    house.pass(3).await;
+    // A second read only begins when the first has turned nothing on.
+    until_read(&house, || reads(&house) >= 2 || turning.is_finished()).await;
     assert_eq!(house.book().await, None);
     assert!(!turning.is_finished());
 
