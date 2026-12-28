@@ -63,6 +63,54 @@ async fn missed_fills_are_counted_from_the_oldest() {
     assert_eq!(house.exits("F1").await.len(), 1);
 }
 
+/// The lead was in and out again within seconds, and both are heard at once, the
+/// newest first: in a new set, or in a whole order book outside one. Counted as
+/// they came, the follower would first get an order to go short.
+#[tokio::test]
+async fn an_order_book_that_is_newest_first_sends_nobody_to_the_wrong_side() {
+    for is_in_a_set in [true, false] {
+        let name = format!("newest_first_{is_in_a_set}");
+        let (house, _service) = House::on(&name, &["F1"]).await;
+        house.fake().hold_updates(true);
+        house.lead(Side::Buy, 75);
+        house.pass(2).await;
+        house.lead(Side::Sell, 75);
+        if is_in_a_set {
+            house.new_stream().await;
+        } else {
+            let orders = house.orders_of("L1").into_iter().rev();
+            let rows = orders.map(|order| house.fake().order_row(&order.order_tag));
+            let rows: Vec<serde_json::Value> = rows
+                .map(|row| serde_json::from_str(&row).unwrap())
+                .collect();
+            let snapshot = json!({
+                "type": "snapshot", "account": "L1", "kind": "orders", "data": rows,
+            });
+            house.fake().send_message(USER, &snapshot.to_string());
+        }
+        house
+            .until("the second order was not counted", || async {
+                house.book().await.unwrap().lead_orders.len() == 2
+            })
+            .await;
+        house.fake().hold_updates(false);
+
+        house
+            .pass_until("the follower is not out", || async {
+                house.exits("F1").await.len() == 1 && house.open_copies().await.is_empty()
+            })
+            .await;
+        // The lead can be out before the entry is sent, and then nothing is.
+        let copies = house.copies("F1").await;
+        let sides: Vec<Side> = copies.iter().map(|copy| copy.side).collect();
+        assert_eq!(sides, [Side::Buy, Side::Sell], "{is_in_a_set}");
+        let sent = house.orders_of("F1");
+        let sent: Vec<Side> = sent.iter().map(|order| order.side).collect();
+        assert!(sent.is_empty() || sent == sides, "{sent:?}");
+        assert_eq!((house.held("F1").await, house.position("F1")), (0, 0));
+    }
+}
+
 /// The broker of the lead does not say when an order filled. Live that is now,
 /// and after a gap it can be long ago.
 #[tokio::test]
