@@ -6,6 +6,7 @@ use tradinx::alerts::AlertKind;
 use tradinx_core::{Copy, CopyState, Side, SkipReason};
 use tradinx_fake_cirrus::{Behaviour, FakeInstrument};
 
+use crate::aside::put_aside;
 use crate::desk::*;
 use crate::endings::turned_on_again;
 use crate::found_gone::told_as_unclear;
@@ -98,6 +99,22 @@ async fn a_lost_exit_of_an_earlier_book_is_told_for_no_more_than_is_held() {
 
     assert_eq!(room.desk.held("F1").await, 75);
     told_as_unclear(&room, 75).await;
+}
+
+/// The same when what is held goes only by hand by then.
+#[tokio::test]
+async fn a_lost_exit_of_an_earlier_book_can_have_closed_units_that_go_by_hand() {
+    let (room, lost) = filled_unseen("behind_aside").await;
+    found_empty(&room, 75).await;
+    buy(&room, "5", 75).await;
+    put_aside(&room).await;
+    assert_eq!(room.desk.held("F1").await, 0);
+
+    shows_up(&room, &lost, 150).await;
+
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    let maybe = " 75 units of I1 in account F1 may have been sold by it";
+    assert!(text.contains(maybe), "{text}");
 }
 
 /// One of its orders is seen open, so that one is told. The others have closed
