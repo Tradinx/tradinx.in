@@ -53,7 +53,12 @@ impl fmt::Display for TurnOnError {
             TurnOnError::UnknownFollower(account) => {
                 write!(f, "Account {} is not linked in Cirrus.", account.0)
             }
-            TurnOnError::HoldsCopied => write!(f, "Copied units of this setup are still open."),
+            TurnOnError::HoldsCopied => write!(
+                f,
+                "This setup still counts copied units as open. Once it is on, it does not know them \
+                 any more and never exits them. If you have exited them or want to keep them, turn \
+                 it on all the same."
+            ),
             TurnOnError::Store(error) => error.fmt(f),
         }
     }

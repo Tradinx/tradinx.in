@@ -15,6 +15,7 @@ use url::Url;
 
 use super::super::entries::forget_all_positions;
 use super::super::{Ctx, UserTokens};
+use super::access_back::Removal;
 use super::accounts::Away;
 use super::begin::LeadRead;
 use super::failing::Failing;
@@ -81,6 +82,8 @@ pub struct UserLoop {
     pub(super) is_recovered: bool,
     /// The user has taken the access back.
     pub(super) is_out: bool,
+    /// The open alerts about that, at the last look.
+    pub(super) removals: Vec<Removal>,
     /// Setups that could not be turned off then. They copy nothing.
     pub(super) not_off: BTreeSet<String>,
 
@@ -141,6 +144,7 @@ impl UserLoop {
             is_loss_told: false,
             is_recovered: false,
             is_out: false,
+            removals: Vec::new(),
             not_off: BTreeSet::new(),
             rows: OrderRows::default(),
             heard: BTreeSet::new(),

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use tradinx_core::{AccountId, PositionKey, Setup};
 
 use crate::alerts::{Alert, AlertKind};
-use crate::open::{off_first, UNSEEN};
+use crate::open::{off_first, ONLY_BY_HAND, UNSEEN};
 
 /// About the whole account, so there is one however many exits wait.
 pub fn exit_waits(account: &AccountId, key: &PositionKey) -> Alert {
@@ -53,6 +53,25 @@ pub fn access_removed(held: &[String]) -> Alert {
          with Cirrus again before you turn a setup on."
     );
     of_the_user(AlertKind::AccessRemoved, text)
+}
+
+/// The next login. `open` names the copied units that the setups still count.
+pub fn access_is_back(open: &[String]) -> Alert {
+    let text = format!(
+        "{BACK}, but the setups that were turned off with the old login stay off. What their leads \
+         did meanwhile was not copied, and that includes exits. These copied units are still open, \
+         and nothing closes them now: {}. Compare them with the positions of the leads in your \
+         broker's app. {ONLY_BY_HAND} Then mark this as done. A setup that you turn on again does \
+         not know them any more, and never exits them.",
+        open.join(", ")
+    );
+    of_the_user(AlertKind::AccessRemoved, text)
+}
+
+const BACK: &str = "Cirrus accepts the login again";
+
+pub fn is_told_as_back(alert: &Alert) -> bool {
+    alert.kind == AlertKind::AccessRemoved && alert.text.starts_with(BACK)
 }
 
 pub fn copying_failed(setup: &Setup) -> Alert {

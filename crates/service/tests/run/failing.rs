@@ -488,8 +488,9 @@ async fn one_setup_that_cannot_be_turned_off_keeps_no_other_on() {
     // The next login does not begin copying again.
     house.world.logged_in(USER).await;
     house
-        .pass_until("the alert stays", || async {
-            house.alert(AlertKind::AccessRemoved).await.is_none()
+        .pass_until("nobody says that the login works", || async {
+            let alert = house.alert(AlertKind::AccessRemoved).await.unwrap();
+            alert.alert.text.contains("accepts the login again")
         })
         .await;
     house.new_stream().await;

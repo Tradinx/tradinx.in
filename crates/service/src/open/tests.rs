@@ -4,7 +4,6 @@ use tradinx_core::{
     Product, Share, Side,
 };
 
-use super::texts::ONLY_BY_HAND;
 use super::*;
 use crate::alerts::AlertKind::{
     ExitNeeded, ExitedTooMuch, LateFillNotExited, LeftBehind, LeftBehindClosed,

@@ -21,7 +21,7 @@ pub fn off_first(which: &str) -> String {
 
 /// For units that nothing exits any more. An order from before can still be open
 /// at the broker, and it would exit as many again.
-pub(super) const ONLY_BY_HAND: &str =
+pub const ONLY_BY_HAND: &str =
     "If you do not want them, first cancel every open order for them in \
                             your broker's app, and then exit them there.";
 

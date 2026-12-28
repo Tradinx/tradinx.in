@@ -10,7 +10,6 @@ use super::lead::Waits;
 use super::state::UserLoop;
 use super::texts;
 use crate::alerts::{Alert, AlertKind};
-use crate::open::units_at;
 use crate::store::{Found, StoreError};
 
 impl UserLoop {
@@ -30,7 +29,7 @@ impl UserLoop {
         };
         self.is_copying = false;
         self.owed.clear();
-        if (was_on || !held.is_empty()) && !self.has_alert(AlertKind::AccessRemoved).await {
+        if (was_on || !held.is_empty()) && !self.is_removal_told().await {
             self.ctx.raise(texts::access_removed(&held)).await;
         }
         Ok(())
@@ -79,20 +78,8 @@ impl UserLoop {
         // Their setup is off, so they end without a request.
         let exits: Vec<_> = exits.into_iter().cloned().collect();
         self.hand_on(&exits);
-        let mut held = Vec::new();
-        for setup_id in setups.iter().map(|setup| &setup.id).chain(&unreadable) {
-            let book = match store.book(&user, setup_id).await {
-                Err(error) if !is_passing(&error, conflicts) => {
-                    tracing::error!(setup_id, %error, "a book was not read");
-                    continue;
-                }
-                book => book?,
-            };
-            let rows = book.into_iter().flat_map(|book| book.held);
-            let rows = rows.filter(|row| row.units != 0);
-            held.extend(rows.map(|row| units_at(&row.account, &row.key, row.units)));
-        }
-        Ok(held)
+        let ids = setups.iter().map(|setup| &setup.id);
+        self.open_in(ids.chain(&unreadable)).await
     }
 
     pub(super) async fn turn_off_again(&mut self) {
@@ -118,6 +105,19 @@ impl UserLoop {
         }
     }
 
+    /// False when the open alert says that the login works again.
+    async fn is_removal_told(&self) -> bool {
+        let is_it = |alert: &Alert| {
+            alert.kind == AlertKind::AccessRemoved
+                && alert.account.is_none()
+                && !texts::is_told_as_back(alert)
+        };
+        match self.ctx.store.open_alerts(&self.ctx.user).await {
+            Ok(open) => open.iter().any(|row| is_it(&row.alert)),
+            Err(_) => false,
+        }
+    }
+
     /// True when an alert of this kind is open that is about no single account.
     async fn has_alert(&self, kind: AlertKind) -> bool {
         let is_it = |alert: &Alert| alert.kind == kind && alert.account.is_none();
@@ -134,7 +134,6 @@ impl UserLoop {
             return;
         }
         self.is_out = false;
-        self.solve(AlertKind::AccessRemoved, None).await;
         self.open_feed();
     }
 

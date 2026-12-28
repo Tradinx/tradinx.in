@@ -26,7 +26,7 @@ pub use cause::Cause;
 pub use late::{late, own_units, units_left, Late};
 pub use stop::of_a_stop;
 use texts::Place;
-pub use texts::{off_first, too_much, units_at, TooMany, UNSEEN};
+pub use texts::{off_first, too_much, units_at, TooMany, ONLY_BY_HAND, UNSEEN};
 
 use crate::alerts::{About, Alert, AlertKind};
 
