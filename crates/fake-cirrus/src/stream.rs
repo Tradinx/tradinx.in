@@ -55,7 +55,7 @@ pub struct Streams {
     pub sent: Vec<Sent>,
     pub pongs: usize,
     /// How many sets of snapshots there were.
-    sets: usize,
+    pub sets: usize,
     /// True while changes are not told.
     pub is_held: bool,
     /// The last text that was told of each order, by tag, and of the positions
@@ -242,7 +242,8 @@ impl World {
             true => "[7]".into(),
             false => text(&self.order_rows(id)),
         };
-        let orders = message("snapshot", id, Some("orders"), &orders);
+        let has_orders = account.stale_kind != Some("orders");
+        let orders = has_orders.then(|| message("snapshot", id, Some("orders"), &orders));
         let stale = account.stale_kind.map(|kind| {
             json!({
                 "type": "missing", "account": id, "kind": kind, "code": "stale", "reason": "x",
@@ -252,10 +253,7 @@ impl World {
         let rows = text(&self.position_rows(id));
         let has_positions = rows != "[]" && account.stale_kind != Some("positions");
         let positions = has_positions.then(|| message("snapshot", id, Some("positions"), &rows));
-        [Some(orders), stale, positions]
-            .into_iter()
-            .flatten()
-            .collect()
+        [orders, stale, positions].into_iter().flatten().collect()
     }
 
     fn hello(&self, user: &str) -> String {

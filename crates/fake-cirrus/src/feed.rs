@@ -26,6 +26,12 @@ impl FakeCirrus {
         self.world().streams.opened_at.clone()
     }
 
+    /// How many sets of snapshots were given out. A stream that got one is told
+    /// everything that comes after it.
+    pub fn snapshot_sets(&self) -> usize {
+        self.world().streams.sets
+    }
+
     /// Changes are not told while this is true. What is new by then is told
     /// after it.
     pub fn hold_updates(&self, is_held: bool) {

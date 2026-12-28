@@ -69,16 +69,10 @@ async fn a_missed_fill_without_a_time_is_late() {
     let second = house.orders_of("L1")[1].order_tag.clone();
     house.fake().script(Behaviour::NoSnapshotDone);
     let rows = json!([without_time(&second), without_time(&first)]);
-    // The stream tells its own snapshots first.
     house.new_stream().await;
     let snapshot = json!({
         "type": "snapshot", "account": "L1", "kind": "orders", "data": rows,
     });
-    house
-        .until("the set has not begun", || async {
-            house.fake().stream_messages().len() >= 2
-        })
-        .await;
     house.fake().send_message(USER, &snapshot.to_string());
     let done = json!({ "type": "snapshot_done" }).to_string();
     house.fake().send_message(USER, &done);

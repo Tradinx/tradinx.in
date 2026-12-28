@@ -5,6 +5,7 @@ use tradinx_core::{CopyState, SetupState, Side, SkipReason};
 use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::house::*;
+use crate::world::USER;
 
 /// First what is open already, then what is new, and each once.
 #[tokio::test]
@@ -96,4 +97,91 @@ async fn an_exit_that_was_open_when_the_access_was_taken_back() {
         })
         .await;
     assert_eq!((house.held("F1").await, house.position("F1")), (150, 150));
+}
+
+/// Nobody knows yet what has filled meanwhile, and who can trade.
+#[tokio::test]
+async fn nothing_is_decided_before_the_first_set_is_complete() {
+    let (house, service) = House::on("first_set", &["F1"]).await;
+    let gate = Gate::new();
+    house.fake().script(Behaviour::HoldRead(gate.clone()));
+    house.lead(Side::Buy, 75);
+    gate.reached().await;
+    house
+        .until("the fill was not saved", || async {
+            house.open_copies().await.len() == 1
+        })
+        .await;
+    service.kill();
+    let sets = house.fake().snapshot_sets();
+    house.fake().script(Behaviour::NoSnapshotDone);
+    let _next = house.start().await;
+    house.world.time.pass(LEASE);
+    house
+        .until("there is no stream", || async {
+            house.fake().snapshot_sets() > sets
+        })
+        .await;
+    house.pass(5).await;
+    assert_eq!(house.open_copies().await[0].state, CopyState::Pending);
+    assert_eq!(house.sends(), 0);
+
+    let done = serde_json::json!({ "type": "snapshot_done" }).to_string();
+    house.fake().send_message(USER, &done);
+
+    house.until_held("F1", 75).await;
+    assert_eq!(house.sends(), 1);
+}
+
+/// The first of two exits was sent and has filled. The set of snapshots does not
+/// have the orders of its account, so neither is run before they were read.
+#[tokio::test]
+async fn no_exit_runs_before_the_orders_of_its_account_are_known() {
+    let (house, service) = House::holding("no_orders", &["F1"], 150).await;
+    house.fake().script(Behaviour::RestUnfilled);
+    house.lead(Side::Sell, 75);
+    house
+        .until("the answer was not saved", || async {
+            let open = house.open_copies().await;
+            let last = open.iter().filter_map(|copy| copy.tries.last());
+            last.into_iter().any(|last| last.is_answered)
+        })
+        .await;
+    let sold = house.orders_of("F1").pop().unwrap().order_tag;
+    house.lead(Side::Sell, 75);
+    house
+        .until("the second exit is not saved", || async {
+            house.open_copies().await.len() == 2
+        })
+        .await;
+    service.kill();
+    house.fake().fill(&sold, 75);
+    house.change_account("F1", |row| row.stale_kind = Some("orders"));
+    let refuse = Behaviour::RefuseReads {
+        code: "service_unavailable",
+        times: u32::MAX,
+    };
+    house.fake().script(refuse);
+    let before = house.sends();
+    let _next = house.start().await;
+    house.world.time.pass(LEASE);
+    for _ in 0..4 {
+        house
+            .pass_until("the feed is not ready", || async {
+                house.fake().snapshot_sets() >= 2
+            })
+            .await;
+        house.pass(5).await;
+    }
+    assert_eq!(house.sends(), before);
+    assert_eq!(house.held("F1").await, 150);
+
+    house.fake().clear_script();
+    house
+        .pass_until("the exits are not over", || async {
+            house.open_copies().await.is_empty()
+        })
+        .await;
+    assert_eq!((house.held("F1").await, house.position("F1")), (0, 0));
+    assert_eq!(house.sends(), before + 1);
 }

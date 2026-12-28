@@ -279,10 +279,10 @@ impl House {
 
     /// The service has a set of snapshots that is newer than this call.
     pub async fn new_stream(&self) {
-        let before = self.fake().streams_opened_at().len();
+        let before = self.fake().snapshot_sets();
         self.fake().script(Behaviour::DropStream);
         self.until("there is no new stream", || async {
-            self.fake().streams_opened_at().len() > before
+            self.fake().snapshot_sets() > before
         })
         .await;
     }
