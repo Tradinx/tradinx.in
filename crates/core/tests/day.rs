@@ -198,3 +198,21 @@ fn a_fill_starts_the_day_when_nobody_did() {
 
     assert_eq!(pnl(&held, dec!(89), day(1)), dec!(14));
 }
+
+/// Nothing of it counts from a price, until F trades again.
+#[test]
+fn a_row_that_holds_nothing_has_no_new_day() {
+    let empty = traded(&bought(), Side::Sell, 10, dec!(95));
+
+    let held = start_day(&empty.held, &at(dec!(90)), &unknown(), day(2));
+
+    assert_eq!(held, empty.held);
+    assert_eq!(pnl(&held, dec!(89), day(2)), dec!(0));
+    let again = step(&lead_holds(0), &one_to_one(), &order("C", Side::Buy, 5));
+    let book = Book { held, ..empty };
+    let book = on_copy_filled(&book, &again.copies[0], 5, dec!(90), dec!(1), day(2));
+    assert_eq!(pnl(&book.held, dec!(89), day(2)), dec!(-5));
+    let row = &book.held[0];
+    let start = (row.day, row.realised_today, row.carried.as_ref());
+    assert_eq!(start, (day(2), dec!(0), None));
+}

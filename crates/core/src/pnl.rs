@@ -15,30 +15,20 @@ use crate::types::{AccountId, InstrumentId};
 /// known it counts from the last price that was, so that an old loss does not
 /// count again. A price of 0 is not known. With neither it keeps its old base
 /// price.
+///
+/// A row that holds nothing stays on its day, so that it is seen when that is
+/// over. Its next fill starts its new day.
 pub fn start_day(
     held: &[Held],
     previous_closes: &BTreeMap<InstrumentId, Decimal>,
     last_prices: &BTreeMap<InstrumentId, Decimal>,
     today: NaiveDate,
 ) -> Vec<Held> {
-    let rows = held.iter().map(|row| {
-        if row.day >= today {
-            return row.clone();
-        }
-        let close = known(previous_closes, row);
-        let base = close.or_else(|| known(last_prices, row));
-        let base = base.unwrap_or(row.day_base_price);
-        Held {
-            day: today,
-            realised_today: Decimal::ZERO,
-            day_base_price: base,
-            carried: (row.units != 0).then(|| Carried {
-                units: Decimal::from(row.units),
-                left: Decimal::from(row.units.abs()),
-                base,
-                is_close: close.is_some(),
-            }),
-            ..row.clone()
+    let rows = held.iter().map(|row| match row.units {
+        0 => row.clone(),
+        _ => {
+            let close = known(previous_closes, row);
+            row.started(today, close, known(last_prices, row))
         }
     });
     rows.collect()
@@ -73,6 +63,31 @@ fn known(prices: &BTreeMap<InstrumentId, Decimal>, row: &Held) -> Option<Decimal
 }
 
 impl Held {
+    /// The row on its new day, when it is of an earlier one.
+    pub(crate) fn started(
+        &self,
+        today: NaiveDate,
+        close: Option<Decimal>,
+        last_price: Option<Decimal>,
+    ) -> Held {
+        if self.day >= today {
+            return self.clone();
+        }
+        let base = close.or(last_price).unwrap_or(self.day_base_price);
+        Held {
+            day: today,
+            realised_today: Decimal::ZERO,
+            day_base_price: base,
+            carried: (self.units != 0).then(|| Carried {
+                units: Decimal::from(self.units),
+                left: Decimal::from(self.units.abs()),
+                base,
+                is_close: close.is_some(),
+            }),
+            ..self.clone()
+        }
+    }
+
     fn with_close(&self, carried: &Carried, close: Decimal) -> Held {
         let change = close - carried.base;
         let open = Decimal::from(self.units.abs());

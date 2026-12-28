@@ -55,6 +55,15 @@ fn counted(trades: &[Trade], factor: impl Fn(&Trade) -> Decimal) -> Book {
     })
 }
 
+/// Averages have more decimals than a number can hold.
+fn rounded(book: &Book) -> Vec<Held> {
+    let rows = book.held.iter().map(|row| Held {
+        realised_today: row.realised_today.round_dp(12),
+        ..row.clone()
+    });
+    rows.collect()
+}
+
 proptest! {
     #![proptest_config(config())]
 
@@ -68,6 +77,6 @@ proptest! {
         let late = if is_known { late } else { told(&late) };
         let always = counted(&trades, |_| FACTOR);
 
-        prop_assert_eq!(late.held, always.held);
+        prop_assert_eq!(rounded(&late), rounded(&always));
     }
 }

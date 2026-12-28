@@ -136,7 +136,7 @@ fn count_filled(
     let row = row.unwrap_or_else(|| nothing_held(copy, multiplier, day));
     let row = Held {
         fills: row.fills + 1,
-        ..row.with_factor_of_fill(multiplier)
+        ..row.started(day, None, None).with_factor_of_fill(multiplier)
     };
     let (closes, opens) = split(row.units, copy.side, units);
     let lot_closed = before.lot_closed(&row, copy, closes);

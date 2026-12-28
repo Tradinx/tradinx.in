@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 
 use chrono::{Days, NaiveDate};
-use rust_decimal::Decimal;
 
 use crate::book::{Book, Exiting, Held, LeadProgress, Planned};
 use crate::types::PositionKey;
@@ -82,13 +81,12 @@ fn with_units(book: &Book) -> Vec<(PositionKey, i64)> {
     nets.cloned().collect()
 }
 
-/// The rows without those that hold nothing, once their money is of an earlier
-/// day.
+/// The rows without those that hold nothing, once their day is over. Until then
+/// the money that was booked counts, and a price can still be corrected.
 fn rows_in_use(book: &Book, today: NaiveDate) -> Vec<Held> {
     let is_in_use = |row: &&Held| {
         let is_empty = row.units == 0 && row.shares.is_empty();
-        let has_money = row.day >= today && row.realised_today != Decimal::ZERO;
-        !is_empty || has_money || is_worked_on(book, row)
+        !is_empty || row.day >= today || is_worked_on(book, row)
     };
     book.held.iter().filter(is_in_use).cloned().collect()
 }

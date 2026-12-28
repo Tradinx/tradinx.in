@@ -200,19 +200,21 @@ fn an_order_of_yesterday_can_still_end() {
     assert_eq!(held_by_f(&run(&after, &half, &[ended(sold)])), 4);
 }
 
+/// Also when it comes to 0: a price of today can still be corrected.
 #[test]
-fn a_row_stays_while_its_money_is_of_today() {
+fn an_empty_row_stays_until_its_day_is_over() {
     let book = round_trip(&lead_holds(0), LONG_AGO);
-    let loss = Book {
-        held: vec![Held {
-            realised_today: dec!(-5),
-            ..book.held[0].clone()
-        }],
-        ..book
-    };
+    assert_eq!(
+        (book.held[0].units, book.held[0].realised_today),
+        (0, dec!(0))
+    );
+    let tomorrow = today() + Days::new(1);
 
-    assert_eq!(prune(&loss, today()).held, loss.held);
-    assert_eq!(prune(&loss, today() + Days::new(1)).held, vec![]);
+    let same_day = prune(&morning(&book, today()), today());
+    let next_day = prune(&morning(&book, tomorrow), tomorrow);
+
+    assert_eq!(same_day.held, book.held);
+    assert_eq!(next_day.held, vec![]);
 }
 
 #[test]
@@ -252,7 +254,8 @@ fn a_row_stays_while_an_exit_of_it_is_open() {
     }
 }
 
-/// The account lost its units, and the lead still holds its own.
+/// The account lost its units, and the lead still holds its own. The row is of
+/// yesterday, because it holds nothing.
 #[test]
 fn a_row_with_a_share_stays() {
     let bought = ended(order("A", Buy, 10));
@@ -265,5 +268,6 @@ fn a_row_with_a_share_stays() {
         ..book
     };
 
-    assert_eq!(prune(&ahead, today()).held, ahead.held);
+    let tomorrow = today() + Days::new(1);
+    assert_eq!(prune(&ahead, tomorrow).held, ahead.held);
 }
