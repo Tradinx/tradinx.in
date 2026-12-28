@@ -13,6 +13,7 @@ mod conflicts;
 mod copying;
 mod daily_loss;
 mod day;
+mod deleted_days;
 mod deleting;
 mod differing;
 mod failing;
