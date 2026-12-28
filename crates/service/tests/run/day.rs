@@ -123,3 +123,38 @@ async fn a_fill_of_yesterday_is_counted_before_its_contract_is_over() {
     let opened = opened.iter().filter(|copy| copy.side == Side::Sell);
     assert_eq!(opened.count(), 0);
 }
+
+/// The same while the service runs and has no stream over midnight.
+#[tokio::test]
+async fn a_contract_is_not_over_while_orders_can_be_missing() {
+    let (house, _service) = House::at_night("blind_expiry", &["F1"]).await;
+    house.fake().change_instrument(INSTRUMENT, |found| {
+        found.expiry = Some("2027-01-15".into());
+    });
+    house.lead(Side::Buy, 75);
+    house.until_held("F1", 75).await;
+    house.looked_at().await;
+    house.fake().script(Behaviour::CloseStream {
+        code: 4000,
+        times: 10_000,
+    });
+    house.fake().script(Behaviour::DropStream);
+    house.pass(10).await;
+    house.lead(Side::Sell, 75);
+    house.until_tomorrow().await;
+    let book = house.book().await.unwrap();
+    assert_eq!(book.lead_net, [(key(INSTRUMENT), 75)]);
+
+    house.fake().clear_script();
+    house.new_stream().await;
+    house
+        .pass_until("the contract is not over", || async {
+            house.held("F1").await == 0
+        })
+        .await;
+
+    assert_eq!(house.book().await.unwrap().lead_net, []);
+    let sold = house.entries("F1").await;
+    let sold = sold.iter().filter(|copy| copy.side == Side::Sell);
+    assert_eq!(sold.count(), 0);
+}

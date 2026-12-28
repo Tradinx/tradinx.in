@@ -92,6 +92,8 @@ impl UserLoop {
         let alerts = store.open_alerts(&user).await?;
         self.end_losses(&alerts, today).await?;
         if !self.is_ready() {
+            // Nobody can say that they have stayed the same meanwhile.
+            self.daily.differs.clear();
             return Ok(());
         }
         let setups = store.setups(&user).await?;
@@ -165,14 +167,7 @@ impl UserLoop {
                 continue;
             };
             let setup = setups.iter().find(|setup| setup.id == *setup_id);
-            let follows = |account: &AccountId| setup.is_some_and(|setup| has(setup, account));
-            for (account, result) in results(&row.book, &prices, today) {
-                days = match (follows(&account), days.has_kept(&id, &account)) {
-                    (true, true) => days.without_result(&id, &account),
-                    (false, false) => days.with_results(&id, &[(account, result)].into()),
-                    _ => days,
-                };
-            }
+            days = kept_of(days, &id, results(&row.book, &prices, today), setup);
         }
         self.save_days(today, days).await
     }
@@ -189,9 +184,8 @@ impl UserLoop {
         let Some((id, book)) = self.daily.id_of(&setup.id).zip(self.daily.book(&setup.id)) else {
             return Ok(());
         };
-        let results = results(book, &self.ctx.quotes.last(), today).into_iter();
-        let results = results.filter(|(account, _)| has(setup, account));
-        let days = self.daily.days(today).with_results(&id, &results.collect());
+        let results = results(book, &self.ctx.quotes.last(), today);
+        let days = self.daily.days(today).with_results(&id, &results);
         self.save_days(today, days).await
     }
 
@@ -301,6 +295,25 @@ impl UserLoop {
         let store = &self.ctx.store;
         store.change_setup(&self.ctx.user, setup, &after).await
     }
+}
+
+/// Keeps the results of one book for the accounts that do not follow `setup` any
+/// more. What an account made after it had left does not count. When it follows
+/// again, the book counts for itself again.
+fn kept_of(
+    days: Days,
+    id: &BookId,
+    results: BTreeMap<AccountId, Decimal>,
+    setup: Option<&Setup>,
+) -> Days {
+    let follows = |account: &AccountId| setup.is_some_and(|setup| has(setup, account));
+    results.into_iter().fold(days, |days, (account, result)| {
+        match (follows(&account), days.has_kept(id, &account)) {
+            (true, true) => days.without_result(id, &account),
+            (false, false) => days.with_results(id, &[(account, result)].into()),
+            _ => days,
+        }
+    })
 }
 
 fn has(setup: &Setup, account: &AccountId) -> bool {

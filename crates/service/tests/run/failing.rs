@@ -111,6 +111,8 @@ async fn a_setup_that_cannot_be_saved_is_told_once_and_exits_when_it_can() {
     let told = service.told().into_iter();
     let told = told.filter(|kind| *kind == AlertKind::CopyingFailed);
     assert_eq!(told.count(), 1);
+    // The book is behind the lead, and that is no change without an order.
+    assert_eq!(house.alert(AlertKind::PositionChanged).await, None);
     let alert = house.alert(AlertKind::CopyingFailed).await.unwrap().alert;
     assert_eq!(alert.setup_id.as_deref(), Some("S1"));
     assert_eq!(alert.account, Some(account("L1")));

@@ -66,3 +66,33 @@ fn a_result_is_only_of_today_and_has_no_open_profit() {
     let kept = kept.map(|(name, result)| (AccountId(name.into()), result));
     assert_eq!(results(&book, &prices, friday()), kept.into());
 }
+
+#[test]
+fn a_book_is_kept_only_for_an_account_that_has_left_it() {
+    let book = |began_at| BookId {
+        setup_id: "S1".into(),
+        began_at,
+    };
+    let account = AccountId("F0".into());
+    let made = |result: Decimal| BTreeMap::from([(account.clone(), result)]);
+    // For a new book of the setup, all others count.
+    let kept = |days: &Days| {
+        days.kept(&book(2))
+            .get(&account)
+            .copied()
+            .unwrap_or_default()
+    };
+    let follows = setup(&[FollowerState::On]);
+    let none = setup(&[]);
+
+    let days = kept_of(Days::default(), &book(1), made(dec!(-10)), Some(&follows));
+    assert_eq!(kept(&days), dec!(0));
+    let left = kept_of(days, &book(1), made(dec!(-20)), Some(&none));
+    assert_eq!(kept(&left), dec!(-20));
+    let later = kept_of(left, &book(1), made(dec!(-90)), None);
+    assert_eq!(kept(&later), dec!(-20));
+    let back = kept_of(later, &book(1), made(dec!(-30)), Some(&follows));
+    assert_eq!(kept(&back), dec!(0));
+    let left = kept_of(back, &book(1), made(dec!(-40)), Some(&none));
+    assert_eq!(kept(&left), dec!(-40));
+}

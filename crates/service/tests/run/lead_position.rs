@@ -4,8 +4,10 @@
 use serde_json::{json, Value};
 use tradinx::alerts::{AlertKind, SavedAlert};
 use tradinx_core::{Product, SetupState, Side};
+use tradinx_fake_cirrus::Behaviour;
 
 use crate::house::*;
+use crate::world::USER;
 
 fn change_lead(house: &House, units: i64) {
     let (fake, product) = (house.fake(), Product::Mis);
@@ -78,15 +80,46 @@ async fn a_short_difference_is_not_told() {
     assert_eq!(service.told(), []);
 }
 
+/// Nobody knows whether the difference was there all the time.
+#[tokio::test]
+async fn the_time_without_a_stream_does_not_count() {
+    let (house, _service) = House::holding("changed_blind", &["F1"], 75).await;
+    change_lead(&house, -75);
+    house.pass(15).await;
+    house.fake().script(Behaviour::CloseStream {
+        code: 4000,
+        times: 10_000,
+    });
+    house.fake().script(Behaviour::DropStream);
+    house.pass(40).await;
+    let before = house.fake().snapshot_sets();
+    house.fake().clear_script();
+    house
+        .pass_until("there is no new stream", || async {
+            house.fake().snapshot_sets() > before
+        })
+        .await;
+    // The loop has looked at it since.
+    house.caught_up().await;
+    assert_eq!(changed(&house).await, None);
+    until_told(&house, true).await;
+}
+
 /// An order of the lead that rests at the broker, in this state.
 fn rests(house: &House, state: &str) {
+    house
+        .fake()
+        .push_order("L1", &resting(house, state).to_string());
+}
+
+fn resting(house: &House, state: &str) -> Value {
     let tag = house.orders_of("L1")[0].order_tag.clone();
     let mut row: Value = serde_json::from_str(&house.fake().order_row(&tag)).unwrap();
     row["order_tag"] = json!("resting");
     row["order_id"] = json!("777");
     row["state"] = json!(state);
     row["filled_qty"] = json!(0);
-    house.fake().push_order("L1", &row.to_string());
+    row
 }
 
 /// It can have filled, and nobody has heard of it yet.
@@ -104,7 +137,7 @@ async fn nothing_is_said_while_an_order_of_the_lead_is_open() {
     until_told(&house, true).await;
 }
 
-/// Nobody says any more how it ended.
+/// Nobody says any more how it ended. The new order book still has it as open.
 #[tokio::test]
 async fn an_open_order_of_yesterday_is_over() {
     let (house, _service) = House::at_night("lead_yesterday", &["F1"]).await;
@@ -118,7 +151,29 @@ async fn an_open_order_of_yesterday_is_over() {
     house.looked_at().await;
     assert_eq!(changed(&house).await, None);
 
-    house.new_stream().await;
+    let listed = json!({
+        "type": "snapshot", "account": "L1", "kind": "orders", "data": [resting(&house, "OPEN")],
+    });
+    house.fake().send_message(USER, &listed.to_string());
+    until_told(&house, true).await;
+}
+
+/// Its position is still told, and nobody knows what it has traded.
+#[tokio::test]
+async fn nothing_is_said_while_the_orders_of_the_lead_are_not_known() {
+    let (house, _service) = House::holding("changed_away", &["F1"], 75).await;
+    house.fake().stop_order_reads("L1", true);
+    let missing = json!({
+        "type": "missing", "account": "L1", "kind": "orders", "code": "stale", "reason": "x",
+    });
+    house.fake().send_message(USER, &missing.to_string());
+    house.looked_at().await;
+    change_lead(&house, -75);
+    house.pass(40).await;
+    house.looked_at().await;
+    assert_eq!(changed(&house).await, None);
+
+    house.fake().stop_order_reads("L1", false);
     until_told(&house, true).await;
 }
 
@@ -167,6 +222,33 @@ async fn positions_that_are_not_known_change_nothing() {
     house.pass(40).await;
     house.looked_at().await;
     assert_eq!(changed(&house).await, None);
+}
+
+/// What was told before stays until somebody knows it again.
+#[tokio::test]
+async fn the_alert_stays_while_the_positions_are_not_known() {
+    let (house, _service) = House::holding("changed_stays", &["F1"], 75).await;
+    change_lead(&house, -75);
+    until_told(&house, true).await;
+    house.change_account("L1", |account| account.stale_kind = Some("positions"));
+    house.new_stream().await;
+    house.looked_at().await;
+    assert!(changed(&house).await.is_some());
+}
+
+#[tokio::test]
+async fn the_alert_ends_with_its_setup() {
+    let (house, _service) = House::holding("changed_deleted", &["F1"], 75).await;
+    change_lead(&house, -75);
+    until_told(&house, true).await;
+    house
+        .change_setup(|setup| setup.state = SetupState::Off)
+        .await;
+    house.looked_at().await;
+    assert!(changed(&house).await.is_some());
+    let off = house.setup().await;
+    house.store().delete_setup(USER, &off).await.unwrap();
+    until_told(&house, false).await;
 }
 
 /// S1 is off, and nothing of it is open.

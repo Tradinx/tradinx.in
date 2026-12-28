@@ -245,7 +245,7 @@ impl UserLoop {
         // Only now, or a fill could be copied that is in no book yet.
         let on = Setup {
             state: SetupState::On,
-            ..self.with_stops(&setup, self.today())
+            ..setup.clone()
         };
         store.change_setup(&user, &setup, &on).await?;
         self.works_again(&setup.id).await;

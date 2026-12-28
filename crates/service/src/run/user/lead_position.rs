@@ -82,8 +82,7 @@ impl UserLoop {
             .filter(|row| !trading.contains(&row.key.instrument));
         for row in settled {
             let place = (setup.id.clone(), row.key.clone());
-            let same = before.get(&place).filter(|(same, _)| *same == row);
-            let since = same.map_or(now, |(_, since)| *since);
+            let since = since(before, &place, &row).unwrap_or(now);
             if now.saturating_sub(since) >= SETTLED {
                 let earlier = told.iter().find(|alert| is_about(alert, &row));
                 self.tell_difference(
@@ -100,9 +99,8 @@ impl UserLoop {
     /// None when nobody knows now what the lead holds or what it has traded.
     fn nets_of_lead(&self, setup: &Setup) -> Option<Vec<(PositionKey, i64)>> {
         let lead = &setup.lead;
-        let is_known = self.heard.contains(lead)
-            && !self.away.contains_key(lead)
-            && !self.failing.contains_key(&setup.id);
+        // One whose orders were not heard is away too.
+        let is_known = !self.away.contains_key(lead) && !self.failing.contains_key(&setup.id);
         let nets = self.ctx.known.nets(lead).filter(|_| is_known)?;
         Some(nets.into_iter().collect())
     }
@@ -144,10 +142,40 @@ impl UserLoop {
     }
 }
 
+/// Since when it differs in the same way. None when that is new.
+fn since(before: &Differs, place: &(String, PositionKey), row: &LeadDiffers) -> Option<Duration> {
+    let (same, since) = before.get(place)?;
+    (same == row).then_some(*since)
+}
+
 /// A broker can go on listing a contract that is over.
 fn differences(book: &Book, nets: &[(PositionKey, i64)]) -> Vec<LeadDiffers> {
     let differs = lead_differs(book, nets).into_iter();
     differs
         .filter(|row| !is_over(book, &row.key.instrument))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::key;
+
+    fn differs(held: i64) -> LeadDiffers {
+        LeadDiffers {
+            key: key("I1"),
+            expected: 75,
+            held,
+        }
+    }
+
+    #[test]
+    fn another_difference_begins_anew() {
+        let place = |setup: &str| (setup.to_string(), key("I1"));
+        let began = Duration::from_secs(7);
+        let before: Differs = [(place("S1"), (differs(0), began))].into();
+        assert_eq!(since(&before, &place("S1"), &differs(0)), Some(began));
+        assert_eq!(since(&before, &place("S1"), &differs(25)), None);
+        assert_eq!(since(&before, &place("S2"), &differs(0)), None);
+    }
 }

@@ -2,6 +2,7 @@
 //! ever seen. When its day is over such an order can't fill any more, but it
 //! may have closed what the account holds since.
 
+use chrono::{DateTime, Utc};
 use tradinx_core::{AccountId, Book, Copy};
 
 use super::super::entries::count::book_of;
@@ -22,10 +23,7 @@ pub async fn end_unseen(ctx: &Ctx, account: &AccountId) -> Result<(), StoreError
     for copy_id in own.flat_map(|row| row.copy_ids) {
         let copy = ctx.store.copy(&ctx.user, &copy_id).await?;
         let now = ctx.clock.now();
-        let is_over = |copy: &Copy| {
-            is_unseen(copy) && units_open(copy) == 0 && is_of_an_earlier_day(copy, now)
-        };
-        let Some(copy) = copy.filter(is_over) else {
+        let Some(copy) = copy.filter(|copy| is_over(copy, now)) else {
             continue;
         };
         let changes = over(&copy, &book_of(ctx, &copy).await?);
@@ -33,6 +31,11 @@ pub async fn end_unseen(ctx: &Ctx, account: &AccountId) -> Result<(), StoreError
         changes.raised.iter().for_each(|alert| ctx.tell(alert));
     }
     Ok(())
+}
+
+/// Orders that are known are followed until their own end.
+fn is_over(copy: &Copy, now: DateTime<Utc>) -> bool {
+    is_unseen(copy) && units_open(copy) == 0 && is_of_an_earlier_day(copy, now)
 }
 
 /// The units are saved nowhere, as with an order whose end nobody heard.
@@ -56,5 +59,87 @@ fn over(copy: &Copy, book: &Book) -> AlertChanges {
     AlertChanges {
         solved: vec![solved],
         raised: raised.into_iter().collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tradinx_core::{CopyState, ExitTry, StillOpen};
+
+    use super::super::samples::exit;
+    use super::*;
+    use crate::samples::held;
+
+    fn yesterday() -> DateTime<Utc> {
+        "2027-01-15T18:29:59Z".parse().unwrap()
+    }
+
+    fn today() -> DateTime<Utc> {
+        "2027-01-15T18:30:00Z".parse().unwrap()
+    }
+
+    /// Its last try asked for these units, and nobody answered.
+    fn lost(units: i64) -> Copy {
+        let last = ExitTry {
+            units,
+            sent_at: yesterday(),
+            ..ExitTry::default()
+        };
+        Copy {
+            state: CopyState::Unknown,
+            is_written_off: true,
+            tries: vec![last],
+            ..exit()
+        }
+    }
+
+    #[test]
+    fn only_an_order_that_nobody_saw_ends_with_its_day() {
+        assert!(is_over(&lost(75), today()));
+        assert!(!is_over(&lost(75), yesterday()));
+        let answered = ExitTry {
+            is_answered: true,
+            ..lost(75).tries.remove(0)
+        };
+        let answered = Copy {
+            tries: vec![answered],
+            ..lost(75)
+        };
+        assert!(!is_over(&answered, today()));
+        let known = StillOpen {
+            order_tag: "tag".into(),
+            filled_units: 0,
+            open_units: 10,
+        };
+        let known = Copy {
+            still_open: vec![known],
+            ..lost(75)
+        };
+        assert!(!is_over(&known, today()));
+    }
+
+    /// 50 are held, 30 of them go only by hand.
+    #[test]
+    fn it_is_told_for_no_more_than_was_asked_and_is_held() {
+        let book = Book {
+            held: vec![held("F", "I1", 20)],
+            by_hand: vec![held("F", "I1", 30)],
+            ..Book::begin("S1", &[], &[])
+        };
+        for (asked, may_be) in [(30, 30), (75, 50)] {
+            let copy = Copy {
+                closed_too_many: 5,
+                maybe_too_many: 7,
+                ..lost(asked)
+            };
+            let all = TooMany {
+                certain: 5,
+                maybe: 7 + may_be,
+                are_uncounted: false,
+            };
+            assert_eq!(over(&copy, &book).raised, [too_much(&copy, all)]);
+        }
+        let flat = Book::begin("S1", &[], &[]);
+        assert_eq!(over(&lost(75), &flat).raised, []);
     }
 }

@@ -7,7 +7,7 @@ use tradinx_core::{CopyState, FollowerState, Product, Setup, SetupState, Side, S
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::house::*;
-use crate::world::USER;
+use crate::world::{DAY, HOUR, MINUTE, USER};
 
 /// Of 75 units, each of which loses 1 when the price falls by 1.
 const LIMIT: Decimal = dec!(1000);
@@ -48,6 +48,16 @@ async fn turn_off(house: &House) {
         .change_setup(|setup| setup.state = SetupState::Off)
         .await;
     house.looked_at().await;
+}
+
+/// The reason why the newest entry of F1 was not sent.
+async fn why_not_sent(house: &House, entries: usize) -> Option<SkipReason> {
+    house
+        .until("the order of the lead was not looked at", || async {
+            house.entries("F1").await.len() == entries
+        })
+        .await;
+    house.entries("F1").await.remove(entries - 1).reason
 }
 
 async fn turn_on_again(house: &House, service: &Service) {
@@ -261,4 +271,75 @@ async fn a_stopped_follower_goes_on_the_next_day() {
     assert_eq!(house.state_of("S1", "F1").await, FollowerState::On);
     assert_eq!(house.alert(AlertKind::DailyLoss).await, None);
     assert_eq!(house.held("F1").await, 75);
+}
+
+/// Time stands still, so nobody has looked at the loss since the price fell.
+#[tokio::test]
+async fn an_entry_sees_the_loss_of_its_moment() {
+    let (house, _service) = holding("loss_now", &["F1"]).await;
+    house.price(dec!(80));
+    house.lead_of("L1", OTHER, Side::Buy, 75);
+    let reason = why_not_sent(&house, 2).await;
+    assert_eq!(reason, Some(SkipReason::DailyLoss));
+}
+
+/// The same for a follower that the user has just turned on again.
+#[tokio::test]
+async fn an_entry_sees_a_stop_of_today_at_once() {
+    let (house, _service) = holding("loss_resumed_now", &["F1"]).await;
+    house.price(dec!(80));
+    until_paused(&house, "S1", "F1").await;
+    house.price(dec!(100));
+    house.looked_at().await;
+    house
+        .change_setup(|setup| setup.followers[0].state = FollowerState::On)
+        .await;
+    house.lead_of("L1", OTHER, Side::Buy, 75);
+    let reason = why_not_sent(&house, 2).await;
+    assert_eq!(reason, Some(SkipReason::FollowerPaused));
+}
+
+/// 600 were lost with an earlier book. The first thing that a new start finds is
+/// an order of the lead.
+#[tokio::test]
+async fn an_entry_sees_what_was_kept_right_after_a_start() {
+    let (house, service) = holding("loss_start", &["F1"]).await;
+    house.price(dec!(92));
+    house.looked_at().await;
+    turn_off(&house).await;
+    turn_on_again(&house, &service).await;
+    house.looked_at().await;
+    service.stop().await;
+    house
+        .change_setup(|setup| setup.followers[0].daily_loss = dec!(500))
+        .await;
+    house.lead_of("L1", OTHER, Side::Buy, 75);
+
+    let _service = house.start().await;
+
+    let reason = why_not_sent(&house, 2).await;
+    assert_eq!(reason, Some(SkipReason::DailyLoss));
+}
+
+/// The price fell by 20 on Friday. On Monday that is no loss of the day, also
+/// for the first order that a new start finds.
+#[tokio::test]
+async fn the_first_order_of_a_day_sees_no_loss_of_the_day_before() {
+    let (house, service) = House::at_night("loss_monday", &["F1"]).await;
+    house.lead(Side::Buy, 75);
+    house.until_held("F1", 75).await;
+    service.stop().await;
+    house.change_setup(limited).await;
+    house.price(dec!(80));
+    house
+        .fake()
+        .change_instrument(INSTRUMENT, |found| found.prev_close = dec!(80));
+    // Monday, 10:00 in India.
+    house.world.time.pass(2 * DAY + 10 * HOUR + 10 * MINUTE);
+    house.lead(Side::Buy, 75);
+
+    let _service = house.start().await;
+
+    assert_eq!(why_not_sent(&house, 2).await, None);
+    house.until_held("F1", 150).await;
 }

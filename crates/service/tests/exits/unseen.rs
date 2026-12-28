@@ -103,7 +103,7 @@ async fn an_answered_exit_leaves_no_alert_behind() {
 /// user is told to compare.
 #[tokio::test]
 async fn an_unseen_order_of_yesterday_may_have_closed_what_is_held() {
-    let (room, _) = unseen("unseen_yesterday").await;
+    let (mut room, lost) = unseen("unseen_yesterday").await;
     room.desk.pass(10).await;
     let bought = room.desk.lead("4", Side::Buy, 75).await;
     room.run(&bought).await;
@@ -113,15 +113,19 @@ async fn an_unseen_order_of_yesterday_may_have_closed_what_is_held() {
     room.follow().await;
     is_told(&room).await;
 
+    room.desk.told();
+
     room.desk.pass(3600).await;
     room.follow().await;
 
+    let told = [(lost.id, AlertKind::ExitedTooMuch)];
+    assert_eq!(room.desk.told(), told);
     told_as_unclear(&room, 75).await;
     assert_eq!(room.desk.held("F1").await, 75, "the book stays");
     let alerts = room.alerts().await;
     room.desk.pass(60).await;
     room.follow_for(3).await;
-    assert_eq!(room.alerts().await, alerts);
+    assert_eq!((room.alerts().await, room.desk.told()), (alerts, vec![]));
 }
 
 #[tokio::test]
