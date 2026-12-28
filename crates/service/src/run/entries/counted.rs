@@ -153,7 +153,7 @@ impl Situation<'_> {
         }
         vec![Solved {
             kinds: vec![AlertKind::UnknownResult, AlertKind::StillOpen],
-            account: after.follower.clone(),
+            account: Some(after.follower.clone()),
             key: Some(after.key.clone()),
             setup_id: Some(after.setup_id.clone()),
             copy_id: Some(after.id.clone()),

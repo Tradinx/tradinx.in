@@ -62,6 +62,20 @@ impl Store {
         Ok(find.session(session).await?)
     }
 
+    /// The book of a setup counts the orders of one lead only.
+    pub(super) async fn check_lead(
+        &self,
+        user: &str,
+        setup: &Setup,
+        session: &mut ClientSession,
+    ) -> Result<(), Failure> {
+        let saved = self.book_row(user, &setup.id, session).await?;
+        match saved.ok_or(StoreError::NotFound)?.lead == setup.lead {
+            true => Ok(()),
+            false => Err(StoreError::OtherLead.into()),
+        }
+    }
+
     /// Puts `new` in place of the saved book, if that has the version before.
     pub(super) async fn replace_book(
         &self,
@@ -199,6 +213,7 @@ impl Work for CreateBook<'_> {
             id: RowId::new(user, &setup.id),
             user: user.to_string(),
             setup_id: setup.id.clone(),
+            lead: setup.lead.clone(),
             version,
             began_at: version,
             write: self.write,

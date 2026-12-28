@@ -273,9 +273,8 @@ pub async fn turned_on_again(room: &Room, traded: i64) {
 /// The same after these orders of the lead, which have the numbers from 1 on.
 pub async fn begun_again(room: &Room, traded: &[(Side, i64)]) {
     let desk = &room.desk;
-    for state in [SetupState::Off, SetupState::On] {
-        desk.change_setup(|setup| setup.state = state).await;
-    }
+    desk.change_setup(|setup| setup.state = SetupState::Off)
+        .await;
     let setup = desk.setup().await;
     let (version, lead) = (desk.book().await.version, desk.rows("L1").await);
     assert!(lead.is_empty(), "the lead of these tests has no orders");
@@ -288,6 +287,8 @@ pub async fn begun_again(room: &Room, traded: &[(Side, i64)]) {
     let store = &desk.ctx.store;
     let begun = store.create_book(&desk.lease, USER, &setup, Some(version), &new);
     begun.await.unwrap();
+    desk.change_setup(|setup| setup.state = SetupState::On)
+        .await;
 }
 
 #[tokio::test]

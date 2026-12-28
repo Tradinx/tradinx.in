@@ -117,6 +117,7 @@ impl Work for SaveStep<'_> {
     ) -> Result<Saved, Failure> {
         let (user, setup) = (self.user, self.setup);
         store.hold_setup(user, setup, self.write, session).await?;
+        store.check_lead(user, setup, session).await?;
         store
             .replace_book(user, &self.book, self.write, session)
             .await?;

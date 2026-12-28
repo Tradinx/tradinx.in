@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use mongodb::bson::doc;
 use mongodb::bson::oid::ObjectId;
@@ -5,9 +7,9 @@ use mongodb::ClientSession;
 use tradinx_core::{validate, Setup, SetupState};
 
 use super::error::{code, DUPLICATE_KEY};
-use super::rows::{by_id, AccountRow, RowId, SetupRow};
+use super::rows::{by_id, AccountRow, BookRow, RowId, SetupRow};
 use super::transaction::{Failure, Work};
-use super::{all, limited, Store, StoreError};
+use super::{all, limited, names, Store, StoreError};
 
 impl Store {
     /// Checks a new setup against the user's other ones and saves it together
@@ -18,6 +20,10 @@ impl Store {
 
     /// The same for a changed setup. `before` is what the caller read. When the
     /// setup is no longer like that, nothing is saved.
+    ///
+    /// Only a setup that is off and stays off can get another lead. One that is
+    /// turned on needs a new book first, see `create_book`: the old one does not
+    /// know what the lead has done since.
     pub async fn change_setup(
         &self,
         user: &str,
@@ -50,6 +56,21 @@ impl Store {
         let find = setups.find(doc! { "user": user }).sort(doc! { "_id": 1 });
         let rows = limited(async { all(find.await?).await }).await?;
         Ok(rows.into_iter().map(|row| row.setup).collect())
+    }
+
+    /// Those who have a setup.
+    pub async fn users(&self) -> Result<Vec<String>, StoreError> {
+        let setups = self.setup_rows();
+        names(limited(async { setups.distinct("user", doc! {}).await }).await?)
+    }
+
+    /// Those who have open copies or alerts, also without a setup. It reads much
+    /// more than `users`.
+    pub async fn users_with_something_open(&self) -> Result<Vec<String>, StoreError> {
+        let copies = self.users_with_copies().await?;
+        let alerts = self.users_with_alerts().await?;
+        let users: BTreeSet<String> = copies.into_iter().chain(alerts).collect();
+        Ok(users.into_iter().collect())
     }
 
     pub async fn setup(&self, user: &str, setup_id: &str) -> Result<Option<Setup>, StoreError> {
@@ -133,6 +154,26 @@ impl SaveSetup<'_> {
         }
     }
 
+    async fn check_book(&self, store: &Store, session: &mut ClientSession) -> Result<(), Failure> {
+        let (Some(before), after) = (self.before, self.after) else {
+            return Ok(());
+        };
+        let was_off = before.state == SetupState::Off;
+        let is_off = after.state == SetupState::Off;
+        if before.lead != after.lead && !(was_off && is_off) {
+            return Err(StoreError::NotOff.into());
+        }
+        if !was_off || is_off {
+            return Ok(());
+        }
+        let book = store.book_row(self.user, &after.id, session).await?;
+        let is_new = |book: BookRow| book.lead == after.lead && book.version == book.began_at;
+        match book.is_some_and(is_new) {
+            true => Ok(()),
+            false => Err(StoreError::NotBegun.into()),
+        }
+    }
+
     async fn check_accounts(
         &self,
         store: &Store,
@@ -198,6 +239,7 @@ impl Work for SaveSetup<'_> {
         let (user, id) = (self.user, &self.after.id);
         let saved = store.setup_row(user, id, session).await?;
         self.check_saved(saved.as_ref().map(|row| &row.setup))?;
+        self.check_book(store, session).await?;
         self.check_accounts(store, session).await?;
         let setups = store.setup_rows();
         let replace = setups.replace_one(by_id(user, id), self.row());

@@ -11,7 +11,7 @@ use crate::open::{is_about_the_same, KINDS};
 use super::error::DUPLICATE_KEY;
 use super::rows::{bson_date, date};
 use super::transaction::{Failure, Work};
-use super::{all, error, limited, Store, StoreError};
+use super::{all, error, limited, names, Store, StoreError};
 
 /// One of the texts of an alert.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -69,6 +69,12 @@ impl Store {
             write: ObjectId::new(),
         };
         self.transact(None, &work).await
+    }
+
+    pub(super) async fn users_with_alerts(&self) -> Result<Vec<String>, StoreError> {
+        let alerts = self.alerts();
+        let users = alerts.distinct("user", doc! { "is_open": true });
+        names(limited(async { users.await }).await?)
     }
 
     /// The oldest first.
@@ -322,9 +328,11 @@ fn solved_filter(user: &str, solved: &Solved) -> Result<Document, StoreError> {
     let mut filter = doc! {
         "user": user,
         "is_open": true,
-        "account": &solved.account.0,
         "kind": { "$in": kinds },
     };
+    if let Some(account) = &solved.account {
+        filter.insert("account", &account.0);
+    }
     if let Some(key) = &solved.key {
         filter.insert("key", to_bson(key)?);
     }

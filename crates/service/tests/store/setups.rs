@@ -3,7 +3,10 @@ use tradinx::store::StoreError;
 use tradinx_core::{FollowerState, Setup, SetupError, SetupState};
 
 use crate::mongo::TestDb;
-use crate::samples::{account, empty_book, full_setup, setup, USER};
+use crate::samples::{
+    account, empty_book, full_setup, running, save, saved_book, setup, step, turned_on, with_order,
+    USER,
+};
 
 #[tokio::test]
 async fn an_account_follows_one_lead_even_when_two_requests_race() {
@@ -200,6 +203,128 @@ async fn two_changes_from_the_same_view_never_both_win() {
         };
         assert_eq!(db.store.setups(USER).await, Ok(vec![seen.clone()]));
     }
+}
+
+/// Its book is about the orders of the first one.
+#[tokio::test]
+async fn only_a_setup_that_is_off_gets_another_lead() {
+    let db = TestDb::new("another_lead").await;
+    let off = setup("S1", "L", &["F"]);
+    let with = |lead: &str, state: SetupState| Setup {
+        state,
+        ..setup("S1", lead, &["F"])
+    };
+    db.store
+        .create_setup(USER, &with("L", SetupState::On))
+        .await
+        .unwrap();
+    let mut before = with("L", SetupState::On);
+    for (state, next) in [
+        (SetupState::On, SetupState::On),
+        (SetupState::On, SetupState::Off),
+        (SetupState::Paused, SetupState::Paused),
+    ] {
+        let now = with("L", state);
+        if now != before {
+            db.store.change_setup(USER, &before, &now).await.unwrap();
+        }
+        let refused = db.store.change_setup(USER, &now, &with("M", next)).await;
+        assert_eq!(refused, Err(StoreError::NotOff));
+        before = now;
+    }
+    db.store.change_setup(USER, &before, &off).await.unwrap();
+    let both = with("M", SetupState::On);
+    let refused = db.store.change_setup(USER, &off, &both).await;
+    assert_eq!(refused, Err(StoreError::NotOff));
+
+    let other = with("M", SetupState::Off);
+    assert_eq!(db.store.change_setup(USER, &off, &other).await, Ok(()));
+}
+
+/// The book from before does not know what the lead has done since.
+#[tokio::test]
+async fn a_setup_is_only_turned_on_with_a_new_book_of_its_lead() {
+    let db = TestDb::new("not_begun").await;
+    let lease = db.lease().await;
+    let store = &db.store;
+    let (off, on) = (setup("S1", "L", &["F"]), running());
+    store.create_setup(USER, &off).await.unwrap();
+    let begin = |setup: Setup, version: Option<u64>| {
+        let (store, lease) = (&db.store, &lease);
+        async move {
+            // It knows the order that is counted below.
+            let book = with_order(&empty_book("S1"), 10);
+            let begun = store.create_book(lease, USER, &setup, version, &book).await;
+            begun.unwrap().book
+        }
+    };
+    let refused = Err(StoreError::NotBegun);
+    assert_eq!(store.change_setup(USER, &off, &on).await, refused);
+
+    let book = begin(off.clone(), None).await;
+    assert_eq!(store.change_setup(USER, &off, &on).await, Ok(()));
+    save(&db, &lease, &step(&book, "f1", 15)).await;
+    store.change_setup(USER, &on, &off).await.unwrap();
+    for state in [SetupState::On, SetupState::Paused] {
+        let next = Setup {
+            state,
+            ..off.clone()
+        };
+        assert_eq!(store.change_setup(USER, &off, &next).await, refused);
+    }
+
+    let version = saved_book(&db).await.version;
+    begin(off.clone(), Some(version)).await;
+    let other = setup("S1", "M", &["F"]);
+    let other_on = Setup {
+        state: SetupState::On,
+        ..other.clone()
+    };
+    store.change_setup(USER, &off, &other).await.unwrap();
+    assert_eq!(store.change_setup(USER, &other, &other_on).await, refused);
+    begin(other.clone(), Some(version + 1)).await;
+    assert_eq!(store.change_setup(USER, &other, &other_on).await, Ok(()));
+}
+
+#[tokio::test]
+async fn all_users_with_a_setup_are_listed_once() {
+    let db = TestDb::new("users").await;
+    for (user, id, lead, follower) in [
+        ("U2", "S1", "L", "F"),
+        (USER, "S1", "L", "F"),
+        (USER, "S2", "M", "G"),
+    ] {
+        let setup = Setup {
+            user: user.to_string(),
+            ..setup(id, lead, &[follower])
+        };
+        db.store.create_setup(user, &setup).await.unwrap();
+    }
+    assert_eq!(db.store.users().await, Ok(vec![USER.into(), "U2".into()]));
+}
+
+/// Their orders and alerts still need somebody.
+#[tokio::test]
+async fn users_with_something_open_are_known_without_a_setup() {
+    let (db, lease, book) = turned_on("open_users").await;
+    save(&db, &lease, &step(&book, "f1", 15)).await;
+    let alert = tradinx::alerts::Alert {
+        kind: tradinx::alerts::AlertKind::LoginNeeded,
+        setup_id: None,
+        account: Some(account("F")),
+        key: None,
+        copy_id: None,
+        text: "x".to_string(),
+        units: None,
+        cause: None,
+    };
+    db.store.raise_alert("U2", &alert).await.unwrap();
+    let setups = db.raw.collection::<Document>("setups");
+    setups.delete_many(doc! {}).await.unwrap();
+
+    assert_eq!(db.store.users().await, Ok(Vec::new()));
+    let open = db.store.users_with_something_open().await;
+    assert_eq!(open, Ok(vec![USER.into(), "U2".into()]));
 }
 
 /// With one text as the key, both of these would be `a/b/c`.

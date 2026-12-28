@@ -15,12 +15,13 @@ mod setups;
 mod steps;
 mod transaction;
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, Bson, Document};
 use mongodb::options::{
     ClientOptions, IndexOptions, ReadConcern, ReadPreference, SelectionCriteria, WriteConcern,
 };
@@ -211,4 +212,14 @@ async fn all<T: DeserializeOwned>(mut cursor: Cursor<T>) -> mongodb::error::Resu
         rows.push(cursor.deserialize_current()?);
     }
     Ok(rows)
+}
+
+/// Different names, sorted.
+fn names(values: Vec<Bson>) -> Result<Vec<String>, StoreError> {
+    let text = |value: Bson| match value {
+        Bson::String(name) => Ok(name),
+        _ => Err(StoreError::Database("a name is not a text".to_string())),
+    };
+    let names: Result<BTreeSet<String>, _> = values.into_iter().map(text).collect();
+    Ok(names?.into_iter().collect())
 }

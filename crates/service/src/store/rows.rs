@@ -62,6 +62,8 @@ pub(super) struct BookRow {
     pub id: RowId,
     pub user: String,
     pub setup_id: String,
+    /// Whose orders it counts.
+    pub lead: AccountId,
     pub version: u64,
     /// The version of the first book since the setup was turned on.
     pub began_at: u64,

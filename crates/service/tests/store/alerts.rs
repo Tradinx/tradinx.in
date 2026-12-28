@@ -24,7 +24,7 @@ fn alert(kind: AlertKind) -> Alert {
 fn solved(kinds: &[AlertKind]) -> Solved {
     Solved {
         kinds: kinds.to_vec(),
-        account: account("F"),
+        account: Some(account("F")),
         key: Some(key("I1")),
         setup_id: None,
         copy_id: None,
@@ -152,7 +152,7 @@ async fn a_solved_problem_closes_and_can_come_back() {
     store.raise_alert(USER, &exit).await.unwrap();
     store.raise_alert("U2", &exit).await.unwrap();
     let elsewhere = Solved {
-        account: account("G"),
+        account: Some(account("G")),
         ..solved(&[AlertKind::ExitNeeded])
     };
     let another_copy = Solved {
@@ -192,6 +192,28 @@ async fn a_whole_account_can_be_solved() {
     let all = Solved {
         key: None,
         ..solved(&[AlertKind::LoginNeeded])
+    };
+    db.store.solve_alerts(USER, &all).await.unwrap();
+    assert_eq!(db.store.open_alerts(USER).await.unwrap(), []);
+}
+
+/// One about no account at all, and those about each.
+#[tokio::test]
+async fn a_kind_can_be_solved_for_every_account() {
+    let db = TestDb::new("alert_everywhere").await;
+    let kind = AlertKind::AccessRemoved;
+    for account in [None, Some(account("F")), Some(account("G"))] {
+        let one = Alert {
+            account,
+            key: None,
+            ..alert(kind)
+        };
+        db.store.raise_alert(USER, &one).await.unwrap();
+    }
+    let all = Solved {
+        account: None,
+        key: None,
+        ..solved(&[kind])
     };
     db.store.solve_alerts(USER, &all).await.unwrap();
     assert_eq!(db.store.open_alerts(USER).await.unwrap(), []);

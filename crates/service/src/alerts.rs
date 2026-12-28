@@ -19,6 +19,8 @@ pub enum AlertKind {
     LoginNeeded,
     /// The user must log in to Cirrus again.
     AccessRemoved,
+    /// There has been no live feed for a while, so nothing new is copied.
+    FeedLost,
     DailyLoss,
     /// The position of the lead changed without an order.
     PositionChanged,
@@ -61,7 +63,9 @@ impl AlertKind {
             | AlertKind::ProtectionLeft
             | AlertKind::ExitedTooMuch
             | AlertKind::LeftBehind => About::Copy,
-            AlertKind::LoginNeeded | AlertKind::AccessRemoved => About::Account,
+            AlertKind::LoginNeeded | AlertKind::AccessRemoved | AlertKind::FeedLost => {
+                About::Account
+            }
             AlertKind::ExitNeeded
             | AlertKind::PositionTurned
             | AlertKind::DailyLoss
@@ -129,7 +133,8 @@ pub struct SavedAlert {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Solved {
     pub kinds: Vec<AlertKind>,
-    pub account: AccountId,
+    /// None for every account, and for what is about none.
+    pub account: Option<AccountId>,
     /// None for every key of the account.
     pub key: Option<PositionKey>,
     /// None for every setup.

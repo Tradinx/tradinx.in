@@ -5,8 +5,8 @@ use tradinx_core::{Book, Copy, CopyState, FollowerState, Setup, SetupState, Step
 
 use crate::mongo::TestDb;
 use crate::samples::{
-    begin_again, copy, empty_book, full_book, full_copy, is_saved_once, is_untouched, running,
-    save, saved_book, step, turned_on, ORDER, USER,
+    account, begin_again, copy, empty_book, full_book, full_copy, is_saved_once, is_untouched,
+    running, save, saved_book, step, turned_on, ORDER, USER,
 };
 
 #[tokio::test]
@@ -334,5 +334,29 @@ async fn a_book_of_another_setup_is_refused() {
         .await;
 
     assert_eq!(saved, Err(StoreError::Conflict));
+    assert!(is_untouched(&db, &book).await);
+}
+
+/// The check before a change of the setup cannot be the only one.
+#[tokio::test]
+async fn a_step_for_another_lead_than_that_of_the_book_is_refused() {
+    let (db, lease, book) = turned_on("other_lead").await;
+    let other = Setup {
+        lead: account("M"),
+        ..running()
+    };
+    // Around the rules for changes.
+    let setups = db.raw.collection::<Document>("setups");
+    let change = doc! { "$set": { "setup.lead": "M" } };
+    setups.update_one(doc! {}, change).await.unwrap();
+    let accounts = db.raw.collection::<Document>("setup_accounts");
+    let change = doc! { "$set": { "account": "M" } };
+    let lead = accounts.update_one(doc! { "account": "L" }, change).await;
+    lead.unwrap();
+
+    let step = step(&book, "f1", 15);
+    let saved = db.store.save_step(&lease, USER, &other, 0, &step).await;
+
+    assert_eq!(saved, Err(StoreError::OtherLead));
     assert!(is_untouched(&db, &book).await);
 }

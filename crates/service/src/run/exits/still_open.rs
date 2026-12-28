@@ -152,7 +152,7 @@ pub fn told(before: &Copy, after: &Copy) -> AlertChanges {
     let (was, is) = (units_open(before), units_open(after));
     let over = Solved {
         kinds: vec![AlertKind::UnknownResult],
-        account: after.follower.clone(),
+        account: Some(after.follower.clone()),
         key: Some(after.key.clone()),
         setup_id: Some(after.setup_id.clone()),
         copy_id: Some(after.id.clone()),

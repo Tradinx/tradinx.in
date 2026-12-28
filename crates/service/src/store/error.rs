@@ -24,8 +24,12 @@ pub enum StoreError {
     NotFound,
     /// There is a setup with this ID already.
     Exists,
-    /// A setup must be off before it is deleted.
+    /// A setup must be off before it is deleted or gets another lead.
     NotOff,
+    /// A setup is only turned on with a new book of its lead.
+    NotBegun,
+    /// The book is about the orders of another lead.
+    OtherLead,
     /// The setup names another user than the one who saves it.
     OtherUser,
     AccountInUse,
@@ -48,6 +52,8 @@ impl fmt::Display for StoreError {
             StoreError::NotFound => write!(f, "It does not exist."),
             StoreError::Exists => write!(f, "It exists already."),
             StoreError::NotOff => write!(f, "Turn the setup off first."),
+            StoreError::NotBegun => write!(f, "The setup has no new book to begin with."),
+            StoreError::OtherLead => write!(f, "The saved state is about another lead."),
             StoreError::OtherUser => write!(f, "The setup belongs to another user."),
             StoreError::AccountInUse => write!(f, "An account is already used in another setup."),
             StoreError::Invalid(error) => error.fmt(f),

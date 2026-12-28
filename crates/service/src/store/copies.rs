@@ -13,7 +13,7 @@ use super::books::next;
 use super::open::{Bookless, Units, Writer};
 use super::rows::{bson_date, by_id, check_size, CopyRow};
 use super::transaction::{Failure, Work};
-use super::{all, limited, Lease, Store, StoreError};
+use super::{all, limited, names, Lease, Store, StoreError};
 
 impl Store {
     /// Puts `after` in place of the copy `before`, which is what the caller
@@ -102,6 +102,11 @@ impl Store {
     pub async fn open_copies(&self, user: &str) -> Result<Vec<Copy>, StoreError> {
         self.sorted_copies(doc! { "user": user, "state": is_open()? })
             .await
+    }
+
+    pub(super) async fn users_with_copies(&self) -> Result<Vec<String>, StoreError> {
+        let (copies, filter) = (self.copies(), doc! { "state": is_open()? });
+        names(limited(async { copies.distinct("user", filter).await }).await?)
     }
 
     /// The open copies of one follower, and with them those of today that are

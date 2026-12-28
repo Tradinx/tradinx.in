@@ -13,7 +13,7 @@ pub fn at_the_end(copy: &Copy, ending: &Ending, book: Option<&Book>) -> AlertCha
     let is_taken = copy.tries.last().is_some_and(|last| last.placed_units > 0);
     let login = is_taken.then(|| Solved {
         kinds: vec![AlertKind::LoginNeeded],
-        account: copy.follower.clone(),
+        account: Some(copy.follower.clone()),
         key: None,
         setup_id: None,
         copy_id: None,
@@ -33,7 +33,7 @@ pub fn at_the_end(copy: &Copy, ending: &Ending, book: Option<&Book>) -> AlertCha
 pub fn nothing_left_behind(copy: &Copy) -> Solved {
     Solved {
         kinds: vec![AlertKind::LeftBehind],
-        account: copy.follower.clone(),
+        account: Some(copy.follower.clone()),
         key: Some(copy.key.clone()),
         setup_id: None,
         copy_id: None,
@@ -54,7 +54,7 @@ pub fn over(copy: &Copy, book: &Book) -> Vec<Solved> {
     let kinds: Vec<AlertKind> = kinds.map(|(_, kind)| kind).collect();
     let place = Solved {
         kinds,
-        account: copy.follower.clone(),
+        account: Some(copy.follower.clone()),
         key: Some(copy.key.clone()),
         setup_id: Some(copy.setup_id.clone()),
         copy_id: None,
