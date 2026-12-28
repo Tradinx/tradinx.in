@@ -274,6 +274,24 @@ pub async fn without_the_last_order(house: &House) {
     house.fake().leave_out_order(&tag);
 }
 
+/// The service has such an order book. Until it has worked on that, it still knows
+/// the sale and would save it. So it is followed by orders of the other lead.
+pub async fn forget_the_last_order(house: &House) {
+    without_the_last_order(house).await;
+    house.new_stream().await;
+    for (side, copied) in [(Side::Buy, 1), (Side::Sell, 2)] {
+        house.lead_of("L2", OTHER, side, 75);
+        house
+            .pass_until("the new order book is not worked on", || async {
+                let copies = house.copies("F2").await;
+                let own = copies.iter().filter(|copy| copy.key == key(OTHER));
+                let done = own.filter(|copy| copy.filled_units == 75).count();
+                done == copied
+            })
+            .await;
+    }
+}
+
 /// The one alert, and that it says that an exit may be missing.
 pub async fn told_as_missing(house: &House) -> SavedAlert {
     house
@@ -293,8 +311,7 @@ async fn an_alert_stays_when_an_order_that_was_not_saved_is_gone() {
     house.world.db.refuse_setup("books", Some("S1")).await;
     house.lead(Side::Sell, 75);
     until_told(&house, true).await;
-    without_the_last_order(&house).await;
-    house.new_stream().await;
+    forget_the_last_order(&house).await;
     house.world.db.refuse_setup("books", None).await;
 
     let alert = told_as_missing(&house).await.alert;
@@ -325,8 +342,7 @@ async fn units_of_a_missing_exit_are_named_when_the_setup_is_turned_on_again() {
     house.world.db.refuse_setup("books", Some("S1")).await;
     house.lead(Side::Sell, 75);
     until_told(&house, true).await;
-    without_the_last_order(&house).await;
-    house.new_stream().await;
+    forget_the_last_order(&house).await;
     house.world.db.refuse_setup("books", None).await;
     told_as_missing(&house).await;
 
@@ -392,8 +408,7 @@ async fn an_order_that_waits_behind_the_failed_one_is_kept_too() {
         alert.is_some_and(|row| row.alert.unsaved.len() == 2)
     };
     house.until("the second order is not kept", kept).await;
-    without_the_last_order(&house).await;
-    house.new_stream().await;
+    forget_the_last_order(&house).await;
     house.world.db.refuse_setup("books", None).await;
 
     let alert = told_as_missing(&house).await.alert;
@@ -410,8 +425,7 @@ async fn an_alert_ends_when_only_saved_orders_are_gone() {
     change_row(&house, "books", "S1", doc! { "book": "broken" }).await;
     house.new_stream().await;
     until_told(&house, true).await;
-    without_the_last_order(&house).await;
-    house.new_stream().await;
+    forget_the_last_order(&house).await;
 
     change_row(&house, "books", "S1", doc! { "book": book }).await;
     until_told(&house, false).await;
@@ -435,8 +449,7 @@ async fn an_alert_about_a_missing_order_ends_with_the_setup() {
     house.world.db.refuse_setup("books", Some("S1")).await;
     house.lead(Side::Sell, 75);
     until_told(&house, true).await;
-    without_the_last_order(&house).await;
-    house.new_stream().await;
+    forget_the_last_order(&house).await;
     house.world.db.refuse_setup("books", None).await;
     told_as_missing(&house).await;
     house

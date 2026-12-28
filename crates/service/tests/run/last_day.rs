@@ -12,7 +12,7 @@ use tradinx_core::{FollowerState, Setup, SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::daily_loss::{holding, limited, turn_off, until_paused};
-use crate::failing::{told_as_missing, two_setups, until_told, without_the_last_order};
+use crate::failing::{forget_the_last_order, told_as_missing, two_setups, until_told};
 use crate::house::*;
 use crate::unreadable::put;
 use crate::world::USER;
@@ -168,8 +168,7 @@ async fn the_loss_counts_while_an_exit_may_be_missing() {
     house.world.db.refuse_setup("books", Some("S1")).await;
     house.lead(Side::Sell, 75);
     until_told(&house, true).await;
-    without_the_last_order(&house).await;
-    house.new_stream().await;
+    forget_the_last_order(&house).await;
     house.world.db.refuse_setup("books", None).await;
     told_as_missing(&house).await;
     house.change_setup(limited).await;

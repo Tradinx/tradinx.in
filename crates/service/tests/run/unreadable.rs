@@ -7,7 +7,9 @@ use tradinx::store::StoreError;
 use tradinx_core::{SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
-use crate::failing::{holds, two_setups, until_told, without_the_last_order};
+use crate::failing::{
+    forget_the_last_order, holds, two_setups, until_told, without_the_last_order,
+};
 use crate::house::*;
 use crate::logs;
 use crate::world::{DAY, USER};
@@ -84,8 +86,7 @@ async fn an_order_that_a_setup_missed_while_it_was_unreadable_is_told() {
     house.lead(Side::Sell, 75);
     let has_it = || async { !failed(&house).await.alert.unsaved.is_empty() };
     house.until("the order is not kept", has_it).await;
-    without_the_last_order(&house).await;
-    house.new_stream().await;
+    forget_the_last_order(&house).await;
 
     put(&house, "setups", "setup", setup).await;
     house
