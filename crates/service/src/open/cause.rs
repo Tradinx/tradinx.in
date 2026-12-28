@@ -14,6 +14,9 @@ pub enum Cause {
     /// So many units have filled after their entry was given up, and the
     /// follower had stopped by then.
     Late(i64),
+    /// Only of `LeftBehind`. So many of the units were not to be exited yet,
+    /// because the lead still held its own when the book ended.
+    StillHeld(i64),
 }
 
 impl Cause {

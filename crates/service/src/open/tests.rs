@@ -185,6 +185,57 @@ fn a_new_book_leaves_one_alert_for_each_unit_that_was_open() {
     }
 }
 
+/// The lead still holds 75 of the 150. An order that shows up can have closed
+/// the 75 that were to be exited, and not those.
+#[test]
+fn units_that_the_lead_still_held_are_named_and_not_taken_by_a_late_order() {
+    let with_lead = |units: i64| {
+        let book = owes(150);
+        let held = Held {
+            shares: vec![("o1".into(), Decimal::from(units))],
+            ..book.held[0].clone()
+        };
+        Book {
+            held: vec![held],
+            lead_net: vec![(key(), units)],
+            ..book
+        }
+    };
+    let (half, all_held) = (with_lead(75), with_lead(150));
+    let still = |alerts: &[Alert]| -> Vec<_> {
+        let rows = alerts.iter().filter(|alert| alert.kind == LeftBehind);
+        rows.map(|alert| (alert.units, alert.cause.clone()))
+            .collect()
+    };
+    let held = |units| Some(Cause::StillHeld(units));
+    let of_all = of_the_book_before(&all_held, &[]);
+    assert_eq!(still(&of_all), [(Some(150), held(150))]);
+    let open = of_the_book_before(&half, &[]);
+    assert_eq!(still(&open), [(Some(150), held(75))]);
+    // The next book is replaced too.
+    let twice = of_the_book_before(&half, &open);
+    assert_eq!(still(&twice), [(Some(300), held(150))]);
+
+    let beyond = |units, open: &[Alert]| {
+        let exit = Copy {
+            closed_too_many: units,
+            ..exit()
+        };
+        of_units_beyond(&exit, (units, 0), open)
+    };
+    let kinds = |alerts: &[Alert]| alerts.iter().map(|alert| alert.kind).collect::<Vec<_>>();
+    let part = beyond(50, &open);
+    assert_eq!(
+        (kinds(&part), still(&part)),
+        (vec![LeftBehind], vec![(Some(100), held(75))])
+    );
+    let more = beyond(100, &open);
+    assert_eq!(kinds(&more), [LeftBehind, ExitedTooMuch]);
+    assert_eq!(still(&more), [(Some(75), held(75))]);
+    assert!(more[1].text.contains(" 25 units of I1"), "{}", more[1].text);
+    assert_eq!(kinds(&beyond(75, &of_all)), [ExitedTooMuch]);
+}
+
 fn settled(before: &Copy, filled_units: i64) -> Copy {
     Copy {
         state: match filled_units {

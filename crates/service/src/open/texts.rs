@@ -68,7 +68,7 @@ impl Place<'_> {
         let (kind, text) = match &cause {
             Cause::Failed(why) => (AlertKind::ExitNeeded, failed(&open, why)),
             Cause::Stopped => (AlertKind::ExitNeeded, stopped(&open)),
-            Cause::NoExit => (AlertKind::ExitNeeded, no_exit(&open)),
+            Cause::NoExit | Cause::StillHeld(_) => (AlertKind::ExitNeeded, no_exit(&open)),
             Cause::Late(_) => (AlertKind::LateFillNotExited, late(&open)),
         };
         Alert {
@@ -90,11 +90,10 @@ impl Place<'_> {
     }
 
     /// `units` from before the setup was turned on again, None when nobody has
-    /// worked them out. Without a `copy_id` they are all that no exit was on its
-    /// way for.
+    /// worked them out.
     pub(super) fn behind(&self, copy_id: Option<&str>, units: Option<i64>) -> Alert {
         let open = match units {
-            Some(units) => format!("{} are still to be exited", self.units(units)),
+            Some(units) => format!("{} are still open", self.units(units)),
             None => format!(
                 "Copied units of {} in account {} may still be open",
                 self.key.instrument.0, self.account.0

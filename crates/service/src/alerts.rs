@@ -46,8 +46,8 @@ pub enum AlertKind {
     /// was copied.
     ExitedTooMuch,
     /// Copied units may still be open from before the setup was turned on again
-    /// or deleted. It does not know them any more, so nothing exits them, and only the user
-    /// or an account that holds nothing ends this.
+    /// or deleted. It does not know them any more, so nothing exits them, and
+    /// only the user or an account that holds nothing ends this.
     LeftBehind,
 }
 

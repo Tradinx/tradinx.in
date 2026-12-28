@@ -86,7 +86,7 @@ impl DeleteSetup<'_> {
         let replace = books.replace_one(by_id(user, id), &empty);
         replace.session(&mut *session).await?;
         let by = Writer { user, write, now };
-        let units = Units::Deleted(&row.book);
+        let units = Units::Before(&row.book);
         store.tell_open_units(by, units, session).await
     }
 }

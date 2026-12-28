@@ -317,6 +317,31 @@ async fn an_alert_stays_when_an_order_that_was_not_saved_is_gone() {
     told_as_missing(&house).await;
 }
 
+/// The book still has the lead holding what it has sold, so nothing else says
+/// that these units are open. The new book does not know them.
+#[tokio::test]
+async fn units_of_a_missing_exit_are_named_when_the_setup_is_turned_on_again() {
+    let (house, service) = two_setups("missing_on_again").await;
+    house.world.db.refuse_setup("books", Some("S1")).await;
+    house.lead(Side::Sell, 75);
+    until_told(&house, true).await;
+    without_the_last_order(&house).await;
+    house.new_stream().await;
+    house.world.db.refuse_setup("books", None).await;
+    told_as_missing(&house).await;
+
+    house
+        .change_setup(|setup| setup.state = SetupState::Off)
+        .await;
+    house.answered(service.begin(true)).await.unwrap();
+
+    until_told(&house, false).await;
+    assert_eq!(house.position("F1"), 75);
+    let left = house.alert(AlertKind::LeftBehind).await;
+    let left = left.expect("nothing is told about them").alert;
+    assert_eq!((left.units, left.account), (Some(75), Some(account("F1"))));
+}
+
 #[tokio::test]
 async fn an_alert_stays_when_the_service_starts_on_the_next_morning() {
     let (house, service) = two_setups("next_morning").await;

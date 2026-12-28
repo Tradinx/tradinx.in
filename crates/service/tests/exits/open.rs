@@ -154,12 +154,21 @@ async fn an_order_of_an_earlier_book_that_was_exited_twice_is_told() {
     room.follow_to_the_end().await;
     assert_eq!(room.sold("F1"), 150);
     begun_again(&room, &[(Side::Buy, 150), (Side::Sell, 75)]).await;
+    // The lead still holds as many, and nobody exits these with it any more.
+    names(&room, AlertKind::LeftBehind, 75).await;
 
     room.fake().show_orders();
     room.tell().await;
     room.follow_for(3).await;
 
-    names(&room, AlertKind::ExitedTooMuch, 75).await;
+    // The order has closed others, so both are told.
+    let mut kinds = room.alert_kinds().await;
+    kinds.sort_by_key(|kind| *kind != AlertKind::LeftBehind);
+    assert_eq!(kinds, [AlertKind::LeftBehind, AlertKind::ExitedTooMuch]);
+    for kind in kinds {
+        let text = format!(" {}", room.text_of(kind).await);
+        assert!(text.contains(" 75 units of I1 in account F1"), "{text}");
+    }
 }
 
 /// The next exit had failed, so the units were only exited by the order that
