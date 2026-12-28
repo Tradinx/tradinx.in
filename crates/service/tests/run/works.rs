@@ -210,6 +210,30 @@ async fn a_stop_that_was_not_saved_is_told_while_the_orders_of_a_lead_are_missin
     until_open(&house, AlertKind::CopyingStopped, false).await;
 }
 
+/// The failures are remembered for a while after that, but the user has looked.
+#[tokio::test]
+async fn a_stop_that_the_user_marked_as_done_is_not_saved_again() {
+    let (house, service) = two_setups("not_again").await;
+    house.change_account("L1", |row| row.status = "login_required");
+    let db = &house.world.db;
+    db.refuse_inserts("alerts", true).await;
+    house.world.time.break_off_always("UserLoop>::tick");
+    house
+        .pass_until("the task does not fail", || async {
+            service.runner.health().failing_users == 1
+        })
+        .await;
+    connected_anew(&house).await;
+    house.world.time.break_nothing_off();
+    db.refuse_inserts("alerts", false).await;
+    until_open(&house, AlertKind::CopyingStopped, true).await;
+
+    is_marked_as_done(&house, AlertKind::CopyingStopped).await;
+
+    house.pass(10).await;
+    assert!(house.alert(AlertKind::CopyingStopped).await.is_none());
+}
+
 /// The failures are only in memory, so a restart right after that forgets them.
 #[tokio::test]
 async fn a_stop_that_was_not_saved_is_told_after_a_restart_too() {

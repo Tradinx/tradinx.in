@@ -250,6 +250,21 @@ async fn what_was_told_changes_as_soon_as_the_follower_gets_no_exits() {
     }
 }
 
+/// The setup is saved with another change, and F1 still gets its exits.
+#[tokio::test]
+async fn what_was_told_stays_while_the_follower_still_gets_exits() {
+    for left in ["failed", "held_back", "in_doubt"] {
+        let (room, kind) = left_open(&format!("{left}:stays")).await;
+        let before = room.text_of(kind).await;
+        assert!(before.contains("by themselves"), "{before}");
+
+        let change = |setup: &mut Setup| setup.followers[0].max_lots += 1;
+        room.desk.change_setup(change).await;
+
+        assert_eq!(room.text_of(kind).await, before);
+    }
+}
+
 /// Cirrus has the request already when the setup is turned off.
 #[tokio::test]
 async fn an_exit_that_fails_after_a_stop_is_not_said_to_be_tried_again() {
