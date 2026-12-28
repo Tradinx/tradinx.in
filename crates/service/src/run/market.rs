@@ -1,10 +1,11 @@
-//! On which market an instrument is. Cirrus is asked once per instrument, and
+//! On which market an instrument is, and in which steps its price moves. Cirrus is asked once per instrument, and
 //! everybody who needs it at the same time waits for the same answer.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use rust_decimal::Decimal;
 use tokio::sync::watch;
 use tokio::time::{timeout_at, Instant};
 use tradinx_core::InstrumentId;
@@ -16,8 +17,15 @@ use super::Ctx;
 const MOST_LOOKUPS: u32 = 3;
 
 #[derive(Clone)]
+struct Found {
+    market: Market,
+    /// 0 when Cirrus does not say it. Then a limit is not rounded.
+    tick: Decimal,
+}
+
+#[derive(Clone)]
 enum Answer {
-    Known(Market),
+    Known(Found),
     /// With the steady time of the failure.
     Failed(Duration),
 }
@@ -90,9 +98,39 @@ impl Lookup {
 
 fn market_in(answer: Option<&Answer>) -> Option<Market> {
     match answer {
-        Some(Answer::Known(market)) => Some(market.clone()),
+        Some(Answer::Known(found)) => Some(found.market.clone()),
         Some(Answer::Failed(_)) | None => None,
     }
+}
+
+/// What is known now, without waiting. When nothing is, Cirrus is asked, and
+/// `until_answered` says when to look again.
+pub fn tick_now(ctx: &Ctx, instrument: &InstrumentId) -> Option<Decimal> {
+    let lookup = ctx
+        .markets
+        .lookup(ctx, instrument, ctx.timings.market_retry);
+    let answer = lookup.answer.borrow();
+    match answer.as_ref() {
+        Some(Answer::Known(found)) => Some(found.tick),
+        Some(Answer::Failed(_)) | None => None,
+    }
+}
+
+/// The same for the market.
+pub fn market_now(ctx: &Ctx, instrument: &InstrumentId) -> Option<Market> {
+    let lookup = ctx
+        .markets
+        .lookup(ctx, instrument, ctx.timings.market_retry);
+    let answer = lookup.answer.borrow();
+    market_in(answer.as_ref())
+}
+
+/// Ends when the question that runs now has an answer, or has failed.
+pub async fn until_answered(ctx: &Ctx, instrument: &InstrumentId) {
+    let retry = ctx.timings.market_retry;
+    let mut lookup = ctx.markets.lookup(ctx, instrument, retry);
+    // Without a sender it broke off, and that is an end too.
+    let _ = lookup.answer.wait_for(Option::is_some).await;
 }
 
 /// While every market is open it does not matter for an entry which one it is.
@@ -138,7 +176,13 @@ async fn look_up(ctx: &Ctx, instrument: &InstrumentId) -> Answer {
     let cirrus = &ctx.cirrus;
     let call = |token| async move { cirrus.instrument(&token, instrument).await };
     match with_login(ctx, call).await {
-        Ok(instrument) => Answer::Known(Market::from(instrument)),
+        Ok(row) => {
+            let tick = row.tick_size.filter(|tick| *tick > Decimal::ZERO);
+            Answer::Known(Found {
+                tick: tick.unwrap_or(Decimal::ZERO),
+                market: Market::from(row),
+            })
+        }
         Err(error) => {
             tracing::warn!(instrument = instrument.0, %error, "a market is not known");
             Answer::Failed(ctx.clock.steady())

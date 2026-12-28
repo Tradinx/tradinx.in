@@ -1,0 +1,114 @@
+//! The user has taken the access back, or the login has ended for good. Nothing
+//! can be sent any more, so copying ends and the user is told what is open.
+
+use tradinx_core::{CopyKind, CopyState, Setup, SetupState, SkipReason};
+
+use super::super::entries::save::skip;
+use super::super::hours::{is_open, Purpose};
+use super::lead::Waits;
+use super::state::UserLoop;
+use super::texts;
+use crate::alerts::{Alert, AlertKind};
+use crate::open::units_at;
+use crate::store::StoreError;
+
+impl UserLoop {
+    pub(super) async fn on_access_removed(&mut self) -> Result<(), StoreError> {
+        self.is_out = true;
+        self.feed = None;
+        let mut waits = Waits::default();
+        let mut was_on = false;
+        let held = loop {
+            match self.end_copying(&mut was_on).await {
+                Ok(held) => break held,
+                Err(StoreError::Conflict | StoreError::NotFound) => {}
+                Err(StoreError::Unavailable) => self.wait(&mut waits).await?,
+                Err(error) => return Err(error),
+            }
+        };
+        self.is_copying = false;
+        self.owed.clear();
+        if (was_on || !held.is_empty()) && !self.has_alert(AlertKind::AccessRemoved).await {
+            self.ctx.raise(texts::access_removed(&held)).await;
+        }
+        Ok(())
+    }
+
+    /// Turns everything off, ends what waits, and gives the copied units that
+    /// are open.
+    async fn end_copying(&mut self, was_on: &mut bool) -> Result<Vec<String>, StoreError> {
+        let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
+        let setups = store.setups(&user).await?;
+        for setup in setups.iter().filter(|setup| setup.state != SetupState::Off) {
+            let off = Setup {
+                state: SetupState::Off,
+                ..setup.clone()
+            };
+            store.change_setup(&user, setup, &off).await?;
+            *was_on = true;
+        }
+        let open = store.open_copies(&user).await?;
+        let waiting = open.iter().filter(|copy| copy.state == CopyState::Pending);
+        let (exits, entries): (Vec<_>, Vec<_>) =
+            waiting.partition(|copy| matches!(copy.kind, CopyKind::Exit { .. }));
+        for entry in entries {
+            skip(&self.ctx, entry, SkipReason::LoginNeeded).await;
+        }
+        // Their setup is off, so they end without a request.
+        let exits: Vec<_> = exits.into_iter().cloned().collect();
+        self.hand_on(&exits);
+        let mut held = Vec::new();
+        for setup in &setups {
+            let book = store.book(&user, &setup.id).await?;
+            let rows = book.into_iter().flat_map(|book| book.held);
+            let rows = rows.filter(|row| row.units != 0);
+            held.extend(rows.map(|row| units_at(&row.account, &row.key, row.units)));
+        }
+        Ok(held)
+    }
+
+    /// True when an alert of this kind is open that is about no single account.
+    async fn has_alert(&self, kind: AlertKind) -> bool {
+        let is_it = |alert: &Alert| alert.kind == kind && alert.account.is_none();
+        match self.ctx.store.open_alerts(&self.ctx.user).await {
+            Ok(open) => open.iter().any(|row| is_it(&row.alert)),
+            Err(_) => false,
+        }
+    }
+
+    /// A new login gives tokens again. The setups stay off until the user turns
+    /// them on.
+    pub(super) async fn look_for_a_login(&mut self) {
+        if !self.is_out || self.ctx.tokens.get(&self.ctx.user).await.is_err() {
+            return;
+        }
+        self.is_out = false;
+        self.solve(AlertKind::AccessRemoved, None).await;
+        self.open_feed();
+    }
+
+    /// The user is told once when there is no feed for long while a market is
+    /// open and something depends on it.
+    pub(super) async fn look_at_the_feed(&mut self, is_needed: bool) {
+        let now = self.ctx.clock.steady();
+        let is_market_open = is_open(None, Purpose::Exit, self.ctx.clock.now());
+        if self.is_ready() || self.is_out || !is_market_open || !is_needed {
+            self.lost_since = None;
+            return;
+        }
+        let since = *self.lost_since.get_or_insert(now);
+        let is_long = now.saturating_sub(since) >= self.ctx.timings.feed_lost;
+        if !is_long || self.is_loss_told {
+            return;
+        }
+        self.is_loss_told = true;
+        if !self.has_alert(AlertKind::FeedLost).await {
+            self.ctx.raise(texts::feed_lost()).await;
+        }
+    }
+
+    pub(super) async fn feed_is_back(&mut self) {
+        (self.lost_since, self.is_loss_told) = (None, false);
+        self.solve(AlertKind::FeedLost, None).await;
+    }
+}

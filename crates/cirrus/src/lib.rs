@@ -18,7 +18,7 @@ pub use rest::Cirrus;
 pub use stream::{open_feed, open_feed_with, FeedEvent, FeedTimings, NoToken, TokenSource};
 pub use transport::{http_client, Timeouts, NOTHING_DONE};
 pub use wire::{
-    AccountReadiness, AccountUpdates, AccountView, EntryOrder, ExitOrder, ExitResult,
-    InstrumentRow, MissingField, OrderData, OrderSide, PositionRow, ProductCode, SliceResult,
-    SliceStatus, SplitFrom,
+    AccountPositions, AccountReadiness, AccountUpdates, AccountView, EntryOrder, ExitOrder,
+    ExitResult, InstrumentRow, MissingField, OrderData, OrderSide, PositionRow, ProductCode,
+    SliceResult, SliceStatus, SplitFrom,
 };

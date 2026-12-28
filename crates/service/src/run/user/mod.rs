@@ -1,0 +1,31 @@
+//! One user: what the feed brings, one event after the other.
+//!
+//! 1. Nothing is done before the whole first set of snapshots has arrived
+//!    (`feed`). Then what a stop has left open is taken up again, and after it
+//!    what the lead has filled meanwhile (`lead`, `sweep`).
+//! 2. Each update of a lead is saved with its copies before anything is sent.
+//!    Sending happens in other tasks, which report when they are over.
+//! 3. Once a second everything that is open is looked at, so nothing depends on
+//!    one event (`tick`). Each account has its own loops for its orders
+//!    (`follow`).
+//! 4. Accounts that Cirrus cannot trade in now are `away` (`accounts`). What
+//!    they owe is asked for when they are back (`owed`).
+//! 5. `turning` turns a setup on, and `access` ends copying when the user has
+//!    taken the access back.
+
+mod access;
+mod accounts;
+mod feed;
+mod follow;
+mod lead;
+mod owed;
+mod rows;
+mod state;
+mod sweep;
+mod texts;
+mod tick;
+mod turning;
+
+pub(super) use state::{Source, UserLoop};
+pub(super) use turning::Request;
+pub use turning::{TurnOnError, TurnedOn};

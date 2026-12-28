@@ -1,0 +1,98 @@
+//! All orders of today of every account, also those that are not ours. Turning
+//! on needs those of the lead, and so does an entry that waits for its price.
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use tradinx_cirrus::OrderData;
+use tradinx_core::{AccountId, LeadOrder};
+
+use super::super::entries::joined;
+use super::super::orders::lead_order;
+
+#[derive(Default)]
+struct Book {
+    /// By order tag.
+    rows: BTreeMap<String, OrderData>,
+    /// When a fill of it was last heard, by our clock.
+    filled_at: Option<DateTime<Utc>>,
+}
+
+/// Lives in the task of one user, which changes it in place.
+#[derive(Default)]
+pub struct OrderRows(BTreeMap<AccountId, Book>);
+
+impl OrderRows {
+    /// The whole order book of an account.
+    pub fn replace(&mut self, account: &AccountId, orders: &[OrderData], now: DateTime<Utc>) {
+        let before = self.0.remove(account).unwrap_or_default();
+        let after = Book {
+            filled_at: before.filled_at,
+            rows: BTreeMap::new(),
+        };
+        self.0.insert(account.clone(), after);
+        for row in orders {
+            let known = before.rows.get(&row.order_tag);
+            self.put(account, row, known, now);
+        }
+    }
+
+    pub fn update(&mut self, account: &AccountId, row: &OrderData, now: DateTime<Utc>) {
+        let book = self.0.get(account);
+        let known = book.and_then(|book| book.rows.get(&row.order_tag)).cloned();
+        self.put(account, row, known.as_ref(), now);
+    }
+
+    fn put(
+        &mut self,
+        account: &AccountId,
+        row: &OrderData,
+        known: Option<&OrderData>,
+        now: DateTime<Utc>,
+    ) {
+        let newest = known.map_or_else(|| row.clone(), |known| joined(row, known));
+        let had = known.map_or(0, |known| known.filled_qty);
+        let book = self.0.entry(account.clone()).or_default();
+        if newest.filled_qty != had {
+            book.filled_at = Some(now);
+        }
+        book.rows.insert(newest.order_tag.clone(), newest);
+    }
+
+    pub fn of(&self, account: &AccountId) -> impl Iterator<Item = &OrderData> {
+        self.0
+            .get(account)
+            .into_iter()
+            .flat_map(|book| book.rows.values())
+    }
+
+    /// The one with this ID, as the rules use it.
+    pub fn lead_order(&self, account: &AccountId, id: &str) -> Option<LeadOrder> {
+        let orders = self.of(account).filter_map(|row| lead_order(row).ok());
+        orders
+            .into_iter()
+            .find(|order| order.order_id.as_deref() == Some(id))
+    }
+
+    /// When the account last had a fill, by the clock of its broker. When the
+    /// broker does not say it, the time at which we heard of it.
+    pub fn last_fill(&self, account: &AccountId) -> Option<DateTime<Utc>> {
+        let heard = self.0.get(account).and_then(|book| book.filled_at);
+        let filled = self.of(account).filter(|row| row.filled_qty > 0);
+        filled
+            .filter_map(|row| row.broker_updated_at.or(heard))
+            .max()
+    }
+}
+
+/// The oldest first. A set of snapshots has the newest first.
+pub fn oldest_first(orders: &[OrderData]) -> Vec<OrderData> {
+    let mut sorted = orders.to_vec();
+    sorted.sort_by_key(|row| {
+        (
+            row.broker_updated_at.unwrap_or(row.created_at),
+            row.created_at,
+        )
+    });
+    sorted
+}

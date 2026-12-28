@@ -135,6 +135,11 @@ impl Known {
         Some(nets.get(key).copied().unwrap_or(0))
     }
 
+    /// All of them. None when nobody knows them.
+    pub fn nets(&self, account: &AccountId) -> Option<Nets> {
+        self.inner().positions.get(account).cloned()
+    }
+
     /// False until a whole order book of the account was heard, for example
     /// after a restart.
     pub fn has_order_book(&self, account: &AccountId) -> bool {

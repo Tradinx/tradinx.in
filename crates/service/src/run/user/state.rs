@@ -1,0 +1,195 @@
+//! What the task of one user knows, and its loop.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::pending;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use tokio_util::sync::{CancellationToken, DropGuard};
+use tradinx_cirrus::{open_feed_with, AccountView, FeedEvent, FeedTimings, OrderData};
+use tradinx_core::{AccountId, InstrumentId, PositionKey};
+use url::Url;
+
+use super::super::entries::forget_all_positions;
+use super::super::{Ctx, UserTokens};
+use super::accounts::Away;
+use super::feed::Set;
+use super::rows::OrderRows;
+use super::turning::{LeadRead, Request, Turning};
+use crate::store::StoreError;
+
+/// Where the feed comes from.
+#[derive(Clone)]
+pub struct Source {
+    pub url: Url,
+    pub timings: FeedTimings,
+}
+
+/// What other tasks tell the loop.
+pub(super) enum Report {
+    /// The work on these copies is over.
+    Over(Vec<String>),
+    /// It was asked in which steps this instrument moves.
+    TickAsked(InstrumentId),
+    /// None when Cirrus did not give them.
+    Accounts(Option<Vec<AccountView>>),
+    /// The order book of an account that was away.
+    Back(AccountId, Vec<OrderData>),
+    LeadRead(String, Box<LeadRead>),
+}
+
+/// A held row of a setup for which it is asked whether an exit is owed.
+pub(super) type Owed = (String, AccountId, PositionKey);
+
+pub struct UserLoop {
+    pub(super) ctx: Ctx,
+    source: Source,
+    /// Ends with this loop, however that ends, and everything it has started
+    /// with it.
+    pub(super) stop: CancellationToken,
+    _stop_at_the_end: DropGuard,
+    reports: mpsc::UnboundedReceiver<Report>,
+    pub(super) report: mpsc::UnboundedSender<Report>,
+
+    pub(super) feed: Option<mpsc::Receiver<FeedEvent>>,
+    /// What has arrived of a set that is not complete.
+    pub(super) set: Option<Set>,
+    /// Shared with the loops of the accounts.
+    pub(super) is_ready: Arc<AtomicBool>,
+    /// Since when there was no feed while a market was open.
+    pub(super) lost_since: Option<Duration>,
+    pub(super) is_loss_told: bool,
+    /// True once what a stop has left open was taken up again.
+    pub(super) is_recovered: bool,
+    /// The user has taken the access back.
+    pub(super) is_out: bool,
+
+    pub(super) rows: OrderRows,
+    /// The leads of all setups.
+    pub(super) leads: BTreeSet<AccountId>,
+    /// At least one setup is on.
+    pub(super) is_copying: bool,
+    pub(super) followed: BTreeSet<AccountId>,
+    /// Copies that a task works on.
+    pub(super) running: BTreeSet<String>,
+    pub(super) ticks_asked: BTreeSet<InstrumentId>,
+
+    pub(super) away: BTreeMap<AccountId, Away>,
+    /// A position of each account with an exit that is open or has failed.
+    pub(super) exits_due: BTreeMap<AccountId, PositionKey>,
+    /// Accounts whose waiting exits the user was told about.
+    pub(super) told_waiting: BTreeSet<AccountId>,
+    pub(super) looked_at_accounts: Option<Duration>,
+    pub(super) is_looking_at_accounts: bool,
+
+    pub(super) owed: BTreeSet<Owed>,
+    /// Which kinds of markets were open at the last look.
+    pub(super) were_open: (bool, bool),
+    pub(super) turning: Vec<Turning>,
+}
+
+impl UserLoop {
+    pub fn new(ctx: &Ctx, source: &Source, stop: &CancellationToken) -> UserLoop {
+        let (report, reports) = mpsc::unbounded_channel();
+        let stop = stop.child_token();
+        UserLoop {
+            ctx: ctx.clone(),
+            source: source.clone(),
+            _stop_at_the_end: stop.clone().drop_guard(),
+            stop,
+            reports,
+            report,
+            feed: None,
+            set: None,
+            is_ready: Arc::default(),
+            lost_since: None,
+            is_loss_told: false,
+            is_recovered: false,
+            is_out: false,
+            rows: OrderRows::default(),
+            leads: BTreeSet::new(),
+            is_copying: false,
+            followed: BTreeSet::new(),
+            running: BTreeSet::new(),
+            ticks_asked: BTreeSet::new(),
+            away: BTreeMap::new(),
+            exits_due: BTreeMap::new(),
+            told_waiting: BTreeSet::new(),
+            looked_at_accounts: None,
+            is_looking_at_accounts: false,
+            owed: BTreeSet::new(),
+            were_open: (false, false),
+            turning: Vec::new(),
+        }
+    }
+
+    /// Goes on until it is stopped. What has begun is never cut off: only the
+    /// waits end early.
+    pub async fn run(mut self, mut requests: mpsc::Receiver<Request>) -> Result<(), StoreError> {
+        forget_all_positions(&self.ctx);
+        self.open_feed();
+        let clock = self.ctx.clock.clone();
+        let every = self.ctx.timings.look_every;
+        let mut pause = Box::pin(clock.pause(every));
+        loop {
+            tokio::select! {
+                () = self.stop.cancelled() => return Ok(()),
+                event = next(&mut self.feed) => self.on_event(event).await?,
+                Some(report) = self.reports.recv() => self.on_report(report).await?,
+                Some(request) = requests.recv() => self.on_request(request),
+                () = &mut pause => {
+                    self.tick().await?;
+                    pause = Box::pin(clock.pause(every));
+                }
+            }
+        }
+    }
+
+    pub(super) fn open_feed(&mut self) {
+        let tokens = UserTokens {
+            tokens: self.ctx.tokens.clone(),
+            user: self.ctx.user.clone(),
+        };
+        let (url, stop) = (self.source.url.clone(), self.stop.child_token());
+        self.feed = Some(open_feed_with(url, tokens, stop, self.source.timings));
+    }
+
+    async fn on_report(&mut self, report: Report) -> Result<(), StoreError> {
+        match report {
+            Report::Over(ids) => {
+                self.running.retain(|id| !ids.contains(id));
+                Ok(())
+            }
+            Report::TickAsked(instrument) => {
+                self.ticks_asked.remove(&instrument);
+                self.sweep().await
+            }
+            Report::Accounts(views) => self.on_accounts(views).await,
+            Report::Back(account, orders) => self.on_back(&account, &orders).await,
+            Report::LeadRead(setup_id, read) => self.on_lead_read(&setup_id, *read).await,
+        }
+    }
+
+    pub(super) fn is_ready(&self) -> bool {
+        self.is_ready.load(Ordering::SeqCst)
+    }
+
+    /// Runs beside the loop, and tells it when it is over.
+    pub(super) fn aside(&self, work: impl std::future::Future<Output = Report> + Send + 'static) {
+        let report = self.report.clone();
+        tokio::spawn(async move {
+            // Nobody listens any more when the loop has ended.
+            let _ = report.send(work.await);
+        });
+    }
+}
+
+/// None when the feed has ended. Without one it never comes back.
+async fn next(feed: &mut Option<mpsc::Receiver<FeedEvent>>) -> Option<FeedEvent> {
+    match feed {
+        Some(events) => events.recv().await,
+        None => pending().await,
+    }
+}

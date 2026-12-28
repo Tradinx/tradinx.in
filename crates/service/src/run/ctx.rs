@@ -53,6 +53,20 @@ pub struct Timings {
     pub market_wait: Duration,
     /// How long nobody asks again for a market after a failure.
     pub market_retry: Duration,
+    /// How long an entry waits for the price that the lead has paid.
+    pub price_wait: Duration,
+    /// Between two looks at everything that is open.
+    pub look_every: Duration,
+    /// Between two looks at the accounts, and while one of them is away.
+    pub accounts_every: Duration,
+    pub accounts_soon: Duration,
+    /// After this long without the feed the user is told.
+    pub feed_lost: Duration,
+    /// How long turning a setup on waits until the lead's orders and positions
+    /// are of the same moment.
+    pub turn_on: Duration,
+    /// How long a stop waits for requests that have begun.
+    pub stop: Duration,
 }
 
 impl Default for Timings {
@@ -67,6 +81,13 @@ impl Default for Timings {
             retry_wait: Duration::from_secs(1),
             market_wait: Duration::from_secs(1),
             market_retry: Duration::from_secs(5),
+            price_wait: Duration::from_secs(10),
+            look_every: Duration::from_secs(1),
+            accounts_every: Duration::from_secs(30),
+            accounts_soon: Duration::from_secs(5),
+            feed_lost: Duration::from_secs(120),
+            turn_on: Duration::from_secs(30),
+            stop: Duration::from_secs(20),
         }
     }
 }

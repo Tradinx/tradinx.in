@@ -1,0 +1,79 @@
+//! What is looked at once a second, so that nothing depends on one event.
+
+use std::collections::BTreeSet;
+
+use tradinx_core::{AccountId, Setup, SetupState};
+
+use super::super::hours::{is_open, Purpose};
+use super::state::UserLoop;
+use super::sweep::is_exit;
+use crate::alerts::AlertKind;
+use crate::store::StoreError;
+
+impl UserLoop {
+    pub(super) async fn tick(&mut self) -> Result<(), StoreError> {
+        self.look_for_a_login().await;
+        if self.feed.is_none() && !self.is_out {
+            self.open_feed();
+        }
+        if let Err(error) = self.look_at_setups().await {
+            // The next look comes soon.
+            tracing::error!(%error, "the setups were not read");
+            return Ok(());
+        }
+        self.look_at_accounts_when_due();
+        self.tell_who_must_log_in().await;
+        self.sweep().await?;
+        if self.is_ready() {
+            self.look_at_the_markets().await;
+            self.give_what_is_owed().await?;
+        }
+        let is_needed = self.is_copying || !self.running.is_empty();
+        self.look_at_the_feed(is_needed).await;
+        self.go_on_turning().await
+        // A new day, the daily loss, contracts that have expired and the
+        // position of the lead are looked at from here later.
+    }
+
+    /// Who leads, and who is followed. An account of an open copy or alert is
+    /// followed too, although its setup may be gone.
+    pub(super) async fn look_at_setups(&mut self) -> Result<(), StoreError> {
+        let (store, user) = (&self.ctx.store, &self.ctx.user);
+        let setups = store.setups(user).await?;
+        let copies = store.open_copies(user).await?;
+        let alerts = store.open_alerts(user).await?;
+        let of_setups = setups.iter().flat_map(|setup| &setup.followers);
+        let of_setups = of_setups.map(|row| row.account.clone());
+        let open = copies.iter().filter(|copy| is_exit(copy));
+        let open = open.map(|copy| (copy.follower.clone(), copy.key.clone()));
+        let failed = alerts.iter().map(|row| &row.alert);
+        let failed = failed.filter(|alert| alert.kind == AlertKind::ExitNeeded);
+        let failed = failed.filter_map(|alert| alert.account.clone().zip(alert.key.clone()));
+        self.exits_due = open.chain(failed).collect();
+        let of_copies = copies.into_iter().map(|copy| copy.follower);
+        let of_alerts = alerts.into_iter().filter_map(|row| row.alert.account);
+        let accounts: BTreeSet<AccountId> = of_setups.chain(of_copies).chain(of_alerts).collect();
+        let is_on = |setup: &Setup| setup.state != SetupState::Off;
+        self.is_copying = setups.iter().any(is_on);
+        self.leads = setups.into_iter().map(|setup| setup.lead).collect();
+        self.follow(accounts);
+        Ok(())
+    }
+
+    /// An exit that waited for a market is asked for when it opens.
+    async fn look_at_the_markets(&mut self) {
+        let now = self.ctx.clock.now();
+        let are_open = (
+            is_open(None, Purpose::Exit, now),
+            is_open(None, Purpose::Entry, now),
+        );
+        let has_opened = are_open.0 && !self.were_open.0 || are_open.1 && !self.were_open.1;
+        if has_opened {
+            if let Err(error) = self.ask_what_is_owed(None).await {
+                tracing::error!(%error, "it was not asked what is owed");
+                return;
+            }
+        }
+        self.were_open = are_open;
+    }
+}

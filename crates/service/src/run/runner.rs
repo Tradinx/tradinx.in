@@ -1,0 +1,292 @@
+//! The whole service: it holds the lease and runs the tasks of all users.
+//!
+//! Only the holder of the lease may send. A lease that is lost stops everything
+//! at once. A stop lets what has begun come to its end, and then gives the lease
+//! back, so that the next start need not wait for it.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+use tradinx_cirrus::{Cirrus, FeedTimings};
+use url::Url;
+
+use super::term::Term;
+use super::user::{Request, Source, TurnOnError, TurnedOn};
+use super::{Gate, Notice, Parts, Timings};
+use crate::clock::Clock;
+use crate::random::new_secret;
+use crate::store::{Lease, Store, StoreError, LEASE_RENEW_EVERY};
+use crate::tokens::Tokens;
+
+/// Between two tries to get or renew the lease, and between two looks for new
+/// users.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+const USERS_EVERY: Duration = Duration::from_secs(5);
+/// After this long without a renewal the lease counts as lost. It lasts 30
+/// seconds, and the database refuses writes in its last 6.
+const LOST_AFTER: Duration = Duration::from_secs(24);
+
+/// The same as `Parts`, before there is a lease.
+#[derive(Clone)]
+pub struct RunnerParts {
+    pub store: Store,
+    pub cirrus: Cirrus,
+    /// The address of Cirrus, for the live feed.
+    pub feed_url: Url,
+    pub feed_timings: FeedTimings,
+    pub tokens: Tokens,
+    pub clock: Clock,
+    pub own_app: String,
+    pub timings: Timings,
+    pub notices: mpsc::UnboundedSender<Notice>,
+}
+
+/// For the health check.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Health {
+    /// This copy of the service does the copying.
+    pub is_in_charge: bool,
+    /// Since when the database does not answer.
+    pub database_away_since: Option<DateTime<Utc>>,
+}
+
+pub struct Runner {
+    parts: RunnerParts,
+    /// New for each start, so that two copies never share a lease.
+    holder: String,
+    term: Mutex<Option<Arc<Term>>>,
+    health: Mutex<Health>,
+}
+
+/// How a term ended.
+enum End {
+    Stopped,
+    Lost,
+}
+
+impl Runner {
+    pub fn new(parts: RunnerParts) -> Runner {
+        Runner {
+            parts,
+            holder: new_secret().expose().to_string(),
+            term: Mutex::default(),
+            health: Mutex::default(),
+        }
+    }
+
+    /// Runs until `stop`. While another copy of the service has the lease, it
+    /// waits for it.
+    pub async fn run_all(&self, stop: CancellationToken) {
+        while !stop.is_cancelled() {
+            let asked_at = self.parts.clock.steady();
+            match self.take_lease().await {
+                Ok(Some(lease)) => self.hold(lease, asked_at, &stop).await,
+                Ok(None) => {}
+                Err(error) => tracing::error!(%error, "the lease was not taken"),
+            }
+            self.pause(&stop).await;
+        }
+    }
+
+    async fn pause(&self, stop: &CancellationToken) {
+        tokio::select! {
+            () = stop.cancelled() => {}
+            () = self.parts.clock.pause(LOOK_EVERY) => {}
+        }
+    }
+
+    async fn take_lease(&self) -> Result<Option<Lease>, StoreError> {
+        let now = self.parts.clock.now();
+        let taken = self.parts.store.take_lease(&self.holder, now).await;
+        let mut health = self.health.lock().unwrap_or_else(PoisonError::into_inner);
+        health.database_away_since = match taken {
+            Ok(_) => None,
+            Err(_) => health.database_away_since.or(Some(now)),
+        };
+        taken
+    }
+
+    /// One term, from its first task to its last.
+    async fn hold(&self, lease: Lease, asked_at: Duration, stop: &CancellationToken) {
+        tracing::info!(term = lease.term, "this copy of the service is in charge");
+        let term = Term::new(self.parts_of(&lease), self.source());
+        self.set_term(Some(term.clone()));
+        let mut renewal = Renewal {
+            lease: &lease,
+            renewed_at: asked_at,
+        };
+        let end = self.keep(&term, &mut renewal, stop).await;
+        self.set_term(None);
+        match end {
+            End::Lost => {
+                term.parts.gate.lose();
+                term.stop.cancel();
+                tracing::error!("the lease is lost, so nothing is sent any more");
+            }
+            End::Stopped => self.finish(&term, &mut renewal).await,
+        }
+    }
+
+    async fn keep(
+        &self,
+        term: &Arc<Term>,
+        renewal: &mut Renewal<'_>,
+        stop: &CancellationToken,
+    ) -> End {
+        let (mut looked_at, mut is_first) = (None, true);
+        loop {
+            if stop.is_cancelled() {
+                return End::Stopped;
+            }
+            if !self.renew(renewal).await {
+                return End::Lost;
+            }
+            let now = self.parts.clock.steady();
+            if looked_at.is_none_or(|at| now.saturating_sub(at) >= USERS_EVERY) {
+                match self.start_users(term, is_first).await {
+                    Ok(()) => (looked_at, is_first) = (Some(now), false),
+                    Err(error) => tracing::error!(%error, "the users were not read"),
+                }
+            }
+            self.pause(stop).await;
+        }
+    }
+
+    /// Users can have open orders without a setup. Nobody else makes new ones
+    /// while this term lasts, so once is enough.
+    async fn start_users(&self, term: &Arc<Term>, is_first: bool) -> Result<(), StoreError> {
+        let mut users = self.parts.store.users().await?;
+        if is_first {
+            users.extend(self.parts.store.users_with_something_open().await?);
+        }
+        users.iter().for_each(|user| term.ensure(user));
+        Ok(())
+    }
+
+    /// False when the lease is lost.
+    async fn renew(&self, renewal: &mut Renewal<'_>) -> bool {
+        let asked_at = self.parts.clock.steady();
+        let before = renewal.renewed_at;
+        let age = |now: Duration| now.saturating_sub(before);
+        if age(asked_at) < LEASE_RENEW_EVERY {
+            return true;
+        }
+        match self.take_lease().await {
+            Ok(Some(lease)) if lease == *renewal.lease => {
+                let is_in_time = age(asked_at) < LOST_AFTER;
+                renewal.renewed_at = asked_at;
+                is_in_time
+            }
+            // It ran out, and somebody else may have had it since.
+            Ok(_) => false,
+            Err(error) => {
+                tracing::error!(%error, "the lease was not renewed");
+                age(self.parts.clock.steady()) < LOST_AFTER
+            }
+        }
+    }
+
+    /// No new request, then no new write, and then the lease is given back. When
+    /// something does not end in time, the lease ends by itself instead.
+    async fn finish(&self, term: &Term, renewal: &mut Renewal<'_>) {
+        let gate = &term.parts.gate;
+        gate.close_sends();
+        term.stop.cancel();
+        let ends = async {
+            gate.sends_over().await;
+            term.over().await;
+            gate.close_writes();
+            gate.writes_over().await;
+        };
+        let renews = async {
+            while self.renew(renewal).await {
+                self.parts.clock.pause(LOOK_EVERY).await;
+            }
+        };
+        let is_over = tokio::select! {
+            ended = timeout(self.parts.timings.stop, ends) => ended.is_ok(),
+            () = renews => false,
+        };
+        gate.lose();
+        if !is_over {
+            tracing::error!("the stop did not wait for everything that had begun");
+            return;
+        }
+        if let Err(error) = self.parts.store.release_lease(renewal.lease).await {
+            tracing::warn!(%error, "the lease was not given back");
+        }
+    }
+
+    fn parts_of(&self, lease: &Lease) -> Parts {
+        let parts = self.parts.clone();
+        Parts {
+            store: parts.store,
+            lease: lease.clone(),
+            gate: Gate::default(),
+            cirrus: parts.cirrus,
+            tokens: parts.tokens,
+            clock: parts.clock,
+            own_app: parts.own_app,
+            timings: parts.timings,
+            notices: parts.notices,
+        }
+    }
+
+    fn source(&self) -> Source {
+        Source {
+            url: self.parts.feed_url.clone(),
+            timings: self.parts.feed_timings,
+        }
+    }
+
+    fn term(&self) -> Option<Arc<Term>> {
+        let term = self.term.lock().unwrap_or_else(PoisonError::into_inner);
+        term.clone()
+    }
+
+    fn set_term(&self, term: Option<Arc<Term>>) {
+        let is_in_charge = term.is_some();
+        *self.term.lock().unwrap_or_else(PoisonError::into_inner) = term;
+        let mut health = self.health.lock().unwrap_or_else(PoisonError::into_inner);
+        health.is_in_charge = is_in_charge;
+    }
+
+    /// Begins copying. What the lead holds already is not copied.
+    ///
+    /// Turning on again begins anew: units that followers still hold from before
+    /// are not copied any more. So it is refused while there are any, unless
+    /// `user_knows`.
+    pub async fn turn_on(
+        &self,
+        user: &str,
+        setup_id: &str,
+        user_knows: bool,
+    ) -> Result<TurnedOn, TurnOnError> {
+        let term = self.term().ok_or(TurnOnError::NotReady)?;
+        term.ensure(user);
+        let task = term.to(user).ok_or(TurnOnError::NotReady)?;
+        let (answer, answered) = oneshot::channel();
+        let request = Request {
+            setup_id: setup_id.to_string(),
+            user_knows,
+            answer,
+        };
+        let sent = task.send(request).await;
+        sent.map_err(|_| TurnOnError::NotReady)?;
+        answered.await.unwrap_or(Err(TurnOnError::NotReady))
+    }
+
+    pub fn health(&self) -> Health {
+        *self.health.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+struct Renewal<'a> {
+    lease: &'a Lease,
+    /// When the last renewal that worked was asked for.
+    renewed_at: Duration,
+}
