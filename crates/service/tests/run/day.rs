@@ -90,6 +90,47 @@ async fn a_new_contract_with_the_number_of_an_old_one_is_copied() {
     assert!(matches!(last.kind, CopyKind::Exit { .. }));
 }
 
+/// The service was down from the last day of the old contract until the day on
+/// which the lead bought the new one, or until the day after it.
+#[tokio::test]
+async fn units_of_a_new_contract_do_not_end_with_the_old_one_after_a_stop() {
+    for days_late in [0, 1] {
+        let name = format!("number_stop_{days_late}");
+        let (house, service) = House::at_night(&name, &["F1"]).await;
+        let ends = |day: &str| {
+            let day = Some(day.to_string());
+            let change = |found: &mut FakeInstrument| found.expiry = day;
+            house.fake().change_instrument(INSTRUMENT, change);
+        };
+        ends("2027-01-15");
+        house.lead(Side::Buy, 75);
+        house.until_held("F1", 75).await;
+        house.looked_at().await;
+        assert_eq!(house.book().await.unwrap().expiries.len(), 1);
+        service.stop().await;
+        forget_orders(&house);
+        for account in ["L1", "F1"] {
+            let fake = house.fake();
+            fake.change_position(account, INSTRUMENT, key(INSTRUMENT).product, -75);
+        }
+        ends("2027-02-26");
+        // Monday, 10:00 in India.
+        house.world.time.pass(2 * DAY + 10 * HOUR + 10 * MINUTE);
+        house.lead(Side::Buy, 75);
+        house.world.time.pass(days_late * DAY + 5 * MINUTE);
+
+        let _service = house.start().await;
+        house.looked_at().await;
+
+        let book = house.book().await.unwrap();
+        assert_eq!(book.lead_net, [(key(INSTRUMENT), 75)], "{days_late}");
+        assert_eq!(house.held("F1").await, 0);
+        house.lead(Side::Sell, 75);
+        house.caught_up().await;
+        assert_eq!((house.position("L1"), house.position("F1")), (0, 0));
+    }
+}
+
 #[tokio::test]
 async fn an_expired_contract_is_closed_in_the_book() {
     let (house, _service) = House::at_night("expired", &["F1"]).await;

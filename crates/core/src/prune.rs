@@ -48,7 +48,7 @@ pub fn prune(book: &Book, today: NaiveDate) -> Book {
 }
 
 /// The day that the ID of an order starts with.
-pub(crate) fn day_of(order_id: &str) -> Option<NaiveDate> {
+pub fn day_of(order_id: &str) -> Option<NaiveDate> {
     let (day, _) = order_id.split_once('-')?;
     NaiveDate::parse_from_str(day, "%Y%m%d").ok()
 }

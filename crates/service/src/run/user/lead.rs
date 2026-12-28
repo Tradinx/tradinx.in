@@ -6,7 +6,8 @@ use std::time::Duration;
 use chrono::NaiveDate;
 use tradinx_cirrus::OrderData;
 use tradinx_core::{
-    on_lead_order, AccountId, Book, Conditions, LeadOrder, Seen, Setup, SetupState,
+    day_of, on_lead_order, with_expired, AccountId, Book, Conditions, LeadOrder, Seen, Setup,
+    SetupState,
 };
 
 use super::super::market::{tick_now, until_answered};
@@ -16,7 +17,6 @@ use super::daily::with_stops;
 use super::state::{Report, UserLoop};
 use super::today::{book_of_today, contracts_of};
 use crate::days::Days;
-use crate::india;
 use crate::open::holds_copied;
 use crate::store::{Found, StoreError};
 
@@ -143,9 +143,9 @@ impl UserLoop {
         let today = self.today();
         let days = &self.days_of(today).await?;
         // What an earlier day has left is counted on that day.
-        let book = &match is_of_an_earlier_day(order, today) {
-            true => saved.clone(),
-            false => book_of_today(saved, &contracts_of(&self.ctx, saved), today),
+        let book = &match earlier_day(order, today) {
+            Some(day) => with_expired(saved, day),
+            None => book_of_today(saved, &contracts_of(&self.ctx, saved), today),
         };
         let as_today = &with_stops(setup, days, today);
         let tick = self.tick_of(order);
@@ -201,10 +201,10 @@ impl UserLoop {
     }
 }
 
-/// The ID of an order begins with its day. One without an ID is of now.
-fn is_of_an_earlier_day(order: &LeadOrder, today: NaiveDate) -> bool {
-    let id = order.order_id.as_deref();
-    id.is_some_and(|id| !id.starts_with(&india::day_prefix(today)))
+/// The day of an order that is not of today. One without a day is of now.
+fn earlier_day(order: &LeadOrder, today: NaiveDate) -> Option<NaiveDate> {
+    let day = order.order_id.as_deref().and_then(day_of);
+    day.filter(|day| *day < today)
 }
 
 /// The form that the rules use. One that cannot be used is left out.
