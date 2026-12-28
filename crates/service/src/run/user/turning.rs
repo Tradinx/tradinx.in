@@ -122,6 +122,14 @@ impl UserLoop {
         self.read_leads();
     }
 
+    /// Without an access nothing can come any more that they wait for.
+    pub(super) fn end_turning(&mut self) {
+        for row in std::mem::take(&mut self.turning) {
+            // Nobody waits for the answer any more when this fails.
+            let _ = row.request.answer.send(Err(TurnOnError::AccessRemoved));
+        }
+    }
+
     /// Those that wait are looked at again, until it takes too long or nobody
     /// waits for the answer any more.
     pub(super) async fn go_on_turning(&mut self) -> Result<(), StoreError> {
@@ -132,13 +140,12 @@ impl UserLoop {
         let (late, others): (Vec<_>, Vec<_>) = turning.partition(is_late);
         self.turning = others;
         for row in late {
-            let error = match (self.is_out, self.is_ready()) {
-                (true, _) => TurnOnError::AccessRemoved,
-                (false, true) => TurnOnError::NotReady(row.why),
-                (false, false) => TurnOnError::NotReady(NotReady::NoFeed),
+            let why = match self.is_ready() {
+                true => row.why,
+                false => NotReady::NoFeed,
             };
             // Nobody waits for the answer any more when this fails.
-            let _ = row.request.answer.send(Err(error));
+            let _ = row.request.answer.send(Err(TurnOnError::NotReady(why)));
         }
         self.read_leads();
         Ok(())

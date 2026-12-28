@@ -5,8 +5,10 @@ use std::cell::Cell;
 use chrono::TimeDelta;
 use mongodb::bson::doc;
 use tokio::task::JoinHandle;
+use tradinx::alerts::AlertKind;
 use tradinx::run::{NotReady, TurnOnError, TurnedOn};
 use tradinx_core::{SetupState, Side};
+use tradinx_fake_cirrus::Behaviour;
 
 use crate::house::*;
 
@@ -103,4 +105,21 @@ async fn a_database_that_is_away_is_told_as_that() {
     // The same for whoever asks only now.
     assert_eq!(service.refusal("S1").await, error);
     house.world.db.stop_failing(failing).await;
+}
+
+/// Nothing that it waits for can come any more.
+#[tokio::test]
+async fn who_waits_is_told_at_once_that_the_access_is_gone() {
+    let (house, service) = ready("waits_no_access").await;
+    house.fake().stop_order_reads("L1", true);
+    let began = house.world.db.clock.now();
+    let turning = service.begin(false);
+    house.looked_at().await;
+    assert!(!turning.is_finished());
+    house.fake().script(Behaviour::RevokeAccess);
+    let answer = house.answered(turning).await;
+    assert_eq!(answer, Err(TurnOnError::AccessRemoved));
+    let waited = (house.world.db.clock.now() - began).num_seconds();
+    assert!(waited < 60, "{waited}");
+    assert!(house.alert(AlertKind::CopyingFailed).await.is_none());
 }

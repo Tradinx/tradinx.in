@@ -16,6 +16,7 @@ impl UserLoop {
     pub(super) async fn on_access_removed(&mut self) -> Result<(), StoreError> {
         self.is_out = true;
         self.feed = None;
+        self.end_turning();
         let mut waits = Waits::default();
         let (mut was_on, mut conflicts) = (false, 0);
         let held = loop {
