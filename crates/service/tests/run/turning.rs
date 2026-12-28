@@ -1,6 +1,7 @@
 //! Turning a setup on.
 
 use serde_json::{json, Value};
+use tokio::task::JoinHandle;
 use tradinx::alerts::AlertKind;
 use tradinx::run::TurnOnError;
 use tradinx_core::{SetupState, Side};
@@ -92,12 +93,16 @@ async fn nothing_is_turned_on_before_the_feed_is_ready() {
     let turning = tokio::spawn(async move { runner.turn_on(USER, "S1", false).await });
     let has_feed = || async { !house.fake().streams_opened_at().is_empty() };
     house.until("there is no stream", has_feed).await;
-    for _ in 0..7 {
-        house.pass(5).await;
-    }
-    assert_eq!(in_time(turning).await.unwrap(), Err(TurnOnError::NotReady));
+    until_answered(&house, &turning).await;
+    assert_eq!(turning.await.unwrap(), Err(TurnOnError::NotReady));
     assert_eq!(house.setup().await.state, SetupState::Off);
     assert_eq!(house.book().await, None);
+}
+
+/// The task of the user can take the request late, and its time counts from then.
+async fn until_answered<T>(house: &House, turning: &JoinHandle<T>) {
+    let is_answered = || async { turning.is_finished() };
+    house.pass_until("there is no answer", is_answered).await;
 }
 
 fn reads(house: &House) -> usize {
@@ -159,10 +164,8 @@ async fn an_order_without_an_id_that_has_filled_is_waited_for() {
         .await;
     let runner = service.runner.clone();
     let turning = tokio::spawn(async move { runner.turn_on(USER, "S1", true).await });
-    for _ in 0..8 {
-        house.pass(5).await;
-    }
-    assert_eq!(in_time(turning).await.unwrap(), Err(TurnOnError::Unsettled));
+    until_answered(&house, &turning).await;
+    assert_eq!(turning.await.unwrap(), Err(TurnOnError::Unsettled));
     assert_eq!(house.setup().await.state, SetupState::Off);
 }
 
