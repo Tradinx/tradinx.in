@@ -14,6 +14,7 @@ use super::ask::{is_too_late, Request};
 use super::count::others_counted;
 use super::ending::{is_exiting, Ending};
 use super::position::{may_be_turned, prove, Proof};
+use super::resting::units_resting;
 use super::search::{search, Found};
 use super::send::{Round, Sending};
 use crate::store::StoreError;
@@ -90,9 +91,10 @@ impl Sending<'_> {
         let copy = &find(self.ctx, &copy.id).await?;
         let book = book_of(self.ctx, copy).await?;
         let asked = copy.tries.last().map_or(0, |last| last.units);
+        let due = units_due(&book, copy) - units_resting(self.ctx, &others).await?;
         // The same request cannot ask
         // for fewer, so only the order book tells what became of the first one.
-        if is_exiting(&book, copy) && asked > units_due(&book, copy) {
+        if is_exiting(&book, copy) && asked > due {
             return Ok(Asked::NoAnswer);
         }
         let must_prove = may_be_turned(self.ctx, copy);

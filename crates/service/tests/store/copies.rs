@@ -398,7 +398,9 @@ async fn exits_that_are_written_off_are_found_without_reading_old_copies() {
     rows.insert_many(old).await.unwrap();
     db.raw.run_command(doc! { "profile": 2 }).await.unwrap();
 
-    let found = db.store.exits_written_off(USER, &copies[0].follower, now());
+    let found = db
+        .store
+        .exits_with_old_orders(USER, &copies[0].follower, now());
 
     assert_eq!(found.await.unwrap().len(), 1);
     db.raw.run_command(doc! { "profile": 0 }).await.unwrap();

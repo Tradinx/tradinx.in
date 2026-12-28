@@ -21,9 +21,10 @@ use super::answer::{then, Answer, Asked, Refusal, Then};
 use super::ask::Request;
 use super::count::others_counted;
 use super::ending::{after_try, fills_of, is_exiting, is_seen_as_now, why_dropped, Ending};
-use super::position::{is_long_after_fill, may_be_turned, prove, Proof};
-use super::progress::is_counted;
+use super::position::{is_long_after_fill, may_be_turned, prove, Proof, LOOK_EVERY};
+use super::resting::units_resting;
 use super::save::change_copy;
+use super::still_open::{follow_still_open, is_up_to_date};
 use super::watch::watch;
 use crate::store::{CopyChange, StoreError};
 
@@ -48,6 +49,8 @@ pub struct Sending<'a> {
     /// What Cirrus asked for with the last refusal. After a restart the usual
     /// wait has to do.
     asked_wait: Duration,
+    /// Since when it waits for an open order of another exit.
+    held_back_since: Option<Duration>,
 }
 
 /// Gives the end of the exit, which is not saved yet.
@@ -56,6 +59,7 @@ pub async fn send(ctx: &Ctx, copy_id: &str) -> Result<Ending, StoreError> {
         ctx,
         login: Login::default(),
         asked_wait: Duration::ZERO,
+        held_back_since: None,
     };
     let mut tries = Tries::default();
     loop {
@@ -118,27 +122,31 @@ impl Sending<'_> {
         };
         // That and the wait before it can have taken long.
         let others = others_counted(ctx, copy).await?;
+        let resting = units_resting(ctx, &others).await?;
         let copy = &find(ctx, &copy.id).await?;
         let book = book_of(ctx, copy).await?;
         let setup = ctx.store.setup(&ctx.user, &copy.setup_id).await?;
         // Nothing is waited for from here until the try is saved. An order that
         // seemed to be over can have filled since it was counted.
+        let now = ctx.clock.now();
         let orders = ctx.known.orders(&copy.follower);
         let mut exits = others.iter().chain([copy]);
-        if !exits.all(|exit| is_counted(exit, &orders)) {
+        if !exits.all(|exit| is_up_to_date(exit, &orders, now)) {
             return Ok(Round::Again);
         }
         if let Some(ending) = why_not(copy, &book, setup.as_ref()) {
             return Ok(Round::End(ending));
         }
-        match proof {
-            Proof::NotTurned => {}
-            Proof::Turned => return self.not_sent(copy, seen, Refusal::turned()).await,
-            Proof::None => return self.not_sent(copy, seen, Refusal::not_certain()).await,
+        let due = units_due(&book, copy) - resting;
+        if due <= 0 {
+            return self.wait_for_the_open_order(copy).await;
         }
-        let (units, seen) = (units_to_send(copy, &book), fills_of(&book, copy));
-        let tried = with_try(copy, units, seen, ctx.clock.now());
-        self.save_try(copy, &tried).await?;
+        if let Some(why) = without_proof(&proof) {
+            return self.not_sent(copy, seen, why).await;
+        }
+        self.held_back_since = None;
+        let (units, seen) = (units_to_send(copy, due), fills_of(&book, copy));
+        let tried = with_try(copy, units, seen, now);
         let request = Request {
             ctx,
             copy: &tried,
@@ -147,11 +155,32 @@ impl Sending<'_> {
             is_proven: must_prove,
             others: &others,
         };
+        self.send_new(copy, request).await
+    }
+
+    /// Sends a try that is new in `request`, once it is saved.
+    async fn send_new(&mut self, copy: &Copy, request: Request<'_>) -> Result<Round, StoreError> {
+        let tried = request.copy;
+        self.save_try(copy, tried).await?;
         match request.send(&mut self.login).await? {
-            Asked::Answered(answer) => self.take(&tried, *answer).await,
+            Asked::Answered(answer) => self.take(tried, *answer).await,
             // The next round repeats it.
             Asked::NoAnswer => Ok(Round::Again),
         }
+    }
+
+    /// All that is due may still be closed by an open order of an exit before it,
+    /// which is cancelled. When that takes too long this exit ends, and the end of
+    /// the order begins the next one.
+    async fn wait_for_the_open_order(&mut self, copy: &Copy) -> Result<Round, StoreError> {
+        let (ctx, now) = (self.ctx, self.ctx.clock.steady());
+        let since = *self.held_back_since.get_or_insert(now);
+        if now.saturating_sub(since) >= ctx.timings.lost {
+            return Ok(Round::End(Ending::HeldBack));
+        }
+        follow_still_open(ctx, &copy.follower, true).await?;
+        ctx.clock.pause(LOOK_EVERY).await;
+        Ok(Round::Again)
     }
 
     /// A try of which nothing leaves. It is saved in one step with the reason:
@@ -186,6 +215,14 @@ impl Sending<'_> {
         self.asked_wait = refusal.map_or(Duration::ZERO, |refusal| refusal.wait);
         change_copy(self.ctx, &copy.id, |copy| answer.on(copy)).await?;
         Ok(Round::Again)
+    }
+}
+
+fn without_proof(proof: &Proof) -> Option<Refusal> {
+    match proof {
+        Proof::NotTurned => None,
+        Proof::Turned => Some(Refusal::turned()),
+        Proof::None => Some(Refusal::not_certain()),
     }
 }
 
@@ -226,10 +263,10 @@ fn had_turned(copy: &Copy) -> bool {
     matches!(refusal.map(then), Some(Then::Turned { .. }))
 }
 
-/// The rest of the exit, and never more than is still due. Less than a lot is
+/// The rest of the exit, and never more than is still `due`. Less than a lot is
 /// sent as it is: Cirrus says best why that does not work.
-fn units_to_send(copy: &Copy, book: &Book) -> i64 {
-    let units = units_due(book, copy).min(copy.units - copy.filled_units);
+fn units_to_send(copy: &Copy, due: i64) -> i64 {
+    let units = due.min(copy.units - copy.filled_units);
     let lot = copy.lot_size.max(1);
     match units / lot * lot {
         0 => units,

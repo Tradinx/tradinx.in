@@ -10,6 +10,7 @@ use super::super::entries::save::Tries;
 use super::super::Ctx;
 use super::count::count_exit;
 use super::ending::{ended_in_book, ended_without_book, is_exiting, is_seen_as_now, Ending};
+use super::resting::{others_with_old_orders, units_resting};
 use super::still_open::{others_that_can_fill, told};
 use super::told::at_the_end;
 use crate::alerts::AlertChanges;
@@ -45,8 +46,15 @@ pub async fn ended_before(ctx: &Ctx, copy: &Copy) -> Result<Finished, StoreError
     Ok(Finished::Ended(next.map(Box::new)))
 }
 
-fn next_id(copy: &Copy) -> String {
+pub fn next_id(copy: &Copy) -> String {
     format!("{}:next", copy.id)
+}
+
+/// Of the exit for what an open order of `copy` has held back. Never the same
+/// twice: the version changes with every save.
+pub fn id_after(ctx: &Ctx, copy: &Copy, book: &Book) -> String {
+    let now = ctx.clock.now().timestamp_millis();
+    format!("{}:after:{}:{now}", copy.id, book.version)
 }
 
 pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Finished, StoreError> {
@@ -58,7 +66,9 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
     // Another book knows nothing of this exit.
     let book = book.filter(|book| is_exiting(book, copy));
     let is_outdated = |book: &Book| ending.are_units_gone() && !is_seen_as_now(book, copy);
-    if book.as_ref().is_some_and(is_outdated) {
+    // An order that ends after the book was read changes it, so this save fails.
+    let is_free = matches!(ending, Ending::HeldBack) && !is_held_back(ctx, copy).await?;
+    if is_free || book.as_ref().is_some_and(is_outdated) {
         return Ok(Finished::LookAgain);
     }
     let after = match &book {
@@ -97,8 +107,14 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
     Ok(Finished::Ended(next.map(Box::new)))
 }
 
+async fn is_held_back(ctx: &Ctx, copy: &Copy) -> Result<bool, StoreError> {
+    let others = others_with_old_orders(ctx, copy).await?;
+    Ok(units_resting(ctx, &others).await? > 0)
+}
+
 /// The book after this exit, and what is due by then. An exit that failed
-/// begins no new one, which would only fail again. Neither does one that nobody
+/// begins no new one, which would only fail again. One that an open order has held
+/// back begins none either: the end of that order does. Neither does one that nobody
 /// knows the end of: its units may be sold. In both cases they stay owed.
 fn next_of(
     ctx: &Ctx,
@@ -114,25 +130,26 @@ fn next_of(
     };
     let (book, next) = match ending {
         Ending::Unknown => (on_exit_unknown(&book, copy), None),
-        Ending::Failed { .. } => (on_exit_failed(&book, copy), None),
+        Ending::Failed { .. } | Ending::HeldBack => (on_exit_failed(&book, copy), None),
         Ending::Dropped(_) => (on_exit_dropped(&book, copy), None),
-        _ => with_next(ctx, copy, &book, setup),
+        _ => with_next(ctx, copy, &book, (setup, next_id(copy))),
     };
     (Some(book), next)
 }
 
-/// Ends the exit in the book, and gives the one for what is owed by then.
+/// Ends the exit in the book, and gives the one for what is owed by then, with
+/// this ID.
 pub fn with_next(
     ctx: &Ctx,
     copy: &Copy,
     book: &Book,
-    setup: Option<&Setup>,
+    (setup, id): (Option<&Setup>, String),
 ) -> (Book, Option<Copy>) {
     let book = on_copy_ended(book, &copy.id);
     let Some(setup) = setup else {
         return (book, None);
     };
-    let (id, now) = (next_id(copy), ctx.clock.now());
+    let now = ctx.clock.now();
     match catch_up(&book, setup, &copy.follower, &copy.key, &id, now) {
         // One without units would end at once and lead to the same again.
         CatchUp::Exit(due) if plan_exit(&due.0, &due.1).1 > 0 => (due.0, Some(due.1)),

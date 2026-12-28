@@ -4,8 +4,8 @@ use tradinx_core::{FollowerState, Setup, SetupError, SetupState};
 
 use crate::mongo::TestDb;
 use crate::samples::{
-    account, empty_book, full_setup, running, save, saved_book, setup, step, turned_on, with_order,
-    USER,
+    account, empty_book, full_setup, now, running, save, saved_book, setup, step, turned_on,
+    with_order, USER,
 };
 
 #[tokio::test]
@@ -311,6 +311,16 @@ async fn all_users_with_a_setup_are_listed_once() {
 async fn users_with_something_open_are_known_without_a_setup() {
     let (db, lease, book) = turned_on("open_users").await;
     save(&db, &lease, &step(&book, "f1", 15)).await;
+    let copies = db.raw.collection::<Document>("copies");
+    let mut settled = copies.find_one(doc! {}).await.unwrap().unwrap();
+    settled.insert("_id", doc! { "user": "U3", "id": "settled" });
+    settled.insert("user", "U3");
+    settled.insert("state", "Rejected");
+    settled
+        .get_document_mut("copy")
+        .unwrap()
+        .insert("never_placed", 75_i64);
+    copies.insert_one(settled).await.unwrap();
     let alert = tradinx::alerts::Alert {
         kind: tradinx::alerts::AlertKind::LoginNeeded,
         setup_id: None,
@@ -327,8 +337,8 @@ async fn users_with_something_open_are_known_without_a_setup() {
     setups.delete_many(doc! {}).await.unwrap();
 
     assert_eq!(db.store.users().await, Ok(Vec::new()));
-    let open = db.store.users_with_something_open().await;
-    assert_eq!(open, Ok(vec![USER.into(), "U2".into()]));
+    let open = db.store.users_with_something_open(now()).await;
+    assert_eq!(open, Ok(vec![USER.into(), "U2".into(), "U3".into()]));
 }
 
 /// With one text as the key, both of these would be `a/b/c`.

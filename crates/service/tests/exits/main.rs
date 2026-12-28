@@ -23,6 +23,7 @@ mod midnight;
 mod mongo;
 mod one_lot;
 mod open;
+mod open_after_all;
 mod order;
 mod owed;
 mod positions;

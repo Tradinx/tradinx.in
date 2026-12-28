@@ -1,6 +1,6 @@
 //! A setup is deleted while it still has something to do with an account.
 
-use tradinx::alerts::AlertKind;
+use tradinx::alerts::{AlertKind, Solved};
 use tradinx::store::StoreError;
 use tradinx_core::{SetupState, Side};
 use tradinx_fake_cirrus::{Behaviour, Gate};
@@ -128,4 +128,71 @@ async fn an_entry_that_fills_after_its_setup_was_deleted_is_named() {
         })
         .await;
     assert_eq!(house.position("F1"), 75);
+}
+
+/// The exit of 75 was settled as never placed, and the next one has sold them.
+/// Then the setup is turned off or deleted, and the order shows up at the
+/// broker, open. After a restart only the exit tells that this account matters.
+#[tokio::test]
+async fn an_open_order_of_a_settled_exit_is_cancelled_without_its_setup() {
+    for (name, is_deleted) in [("off", false), ("restarted", true)] {
+        let name = format!("deleted_open_{name}");
+        let (house, service) = House::holding(&name, &["F1"], 150).await;
+        house.lead_of("F1", INSTRUMENT, Side::Buy, 75);
+        house.fake().script(Behaviour::RestUnseen);
+        house.fake().leave_out_orders();
+        house.lead(Side::Sell, 75);
+        let has_sold = || async { house.position("F1") == 150 };
+        for _ in 0..12 {
+            house.pass(60).await;
+            house.looked_at().await;
+        }
+        house.pass_until("nothing was sold anew", has_sold).await;
+        let is_counted = || async { house.held("F1").await == 75 };
+        house
+            .pass_until("the exit is not counted", is_counted)
+            .await;
+        match is_deleted {
+            true => delete(&house).await,
+            false => {
+                house
+                    .change_setup(|setup| setup.state = SetupState::Off)
+                    .await
+            }
+        }
+        // The user marks what they were told as done.
+        let solved = Solved {
+            kinds: house
+                .alerts()
+                .await
+                .iter()
+                .map(|row| row.alert.kind)
+                .collect(),
+            account: None,
+            key: None,
+            setup_id: None,
+            copy_id: None,
+        };
+        house.store().solve_alerts(USER, &solved).await.unwrap();
+        let old = || {
+            let mut orders = house.orders_of("F1").into_iter();
+            let old = orders.find(|row| row.side == Side::Sell && row.app.is_some());
+            old.unwrap()
+        };
+        assert!(!old().state.is_final(), "{name}");
+        let mut service = service;
+        if is_deleted {
+            service.stop().await;
+            service = house.start().await;
+            in_charge(&service).await;
+        }
+
+        house.fake().show_orders();
+
+        let is_over = || async { old().state.is_final() };
+        let what = format!("{name}: the order still rests");
+        house.pass_until(&what, is_over).await;
+        assert_eq!(house.position("F1"), 150, "{name}");
+        service.stop().await;
+    }
 }

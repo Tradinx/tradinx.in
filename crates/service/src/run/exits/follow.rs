@@ -46,10 +46,11 @@ pub async fn follow_exits(ctx: &Ctx, account: &AccountId, is_feed_ready: bool) {
         }
         settle_when_due(ctx, exit);
     }
-    if let Err(error) = follow_still_open(ctx, account, is_feed_ready).await {
-        tracing::error!(account = account.0, %error, "open orders of exits were not looked at");
-    }
     if let Err(error) = search_settled(ctx, account).await {
         tracing::error!(account = account.0, %error, "late orders of exits were not looked for");
+    }
+    // One that was found just now may be open.
+    if let Err(error) = follow_still_open(ctx, account, is_feed_ready).await {
+        tracing::error!(account = account.0, %error, "open orders of exits were not looked at");
     }
 }

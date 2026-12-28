@@ -87,10 +87,13 @@ impl Store {
         names(limited(async { setups.distinct("user", doc! {}).await }).await?)
     }
 
-    /// Those who have open copies or alerts, also without a setup. It reads much
-    /// more than `users`.
-    pub async fn users_with_something_open(&self) -> Result<Vec<String>, StoreError> {
-        let copies = self.users_with_copies().await?;
+    /// Those who have open copies or alerts, or an exit with an order that can still
+    /// show up, also without a setup. It reads much more than `users`.
+    pub async fn users_with_something_open(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<String>, StoreError> {
+        let copies = self.users_with_copies(now).await?;
         let alerts = self.users_with_alerts().await?;
         let users: BTreeSet<String> = copies.into_iter().chain(alerts).collect();
         Ok(users.into_iter().collect())

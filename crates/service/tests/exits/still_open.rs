@@ -486,3 +486,17 @@ async fn an_order_that_filled_unseen_is_told_for_no_more_than_is_held() {
     assert_eq!(room.desk.held("F1").await, 75);
     told_as_unclear(&room, 75).await;
 }
+
+/// The units that it was for are gone, so it holds back no exit of others.
+#[tokio::test]
+async fn an_open_order_of_units_that_are_gone_holds_back_no_exit() {
+    let (room, _) = resting("rests_holds_nothing").await;
+    sold_by_hand(&room, 150).await;
+    found_empty(&room).await;
+    both_buy(&room).await;
+
+    let exit = room.sell("6", 75).await.remove(0);
+
+    assert_eq!(end(&exit), (CopyState::Copied, 75, 75));
+    assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
+}

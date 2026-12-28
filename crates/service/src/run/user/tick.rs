@@ -6,7 +6,7 @@ use tradinx_core::{AccountId, Setup, SetupState};
 
 use super::super::hours::{is_open, Purpose};
 use super::state::UserLoop;
-use super::sweep::is_exit;
+use super::sweep::is_open_exit;
 use crate::alerts::{Alert, AlertKind};
 use crate::store::StoreError;
 
@@ -41,8 +41,9 @@ impl UserLoop {
         // position of the lead are looked at from here later.
     }
 
-    /// Who leads, and who is followed. An account of an open copy or alert is
-    /// followed too, although its setup may be gone.
+    /// Who leads, and who is followed. An account of an open alert is followed too,
+    /// and one with a copy whose order can still fill or show up, although the setup
+    /// may be gone.
     pub(super) async fn look_at_setups(&mut self) -> Result<(), StoreError> {
         let (store, user) = (&self.ctx.store, &self.ctx.user);
         let found = store.found_setups(user).await?;
@@ -50,7 +51,7 @@ impl UserLoop {
         let alerts = store.open_alerts(user).await?;
         let of_setups = found.rows.iter().flat_map(|setup| &setup.followers);
         let of_setups = of_setups.map(|row| row.account.clone());
-        let open = copies.rows.iter().filter(|copy| is_exit(copy));
+        let open = copies.rows.iter().filter(|copy| is_open_exit(copy));
         let open = open.map(|copy| (copy.follower.clone(), copy.key.clone()));
         let told: Vec<_> = alerts.iter().map(|row| &row.alert).collect();
         self.remember_failing(&told, &found);

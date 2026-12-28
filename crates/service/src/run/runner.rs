@@ -164,7 +164,8 @@ impl Runner {
     async fn start_users(&self, term: &Arc<Term>, is_first: bool) -> Result<(), StoreError> {
         let mut users = self.parts.store.users().await?;
         if is_first {
-            users.extend(self.parts.store.users_with_something_open().await?);
+            let now = self.parts.clock.now();
+            users.extend(self.parts.store.users_with_something_open(now).await?);
         }
         users.iter().for_each(|user| term.ensure(user));
         Ok(())

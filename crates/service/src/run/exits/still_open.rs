@@ -4,6 +4,9 @@
 //! An order explains an empty account only when it can have filled before that.
 //! One that is seen open afterwards has not, apart from what it had filled by
 //! then. What it fills from then on closes units that came later.
+//!
+//! The same is done for the orders of an exit that was settled as never placed:
+//! its units may have been exited again.
 
 use std::collections::BTreeMap;
 
@@ -15,13 +18,25 @@ use super::super::entries::follow::{cancel_wait, read_when_due};
 use super::super::entries::matching::{filled_of, is_over, newest_rows};
 use super::super::Ctx;
 use super::count::count_exit;
-use super::progress::{is_of, is_same_order, names_of};
+use super::progress::{is_counted, is_of, is_same_order, names_of};
 use super::texts;
 use super::watch::cancel_all;
 use crate::alerts::{AlertChanges, AlertKind, Solved};
 use crate::india;
 use crate::open::{own_units, too_much, TooMany};
 use crate::store::StoreError;
+
+/// True for an exit that is over for all others, while an order of it may still
+/// be open or show up.
+pub fn is_looked_after(copy: &Copy) -> bool {
+    copy.is_written_off || copy.never_placed > 0
+}
+
+/// True when the copy has all that is known of its orders.
+pub fn is_up_to_date(copy: &Copy, orders: &[OrderData], now: DateTime<Utc>) -> bool {
+    let has_open = || still_open(copy, orders, now) == copy.still_open;
+    is_counted(copy, orders) && (!is_looked_after(copy) || has_open())
+}
 
 /// The orders that can still fill or could when they were seen first, as they
 /// are now. One that has no ID yet can fill as well. One of which nothing is
@@ -133,8 +148,12 @@ fn as_now(tag: &str, filled_before: i64, parts: &[&OrderData]) -> StillOpen {
     }
 }
 
-/// Units that the orders of `before` have filled since they were seen open.
+/// Units that the orders of `before` have filled since they were seen open and
+/// its units were gone.
 pub fn filled_since(before: &Copy, after: &Copy) -> i64 {
+    if !before.is_written_off {
+        return 0;
+    }
     let filled = |saved: &StillOpen| {
         let mut now = after.still_open.iter();
         let now = now.find(|now| now.order_tag == saved.order_tag);
@@ -287,16 +306,18 @@ pub fn told(before: &Copy, after: &Copy) -> AlertChanges {
         raised: (can_fill(after) && is_new)
             .then(|| match is {
                 0 => texts::unseen(after),
-                _ => texts::still_open(after, is),
+                _ if after.is_written_off => texts::still_open(after, is),
+                _ => texts::open_after_all(after, is),
             })
             .into_iter()
             .collect(),
     }
 }
 
-/// Counts the orders of the exits of one account that are written off, and
-/// cancels those that can still fill, as often as those of an entry. While the
-/// feed is not ready the order book is read for them. Those of an earlier day are
+/// Counts the orders of the exits of one account that are written off or were
+/// settled as never placed, and cancels those that can still fill, as often as
+/// those of an entry. While the feed is not ready the order book is read for them,
+/// also for those that nobody has seen yet. Those of an earlier day are
 /// over. When nobody heard how one ended, the user is told what it may have done.
 pub async fn follow_still_open(
     ctx: &Ctx,
@@ -304,8 +325,12 @@ pub async fn follow_still_open(
     is_feed_ready: bool,
 ) -> Result<(), StoreError> {
     let now = ctx.clock.now();
-    let exits = ctx.store.exits_written_off(&ctx.user, account, now).await?;
-    if !is_feed_ready && exits.iter().any(|exit| units_open(exit) > 0) {
+    let exits = ctx
+        .store
+        .exits_with_old_orders(&ctx.user, account, now)
+        .await?;
+    let can_show_up = |exit: &Copy| units_open(exit) > 0 || exit.never_placed > 0;
+    if !is_feed_ready && exits.iter().any(can_show_up) {
         read_when_due(ctx, account).await;
     }
     let orders = ctx.known.orders(account);
