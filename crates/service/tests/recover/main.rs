@@ -9,6 +9,7 @@ mod house;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;
+mod open_write;
 mod stops;
 mod taken_up;
 #[allow(dead_code)]

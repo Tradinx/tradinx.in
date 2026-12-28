@@ -64,6 +64,11 @@ async fn start() -> Server {
             "enableTestCommands=1",
             "--setParameter",
             "ttlMonitorEnabled=false",
+            // A write that nobody ends, because the service has died, keeps the
+            // book locked for so long. No write of the service takes longer than
+            // 3 seconds.
+            "--setParameter",
+            "transactionLifetimeLimitSeconds=5",
         ])
         .start()
         .await
