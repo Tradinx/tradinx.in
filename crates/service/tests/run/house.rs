@@ -316,8 +316,10 @@ impl House {
         let before = self.copies("F1").await.len();
         self.lead_of("L1", MARK, side, LOT);
         self.pass_until("the feed is not worked on", || async {
+            // In this order: a copy that is saved between the two is open.
+            let is_given = self.copies("F1").await.len() > before;
             let open = self.open_copies().await;
-            self.copies("F1").await.len() > before && !open.iter().any(|copy| copy.key == key(MARK))
+            is_given && !open.iter().any(|copy| copy.key == key(MARK))
         })
         .await;
     }
@@ -393,8 +395,10 @@ impl House {
         let what = format!("{follower} does not hold {units}");
         self.until(&what, || async {
             let is_open = |copy: &Copy| copy.follower.0 == follower;
+            // In this order: a copy that is saved between the two is open.
+            let is_held = self.held(follower).await == units;
             let open = self.open_copies().await;
-            self.held(follower).await == units && !open.iter().any(is_open)
+            is_held && !open.iter().any(is_open)
         })
         .await;
         assert_eq!(self.position(follower), units, "{follower}");
