@@ -251,7 +251,8 @@ fn a_row_stays_while_a_copy_of_it_is_open() {
     let empty = tradinx_core::on_units_gone(&part, &account("F"), &key("I1"), 0);
     assert_eq!(empty.waiting.len(), 1);
 
-    assert_eq!(prune(&empty, today()).held, empty.held);
+    let tomorrow = today() + Days::new(1);
+    assert_eq!(prune(&empty, tomorrow).held, empty.held);
 }
 
 /// F holds nothing, and an exit of it is on its way or nobody knows its end.
@@ -276,7 +277,8 @@ fn a_row_stays_while_an_exit_of_it_is_open() {
     };
 
     for book in [nothing(&book), nothing(&lost)] {
-        assert_eq!(prune(&book, today()).held, book.held);
+        let tomorrow = today() + Days::new(1);
+        assert_eq!(prune(&book, tomorrow).held, book.held);
     }
 }
 

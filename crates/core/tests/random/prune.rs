@@ -1,11 +1,15 @@
 //! A book goes on after a night as if nothing had been taken out of it.
 
-use chrono::Days;
-use tradinx_core::{prune, start_day, Book, Held, LeadProgress};
+use std::collections::BTreeSet;
+
+use chrono::{Days, NaiveDate};
+use tradinx_core::{prune, start_day, Book, Held, LeadProgress, PositionKey};
 
 use crate::*;
 
 const LONG_AGO: &str = "20270101-";
+/// An order that is older can be forgotten.
+const DAYS_REMEMBERED: u64 = 7;
 
 /// The same updates as orders of that day.
 fn dated(updates: Vec<(LeadOrder, Event)>, day: &str) -> Vec<(LeadOrder, Event)> {
@@ -30,64 +34,129 @@ fn go_on(world: &mut World, (update, event): &(LeadOrder, Event)) -> Checked {
     world.fill_late()
 }
 
+pub fn is_old(id: &str, today: NaiveDate) -> bool {
+    let day = NaiveDate::parse_from_str(&id[..8], "%Y%m%d").unwrap();
+    day + Days::new(DAYS_REMEMBERED) < today
+}
+
 /// The book of the next morning, with all that was in it.
-fn morning(book: &Book) -> Book {
+pub fn morning(book: &Book, today: NaiveDate) -> Book {
+    Book {
+        held: start_day(&book.held, &BTreeMap::new(), &BTreeMap::new(), today),
+        ..book.clone()
+    }
+}
+
+/// Every old order is over, also when nobody told its end.
+pub fn without_old_orders(book: &Book, today: NaiveDate) -> Book {
     let orders = book.lead_orders.iter().map(|(id, progress)| {
         let progress = LeadProgress {
-            is_done: progress.is_done || id.starts_with(LONG_AGO),
+            is_done: progress.is_done || is_old(id, today),
             ..progress.clone()
         };
         (id.clone(), progress)
     });
     Book {
         lead_orders: orders.collect(),
-        held: start_day(
-            &book.held,
-            &BTreeMap::new(),
-            &Default::default(),
-            tomorrow(),
-        ),
         ..book.clone()
     }
 }
 
-fn tomorrow() -> chrono::NaiveDate {
-    today() + Days::new(1)
+/// Every order that something in the book still has units of.
+fn used(book: &Book) -> BTreeSet<&str> {
+    let layers = book.lead_layers.iter().map(|layer| &layer.order_id);
+    let waiting = book.waiting.iter().map(|row| &row.lead_order_id);
+    let shares = book.held.iter().flat_map(|row| &row.shares);
+    let ids = layers.chain(waiting).chain(shares.map(|(id, _)| id));
+    ids.map(String::as_str).collect()
 }
 
-/// What the rules can still use, whatever its place in the lists.
-fn in_use(book: &Book) -> Book {
-    let mut book = prune(&morning(book), tomorrow());
-    let held = book.held.into_iter().filter(|row| {
-        let shares = row.shares.iter().chain(&row.missed).count();
-        row.units != 0 || shares > 0
-    });
-    let held = held.map(|row| Held {
-        fills: 0,
-        day: tomorrow(),
-        carried: None,
-        realised_today: Decimal::ZERO,
-        ..row
-    });
-    book.held = held.collect();
-    book.held
-        .sort_by_key(|row| format!("{:?}", (&row.account, &row.key)));
-    book.lead_net.sort_by_key(|row| format!("{row:?}"));
-    book.planned.sort_by_key(|row| format!("{row:?}"));
-    book.lead_orders.sort_by_key(|row| row.0.clone());
-    book
+/// A copy that is not finished compares how often fills were counted.
+fn is_worked_on(book: &Book, row: &Held) -> bool {
+    let is_own =
+        |account: &AccountId, key: &PositionKey| row.account == *account && row.key == *key;
+    let mut waiting = book.waiting.iter();
+    let mut exiting = book.exiting.iter();
+    let mut in_doubt = book.in_doubt.iter();
+    waiting.any(|open| is_own(&open.account, &open.key))
+        || exiting.any(|open| is_own(&open.account, &open.key))
+        || in_doubt.any(|open| is_own(&open.account, &open.key))
 }
 
-fn check_same(whole: &World, pruned: &World) -> Checked {
-    prop_assert_eq!(&whole.queue, &pruned.queue);
-    prop_assert_eq!(in_use(&whole.book), in_use(&pruned.book));
+/// The rows of open copies stay in the night itself.
+pub fn check_worked_on(whole: &Book, pruned: &Book) -> Checked {
+    for row in whole.held.iter().filter(|row| is_worked_on(whole, row)) {
+        prop_assert!(pruned.held.contains(row), "forgot {:?}", row);
+    }
     Ok(())
+}
+
+/// How often fills were counted begins again with a new row.
+fn uncounted(row: &Held) -> Held {
+    Held {
+        fills: 0,
+        ..row.clone()
+    }
+}
+
+/// `pruned` may only lack what is old and empty. All the rest is the same.
+pub fn check_same_book(whole: &Book, pruned: &Book, today: NaiveDate) -> Checked {
+    let lists = |book: &Book| Book {
+        lead_net: vec![],
+        lead_orders: vec![],
+        held: vec![],
+        planned: vec![],
+        ..book.clone()
+    };
+    prop_assert_eq!(lists(whole), lists(pruned));
+    let used = used(whole);
+    let may_go = |id: &str| is_old(id, today) && !used.contains(id);
+    for (id, progress) in &whole.lead_orders {
+        let kept = pruned.lead_orders.iter().find(|(kept, _)| kept == id);
+        prop_assert!(kept.is_some() || may_go(id), "forgot {}", id);
+        prop_assert!(
+            kept.is_none_or(|(_, kept)| kept == progress),
+            "changed {}",
+            id
+        );
+    }
+    for row in &whole.planned {
+        let is_kept = pruned.planned.contains(row);
+        prop_assert!(is_kept || may_go(&row.order_id), "forgot {:?}", row);
+    }
+    for row in &whole.held {
+        let kept = pruned.held_by(&row.account, &row.key).map(uncounted);
+        let is_empty = row.units == 0 && row.shares.is_empty() && row.day < today;
+        let is_same = kept.as_ref() == Some(&uncounted(row));
+        prop_assert!(
+            is_same || kept.is_none() && is_empty,
+            "{:?} for {:?}",
+            kept,
+            row
+        );
+    }
+    for (key, units) in &whole.lead_net {
+        prop_assert_eq!(net(pruned, key), *units);
+    }
+    // Nothing is in it that was not there.
+    prop_assert!(pruned.lead_orders.len() <= whole.lead_orders.len());
+    prop_assert!(pruned.planned.len() <= whole.planned.len());
+    prop_assert!(pruned.held.len() <= whole.held.len());
+    prop_assert!(pruned.lead_net.len() <= whole.lead_net.len());
+    Ok(())
+}
+
+fn check_same(whole: &World, pruned: &World, today: NaiveDate) -> Checked {
+    prop_assert_eq!(&whole.queue, &pruned.queue);
+    check_same_book(&whole.book, &pruned.book, today)
 }
 
 proptest! {
     #![proptest_config(config())]
 
-    // `take` also compares every copy with the second model, for both.
+    // `take` also compares every copy with the second model, for both. The fills
+    // after the night are counted on the day before it, which changes nothing
+    // but the money.
     #[test]
     fn a_pruned_book_goes_on_like_the_whole_one(
         before in with_late_entries(rough_events(12)),
@@ -98,16 +167,19 @@ proptest! {
         for update in dated(updates(&before, 2, lot), LONG_AGO) {
             go_on(&mut whole, &update)?;
         }
-        whole.wake_up(morning(&whole.book));
+        let book = morning(&whole.book, today());
+        whole.wake_up(without_old_orders(&book, today()));
         let mut pruned = whole.clone();
-        pruned.book = prune(&pruned.book, tomorrow());
+        pruned.book = prune(&book, today());
+        check_worked_on(&whole.book, &pruned.book)?;
+        check_same(&whole, &pruned, today())?;
         for update in dated(updates(&after, 2, lot), "20270115-") {
             go_on(&mut whole, &update)?;
             go_on(&mut pruned, &update)?;
-            check_same(&whole, &pruned)?;
+            check_same(&whole, &pruned, today())?;
         }
         whole.end()?;
         pruned.end()?;
-        check_same(&whole, &pruned)?;
+        check_same(&whole, &pruned, today())?;
     }
 }
