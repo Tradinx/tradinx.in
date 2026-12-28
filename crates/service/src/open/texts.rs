@@ -153,7 +153,8 @@ pub struct TooMany {
     pub certain: i64,
     /// The account was seen empty, so its order may have filled before that.
     /// When it has filled only now, it closed units that were bought later. So
-    /// may one have that was open when its day ended.
+    /// may one have that was open when its day ended. An exit that was settled as
+    /// never placed may have closed the ones that it was for.
     pub maybe: i64,
     /// True when the certain ones come off no book, so nothing knows that they
     /// are gone.
@@ -215,11 +216,15 @@ fn maybe_too_many(exit: &Copy, units: TooMany) -> String {
         true => format!(" Those that still count as held would be {done} again by the next exit."),
         false => String::new(),
     };
-    format!(
-        "{} may have been {done} by it that were {before} later, and nobody can say when they \
-         filled or whether they did.{next}",
-        units_at(&exit.follower, &exit.key, units.maybe)
-    )
+    let open = units_at(&exit.follower, &exit.key, units.maybe);
+    let were_gone = exit.is_written_off || exit.found_gone > 0;
+    let what = match were_gone {
+        true => format!(
+            " that were {before} later, and nobody can say when they filled or whether they did"
+        ),
+        false => ", and nobody can say whether they were".to_string(),
+    };
+    format!("{open} may have been {done} by it{what}.{next}")
 }
 
 fn exited_too_much(exit: &Copy, text: String) -> Alert {

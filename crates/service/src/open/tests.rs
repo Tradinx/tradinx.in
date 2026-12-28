@@ -396,12 +396,38 @@ fn only_units_that_no_alert_had_named_were_closed_too_much() {
     assert!(text.contains("The setup does not count them"), "{text}");
 }
 
+/// Units were bought later only when the ones of the exit were gone.
+#[test]
+fn units_that_were_still_held_are_not_said_to_be_bought_later() {
+    let text = |exit: Copy| of_units_beyond(&exit, (0, 75), true, &[]).remove(0).text;
+    let maybe = |copy| Copy {
+        maybe_too_many: 75,
+        ..copy
+    };
+    let gone = maybe(Copy {
+        is_written_off: true,
+        ..exit()
+    });
+    let held = maybe(Copy {
+        never_placed: 75,
+        ..exit()
+    });
+    assert!(text(gone).contains("bought later"));
+    let held = text(held);
+    assert!(!held.contains("later"), "{held}");
+    assert!(
+        held.contains("Those that still count as held would be sold again"),
+        "{held}"
+    );
+}
+
 /// The exit of a short position buys.
 #[test]
 fn an_exit_that_buys_is_told_as_one() {
     let told = |units, unclear| {
         let exit = Copy {
             side: Side::Buy,
+            found_gone: 75,
             closed_too_many: units,
             maybe_too_many: unclear,
             ..exit()

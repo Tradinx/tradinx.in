@@ -316,6 +316,7 @@ async fn units_do_not_wait_for_an_open_order_of_yesterday() {
     let text = room.text_of(AlertKind::ExitedTooMuch).await;
     let maybe = " 75 units of I1 in account F1 may have been sold by it";
     assert!(text.contains(maybe), "{text}");
+    assert!(!text.contains("bought later"), "{text}");
     assert_eq!(room.desk.cancels(), cancels);
     // It is a Saturday, half an hour after midnight.
     room.desk.jump(57 * 3600).await;
