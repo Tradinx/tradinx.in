@@ -224,3 +224,20 @@ fn a_factor_of_0_is_replaced() {
 
     assert_eq!(after.held[0].multiplier, dec!(100));
 }
+
+/// After a new start the fills say 1 again.
+#[test]
+fn a_fill_brings_the_factor_and_never_takes_it_away() {
+    let step = step(&lead_holds(0), &one_to_one(), &order("A", Side::Buy, 10));
+    let copy = &step.copies[0];
+    let factor_after = |book: &Book, factor, units| {
+        let book = on_copy_filled(book, copy, units, dec!(100), factor, today());
+        (book.held[0].multiplier, book)
+    };
+
+    let (first, book) = factor_after(&step.book, dec!(1), 2);
+    let (second, book) = factor_after(&book, dec!(100), 4);
+    let (third, _) = factor_after(&book, dec!(1), 6);
+
+    assert_eq!((first, second, third), (dec!(1), dec!(100), dec!(100)));
+}

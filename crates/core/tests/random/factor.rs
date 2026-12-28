@@ -62,7 +62,10 @@ proptest! {
     fn the_result_does_not_depend_on_when_the_factor_is_known(trades in trades()) {
         let known = |trade: &Trade| if trade.is_known { FACTOR } else { Decimal::ONE };
 
-        let late = told(&counted(&trades, known));
+        let late = counted(&trades, known);
+        // One fill that brings it is enough, whatever the later ones say.
+        let is_known = trades.iter().any(|trade| trade.is_known);
+        let late = if is_known { late } else { told(&late) };
         let always = counted(&trades, |_| FACTOR);
 
         prop_assert_eq!(late.held, always.held);
