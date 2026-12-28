@@ -21,16 +21,13 @@ use super::user::{
 use super::{Gate, Notice, Parts, Timings};
 use crate::clock::Clock;
 use crate::random::new_secret;
-use crate::store::{Lease, Store, StoreError, LEASE_RENEW_EVERY};
+use crate::store::{Lease, Store, StoreError, LEASE_LOST_AFTER, LEASE_RENEW_EVERY};
 use crate::tokens::Tokens;
 
 /// Between two tries to get or renew the lease, and between two looks for new
 /// users.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 const USERS_EVERY: Duration = Duration::from_secs(5);
-/// After this long without a renewal the lease counts as lost. It lasts 30
-/// seconds, and the database refuses writes in its last 6.
-const LOST_AFTER: Duration = Duration::from_secs(24);
 
 /// The same as `Parts`, before there is a lease.
 #[derive(Clone)]
@@ -183,7 +180,7 @@ impl Runner {
         }
         match self.take_lease().await {
             Ok(Some(lease)) if lease == *renewal.lease => {
-                let is_in_time = age(asked_at) < LOST_AFTER;
+                let is_in_time = age(asked_at) < LEASE_LOST_AFTER;
                 renewal.renewed_at = asked_at;
                 is_in_time
             }
@@ -191,7 +188,7 @@ impl Runner {
             Ok(_) => false,
             Err(error) => {
                 tracing::error!(%error, "the lease was not renewed");
-                age(self.parts.clock.steady()) < LOST_AFTER
+                age(self.parts.clock.steady()) < LEASE_LOST_AFTER
             }
         }
     }

@@ -9,9 +9,10 @@ use tradinx_core::Side;
 
 use crate::house::*;
 
-/// From the first order of the lead that the next start hears of. Longer is not
-/// acceptable for an exit.
-const LONGEST: Duration = Duration::from_secs(10);
+/// From the crash to the exit, when the service starts again at once. The lease
+/// lasts for 15 seconds, and MongoDB ends the write before that. It takes about 16,
+/// and the rest is for a computer that is busy.
+const LONGEST: Duration = Duration::from_secs(25);
 /// Only so that a wait of any length ends.
 const GIVEN_UP: Duration = Duration::from_secs(200);
 
@@ -25,7 +26,14 @@ async fn is_book_locked(house: &House) -> bool {
     house.world.db.raw.run_command(update).await.is_err()
 }
 
-/// Here the time of the test is the time of MongoDB.
+async fn second_by_second(house: &House, seconds: u64) {
+    for _ in 0..seconds {
+        sleep(Duration::from_secs(1)).await;
+        house.world.time.pass(1);
+    }
+}
+
+/// Here the time of the service passes as fast as that of MongoDB.
 #[tokio::test]
 async fn an_exit_does_not_wait_long_for_a_write_that_nobody_ends() {
     let (house, service) = House::holding("open_write", &["F1"], 75).await;
@@ -37,23 +45,19 @@ async fn an_exit_does_not_wait_long_for_a_write_that_nobody_ends() {
     let died = Instant::now();
     service.kill();
     house.world.db.stop_failing(turn).await;
-    // Longer than the insert is held up.
-    sleep(Duration::from_secs(2)).await;
-    assert!(is_book_locked(&house).await);
-    let service = house.start().await;
-    house.world.time.pass(LEASE);
-    in_charge(&service).await;
-    let sent = house.sends();
-
-    let sold = Instant::now();
     house.lead(Side::Sell, 150);
-    while house.sends() == sent && sold.elapsed() < GIVEN_UP {
-        sleep(Duration::from_secs(1)).await;
-        house.world.time.pass(1);
+    let sent = house.sends();
+    let _service = house.start().await;
+    // Longer than the insert is held up.
+    second_by_second(&house, 2).await;
+    assert!(is_book_locked(&house).await);
+
+    while house.sends() == sent && died.elapsed() < GIVEN_UP {
+        second_by_second(&house, 1).await;
     }
 
-    let (waited, since) = (sold.elapsed(), died.elapsed());
-    println!("the exit was sent after {waited:?}, {since:?} after the crash");
+    let waited = died.elapsed();
+    println!("the exit was sent {waited:?} after the crash");
     house.until_held("F1", 0).await;
     assert_eq!(house.position("F1"), 0);
     assert!(waited < LONGEST, "{waited:?}");

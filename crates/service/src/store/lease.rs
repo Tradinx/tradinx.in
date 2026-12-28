@@ -16,16 +16,21 @@ use super::{limited, Store, StoreError};
 pub(super) const COLLECTION: &str = "lease";
 /// There is one lease, so one document.
 const ID: &str = "writer";
-const LASTS: TimeDelta = TimeDelta::seconds(30);
+/// So long does the next start wait after a crash.
+const LASTS: TimeDelta = TimeDelta::seconds(15);
 
 /// How often the holder should call `take_lease` again.
-pub const LEASE_RENEW_EVERY: Duration = Duration::from_secs(10);
+pub const LEASE_RENEW_EVERY: Duration = Duration::from_secs(3);
 
 /// No write starts or commits with less time left. A write takes at most
 /// `WRITE_LIMIT`, so it has ended before the lease does and before another
 /// holder can take over. That is why it is enough to read the lease inside a
 /// transaction. Writing it there would make every user wait for every other one.
 const LEAST_LEFT: TimeDelta = TimeDelta::seconds(6);
+/// After this long without a renewal nothing can be written any more, so the lease
+/// counts as lost. Until then a renewal that fails is tried again.
+pub const LEASE_LOST_AFTER: Duration =
+    Duration::from_secs((LASTS.num_seconds() - LEAST_LEFT.num_seconds()) as u64);
 /// How much the clocks of two computers may differ.
 const CLOCK_MARGIN: TimeDelta = TimeDelta::seconds(2);
 const _: () = assert!(
@@ -52,7 +57,7 @@ struct LeaseRow {
 }
 
 impl Store {
-    /// Takes or renews the lease for 30 seconds from `now`. None while another
+    /// Takes or renews the lease for `LASTS` from `now`. None while another
     /// holder has it. Each running copy of the service needs its own `holder`.
     ///
     /// It is a single update of a single document, so MongoDB puts two calls at

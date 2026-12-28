@@ -67,12 +67,29 @@ async fn a_lease_that_was_not_renewed_in_time_counts_as_lost() {
     assert_eq!(house.orders_of("F1").len(), 1);
 }
 
+/// The database stood still for almost as long as a write may still begin.
+#[tokio::test]
+async fn a_renewal_that_comes_just_in_time_goes_on() {
+    let (house, service) = House::on("just_in_time", &["F1"]).await;
+    let term = house.term().await;
+    house.world.time.pass(8);
+    house
+        .until("the lease was not renewed", || async {
+            house.lease_left().await.is_some_and(|left| left > 8)
+        })
+        .await;
+    house.lead(Side::Buy, 75);
+    house.until_held("F1", 75).await;
+    assert!(service.runner.health().is_in_charge);
+    assert_eq!((house.term().await, house.streams()), (term, 1));
+}
+
 /// The database would still renew it, but its writes would come too late.
 #[tokio::test]
 async fn a_renewal_that_comes_late_ends_the_term() {
     let (house, _service) = House::on("late_renewal", &["F1"]).await;
     assert_eq!(house.streams(), 1);
-    house.world.time.pass(25);
+    house.world.time.pass(10);
     house
         .until("no new term began", || async { house.streams() == 2 })
         .await;
@@ -153,7 +170,7 @@ async fn a_database_that_is_away_shows_in_the_health() {
     assert_eq!(service.runner.health().database_away_since, None);
     let away = doc! { "errorCode": 91, "closeConnection": false };
     let turn = house.world.db.fail("alwaysOn", "findAndModify", away).await;
-    house.world.time.pass(10);
+    house.world.time.pass(5);
     let failed_at = house.world.db.clock.now();
     house
         .until("nothing shows", || async {

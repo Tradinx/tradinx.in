@@ -38,7 +38,7 @@ pub use copies::CopyChange;
 pub use deleting::LastDays;
 pub use error::StoreError;
 pub use found::{Found, Unreadable};
-pub use lease::{Lease, LEASE_RENEW_EVERY};
+pub use lease::{Lease, LEASE_LOST_AFTER, LEASE_RENEW_EVERY};
 pub(crate) use logins::LoginRow;
 pub use steps::Saved;
 

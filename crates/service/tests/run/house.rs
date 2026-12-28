@@ -44,9 +44,9 @@ const A_SECOND: Duration = Duration::from_millis(30);
 /// Far longer than any test works.
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// So often does the service renew its lease within the time that it lasts.
-const STEP: u64 = 5;
+const STEP: u64 = 3;
 /// Longer than a lease lasts.
-pub const LEASE: u64 = 31;
+pub const LEASE: u64 = 16;
 
 pub fn account(name: &str) -> AccountId {
     AccountId(name.into())
@@ -336,7 +336,7 @@ impl House {
             self.world.time.pass(step);
             self.until("the lease was not renewed", || async {
                 let left = self.lease_left().await;
-                left.is_some_and(|left| left > 30 - 2 * STEP as i64 - 1)
+                left.is_some_and(|left| left > 15 - 2 * STEP as i64)
             })
             .await;
         }

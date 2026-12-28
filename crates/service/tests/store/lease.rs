@@ -16,9 +16,9 @@ async fn only_one_holder_gets_the_lease() {
     assert_eq!(take("B").await, Ok(None));
 
     // The holder keeps its term, and its time starts again.
-    db.clock.advance(20);
+    db.clock.advance(10);
     assert_eq!(take("A").await, Ok(Some(first.clone())));
-    db.clock.advance(29);
+    db.clock.advance(14);
     assert_eq!(take("B").await, Ok(None));
     assert_eq!(take("A").await, Ok(Some(first)));
 }
@@ -28,7 +28,7 @@ async fn an_expired_lease_can_be_taken() {
     let db = TestDb::new("expired").await;
     let first = db.lease().await;
 
-    db.clock.advance(30);
+    db.clock.advance(15);
     let second = db.store.take_lease("B", db.clock.now()).await;
 
     let second = second.unwrap().unwrap();
@@ -37,7 +37,7 @@ async fn an_expired_lease_can_be_taken() {
     assert_eq!(db.store.take_lease("A", db.clock.now()).await, Ok(None));
 
     // A holder that let it expire gets a new term too.
-    db.clock.advance(31);
+    db.clock.advance(16);
     let third = db.store.take_lease("B", db.clock.now()).await;
     assert!(third.unwrap().unwrap().term > second.term);
 }
@@ -55,12 +55,12 @@ async fn a_holder_named_like_a_field_is_only_a_name() {
 async fn a_late_renewal_does_not_shorten_the_lease() {
     let db = TestDb::new("late_renewal").await;
     let first = db.lease().await;
-    let earlier = db.clock.now() - TimeDelta::seconds(20);
+    let earlier = db.clock.now() - TimeDelta::seconds(10);
 
     let again = db.store.take_lease("A", earlier).await;
 
     assert_eq!(again, Ok(Some(first)));
-    db.clock.advance(15);
+    db.clock.advance(10);
     assert_eq!(db.store.take_lease("B", db.clock.now()).await, Ok(None));
 }
 
@@ -73,14 +73,14 @@ async fn two_holders_that_race_never_both_win() {
         let (one, two) = tokio::join!(db.store.take_lease("A", now), other.take_lease("B", now));
         let winners = [one, two].map(|taken| taken.unwrap().is_some());
         assert_ne!(winners[0], winners[1], "round {round}");
-        db.clock.advance(30);
+        db.clock.advance(15);
     }
 }
 
 #[tokio::test]
 async fn a_lost_lease_cannot_write() {
     let (db, old, book) = turned_on("lost").await;
-    db.clock.advance(30);
+    db.clock.advance(15);
     let new = db.store.take_lease("B", db.clock.now()).await;
     let new = new.unwrap().unwrap();
     let step = step(&book, "f1", 15);
@@ -115,7 +115,7 @@ async fn a_lease_that_ends_soon_cannot_write() {
     let (db, lease, book) = turned_on("ends_soon").await;
     let step = step(&book, "f1", 15);
 
-    db.clock.advance(25);
+    db.clock.advance(10);
     let refused = db
         .store
         .save_step(&lease, USER, &running(), book.version, &step)
@@ -124,7 +124,7 @@ async fn a_lease_that_ends_soon_cannot_write() {
     assert!(is_untouched(&db, &book).await);
 
     db.lease().await;
-    db.clock.advance(23);
+    db.clock.advance(8);
     assert_eq!(save(&db, &lease, &step).await, Saved::New(vec![]));
 }
 
@@ -160,7 +160,7 @@ async fn the_holder_can_ask_whether_it_still_has_the_lease() {
     let lease = db.lease().await;
     assert_eq!(db.store.check_lease(&lease).await, Ok(()));
     // No request leaves in the last seconds either.
-    db.clock.advance(25);
+    db.clock.advance(10);
     let refused = db.store.check_lease(&lease).await;
     assert_eq!(refused, Err(StoreError::LeaseLost));
 
