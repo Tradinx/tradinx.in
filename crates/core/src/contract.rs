@@ -109,8 +109,7 @@ pub fn with_expiry(
         return book.clone();
     }
     let is_old = last_day < today && !was_held_by(book, instrument, last_day);
-    let mut days = days_of(book, instrument).into_iter();
-    if is_old && !days.any(|day| day > last_day) {
+    if is_old && days_of(book, instrument).is_empty() {
         return book.clone();
     }
     let new = Expiry {
