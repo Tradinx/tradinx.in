@@ -83,8 +83,20 @@ fn is_worked_on(book: &Book, row: &Held) -> bool {
         || in_doubt.any(|open| is_own(&open.account, &open.key))
 }
 
-/// The rows of open copies stay in the night itself.
-pub fn check_worked_on(whole: &Book, pruned: &Book) -> Checked {
+/// What the night itself must leave: orders with units, and rows of open copies.
+/// Later an entry of a forgotten order can still fill, and then only the fill
+/// counts.
+pub fn check_night(whole: &Book, pruned: &Book) -> Checked {
+    let used = used(whole);
+    let is_used = |id: &str| used.contains(id);
+    for (id, _) in whole.lead_orders.iter().filter(|(id, _)| is_used(id)) {
+        let mut kept = pruned.lead_orders.iter();
+        prop_assert!(kept.any(|(kept, _)| kept == id), "forgot {}", id);
+    }
+    let planned = whole.planned.iter();
+    for row in planned.filter(|row| is_used(&row.order_id)) {
+        prop_assert!(pruned.planned.contains(row), "forgot {:?}", row);
+    }
     for row in whole.held.iter().filter(|row| is_worked_on(whole, row)) {
         prop_assert!(pruned.held.contains(row), "forgot {:?}", row);
     }
@@ -109,8 +121,7 @@ pub fn check_same_book(whole: &Book, pruned: &Book, today: NaiveDate) -> Checked
         ..book.clone()
     };
     prop_assert_eq!(lists(whole), lists(pruned));
-    let used = used(whole);
-    let may_go = |id: &str| is_old(id, today) && !used.contains(id);
+    let may_go = |id: &str| is_old(id, today);
     for (id, progress) in &whole.lead_orders {
         let kept = pruned.lead_orders.iter().find(|(kept, _)| kept == id);
         prop_assert!(kept.is_some() || may_go(id), "forgot {}", id);
@@ -171,7 +182,7 @@ proptest! {
         whole.wake_up(without_old_orders(&book, today()));
         let mut pruned = whole.clone();
         pruned.book = prune(&book, today());
-        check_worked_on(&whole.book, &pruned.book)?;
+        check_night(&whole.book, &pruned.book)?;
         check_same(&whole, &pruned, today())?;
         for update in dated(updates(&after, 2, lot), "20270115-") {
             go_on(&mut whole, &update)?;

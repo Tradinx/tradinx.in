@@ -6,8 +6,8 @@ use chrono::{Days, NaiveDate};
 use common::*;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    on_copy_filled, on_exit_unknown, plan_exit, prune, start_day, Book, Copy, Follower,
-    FollowerState, Held, LeadOrder, Setup, Side,
+    catch_up, on_copy_ended, on_copy_filled, on_exit_unknown, on_late_fill, plan_exit, prune,
+    start_day, Book, CatchUp, Copy, Follower, FollowerState, Held, LeadOrder, Setup, Side,
 };
 use Side::{Buy, Sell};
 
@@ -298,4 +298,35 @@ fn a_row_with_a_share_stays() {
 
     let tomorrow = today() + Days::new(1);
     assert_eq!(prune(&ahead, tomorrow).held, ahead.held);
+}
+
+/// An entry that was given up fills when its order is forgotten. Only the fill
+/// counts, so the follower owes the same units.
+#[test]
+fn a_late_fill_of_a_forgotten_order_still_counts() {
+    let bought = step(
+        &lead_holds(0),
+        &one_to_one(),
+        &dated(LONG_AGO, ended(order("A", Buy, 10))),
+    );
+    let entry = &bought.copies[0];
+    let given_up = on_copy_ended(&bought.book, &entry.id);
+    let sold = dated(LONG_AGO, ended(order("B", Sell, 10)));
+    let whole = run(&given_up, &one_to_one(), &[sold]);
+    let pruned = prune(&whole, today());
+    assert_eq!(ids(&pruned), Vec::<&str>::new());
+
+    let late = |book: &Book| on_late_fill(book, entry, 10, dec!(100), dec!(1), today()).book;
+    let (whole, pruned) = (late(&whole), late(&pruned));
+
+    assert_eq!(
+        (pruned.held.clone(), held_by_f(&pruned)),
+        (whole.held.clone(), 10)
+    );
+    let due = |book: &Book| catch_up(book, &one_to_one(), &account("F"), &key("I1"), "c", now());
+    let units = |book: &Book| match due(book) {
+        CatchUp::Exit(exit) => plan_exit(&exit.0, &exit.1).1,
+        _ => 0,
+    };
+    assert_eq!((units(&whole), units(&pruned)), (10, 10));
 }

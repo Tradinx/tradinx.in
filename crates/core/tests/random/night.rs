@@ -7,7 +7,7 @@ use tradinx_core::{
     CopyKind, CopyState, Follower, FollowerState, OrderState, Setup, Size,
 };
 
-use crate::prune::{check_same_book, check_worked_on, morning, without_old_orders};
+use crate::prune::{check_night, check_same_book, morning, without_old_orders};
 use crate::*;
 
 const ORDERS: usize = 8;
@@ -216,7 +216,7 @@ proptest! {
         let mut pruned = Night { book: prune(&book, day), ..whole.clone() };
         whole.book = without_old_orders(&book, day);
         check(&whole, &pruned, day)?;
-        check_worked_on(&whole.book, &pruned.book)?;
+        check_night(&whole.book, &pruned.book)?;
 
         if days > LONGEST_LISTED {
             orders = Orders::default();
