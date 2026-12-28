@@ -209,3 +209,35 @@ async fn what_cannot_be_read_of_one_setup_hides_no_loss_of_another() {
         until_told(&house, false).await;
     }
 }
+
+/// The database answers so slowly that nobody would wait for it.
+#[tokio::test]
+async fn a_deletion_that_takes_long_is_answered_and_goes_on() {
+    let mut house = House::new("last_slow", &["F1"]).await;
+    house.timings.turn_on = Duration::from_secs(2);
+    let service = house.start().await;
+    in_charge(&service).await;
+    let slow = doc! { "blockConnection": true, "blockTimeMS": 500 };
+    let turn = house.world.db.fail("alwaysOn", "find", slow).await;
+    let runner = service.runner.clone();
+    let asked = tokio::spawn(async move { runner.delete_setup(USER, "S1", true).await });
+    sleep(Duration::from_millis(100)).await;
+
+    house.world.time.pass(2);
+
+    let answer = in_time(asked).await.unwrap();
+    assert_eq!(answer, Err(DeleteError::GoesOn));
+    house.world.db.stop_failing(turn).await;
+    house
+        .until("it is not deleted", || async { !is_there(&house).await })
+        .await;
+    let without_price = Vec::new();
+    assert_eq!(
+        house.delete(&service, "S1").await,
+        Deleted { without_price }
+    );
+}
+
+async fn is_there(house: &House) -> bool {
+    house.store().is_there(USER, "S1").await.unwrap()
+}

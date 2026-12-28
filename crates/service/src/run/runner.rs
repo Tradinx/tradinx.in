@@ -285,6 +285,9 @@ impl Runner {
     ///
     /// Units that they still hold are not copied any more. So it is refused
     /// while there are any, unless `user_knows`.
+    ///
+    /// It waits no longer than turning on. Then the deletion goes on without the
+    /// caller, and asking again gives the result.
     pub async fn delete_setup(
         &self,
         user: &str,
@@ -298,8 +301,23 @@ impl Runner {
                 answer,
             })
         };
-        let answer = self.ask(user, request).await;
-        answer.unwrap_or_else(|why| Err(DeleteError::NotReady(why)))
+        let (answer, answered) = oneshot::channel();
+        let (task, request) = (self.task_of(user), request(answer));
+        let task = task.map_err(DeleteError::NotReady)?;
+        // Until it takes too long, a caller that goes away takes its request along.
+        let mut asked = Box::pin(async move {
+            task.send(request).await.ok()?;
+            answered.await.ok()
+        });
+        tokio::select! {
+            answer = &mut asked => {
+                answer.unwrap_or_else(|| Err(DeleteError::NotReady(self.not_in_charge())))
+            }
+            () = self.waited_long() => {
+                tokio::spawn(asked);
+                Err(DeleteError::GoesOn)
+            }
+        }
     }
 
     /// Gives a request to the task of the user, which is started when there is
@@ -309,13 +327,25 @@ impl Runner {
         user: &str,
         request: impl FnOnce(oneshot::Sender<T>) -> Request,
     ) -> Result<T, NotReady> {
-        let term = self.term().ok_or_else(|| self.not_in_charge())?;
-        term.ensure(user);
-        let task = term.to(user).ok_or_else(|| self.not_in_charge())?;
         let (answer, answered) = oneshot::channel();
-        let sent = task.send(request(answer)).await;
+        let sent = self.task_of(user)?.send(request(answer)).await;
         sent.map_err(|_| self.not_in_charge())?;
         answered.await.map_err(|_| self.not_in_charge())
+    }
+
+    /// As long as a request may wait.
+    async fn waited_long(&self) {
+        let clock = &self.parts.clock;
+        let began = clock.steady();
+        while clock.steady().saturating_sub(began) < self.parts.timings.turn_on {
+            clock.pause(LOOK_EVERY).await;
+        }
+    }
+
+    fn task_of(&self, user: &str) -> Result<mpsc::Sender<Request>, NotReady> {
+        let term = self.term().ok_or_else(|| self.not_in_charge())?;
+        term.ensure(user);
+        term.to(user).ok_or_else(|| self.not_in_charge())
     }
 
     fn not_in_charge(&self) -> NotReady {

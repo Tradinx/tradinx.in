@@ -67,7 +67,7 @@ pub struct Timings {
     /// After this long without the feed the user is told.
     pub feed_lost: Duration,
     /// How long turning a setup on waits until the lead's orders and positions
-    /// are of the same moment.
+    /// are of the same moment. Whoever deletes one waits no longer either.
     pub turn_on: Duration,
     /// How long a stop waits for requests that have begun.
     pub stop: Duration,

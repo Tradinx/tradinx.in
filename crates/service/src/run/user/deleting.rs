@@ -30,6 +30,9 @@ pub enum DeleteError {
     /// Copied units are still open, and nobody would exit them any more. The user
     /// must know that first.
     HoldsCopied,
+    /// It takes longer than a request may wait, and goes on. Asking again gives the
+    /// result.
+    GoesOn,
     Store(StoreError),
 }
 
@@ -39,6 +42,12 @@ impl fmt::Display for DeleteError {
             DeleteError::NotReady(why) => why.fmt(f),
             DeleteError::NotOff => write!(f, "Turn the setup off first."),
             DeleteError::HoldsCopied => write!(f, "Copied units of this setup are still open."),
+            DeleteError::GoesOn => {
+                write!(
+                    f,
+                    "The setup is still being deleted. Ask again in a minute."
+                )
+            }
             DeleteError::Store(error) => error.fmt(f),
         }
     }
