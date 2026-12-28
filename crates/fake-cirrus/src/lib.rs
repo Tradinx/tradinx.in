@@ -34,6 +34,7 @@ pub use model::{FakeAccount, FakeInstrument, FakeOrder, Recorded, Settlement, Sp
 pub use script::Behaviour;
 use server::Server;
 pub use stream::Sent;
+pub use world::BrokerClock;
 use world::World;
 
 type Shared = Arc<Mutex<World>>;

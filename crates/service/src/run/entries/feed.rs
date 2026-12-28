@@ -8,7 +8,6 @@ use super::super::ids::PREFIX;
 use super::super::login::with_login;
 use super::super::Ctx;
 use super::count::count;
-use crate::india;
 use crate::store::StoreError;
 
 /// Takes orders of one account and counts what is new for its entries. With
@@ -17,10 +16,8 @@ use crate::store::StoreError;
 ///
 /// What cannot be saved now is counted by a later `follow_entries`.
 pub async fn take_orders(ctx: &Ctx, account: &AccountId, orders: &[OrderData], is_all: bool) {
-    let today = india::day(ctx.clock.now());
-    let changed = ctx
-        .known
-        .take(account, orders, is_all, (today, &ctx.own_app));
+    let (known, now) = (&ctx.known, ctx.clock.now());
+    let changed = known.take(account, orders, is_all, (now, &ctx.own_app));
     for tag in changed {
         count_tag(ctx, account, &tag).await;
     }

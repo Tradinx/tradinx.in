@@ -6,7 +6,7 @@ use serde::Serialize;
 use tradinx_core::{OrderState, Product, Side};
 
 use crate::model::FakeOrder;
-use crate::world::World;
+use crate::world::{BrokerClock, World};
 
 #[derive(Serialize)]
 pub struct OrderRow<'a> {
@@ -80,10 +80,13 @@ fn average_price(order: &FakeOrder) -> Option<Decimal> {
 }
 
 /// With the parts of a second in which two changes can differ.
-fn broker_time(order: &FakeOrder) -> String {
-    order
-        .updated_at
-        .to_rfc3339_opts(SecondsFormat::Micros, true)
+fn broker_time(order: &FakeOrder, clock: BrokerClock) -> Option<String> {
+    let at = match clock {
+        BrokerClock::Right => order.updated_at,
+        BrokerClock::Ahead(by) => order.updated_at + by,
+        BrokerClock::Silent => return None,
+    };
+    Some(at.to_rfc3339_opts(SecondsFormat::Micros, true))
 }
 
 impl World {
@@ -119,7 +122,7 @@ impl World {
             filled_qty: order.filled,
             average_price: average_price(order),
             status_message: (order.state == OrderState::Rejected).then_some("rejected later"),
-            broker_updated_at: Some(broker_time(order)),
+            broker_updated_at: broker_time(order, self.broker_clock),
             created_at: order.created_at.to_rfc3339(),
             status_history: [],
         }

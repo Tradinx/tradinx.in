@@ -8,7 +8,7 @@ use rust_decimal::Decimal;
 use tradinx_core::{OrderState, Product};
 
 use crate::stream::{Out, Sent};
-use crate::{FakeCirrus, FakeInstrument};
+use crate::{BrokerClock, FakeCirrus, FakeInstrument};
 
 impl FakeCirrus {
     /// The time of day for orders. Without it, it is the time of this computer.
@@ -66,6 +66,11 @@ impl FakeCirrus {
     /// it is asked to. Until then it tells the ones of now.
     pub fn lag_positions(&self, account: &str) {
         self.world().lag_positions(account);
+    }
+
+    /// From now on every order has its times from this clock.
+    pub fn set_broker_clock(&self, clock: BrokerClock) {
+        self.world().broker_clock = clock;
     }
 
     /// A read of the positions of a lagging account ended at this time, and had

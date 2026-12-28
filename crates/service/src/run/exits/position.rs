@@ -131,8 +131,9 @@ async fn last_fill(ctx: &Ctx, copy: &Copy) -> Option<DateTime<Utc>> {
     if !known.has_order_book(account) && !read_orders(ctx, account).await {
         return None;
     }
-    let filled_at = known.last_fill(account, &copy.key);
-    Some(filled_at.unwrap_or_else(|| india::midnight(ctx.clock.now())))
+    let now = ctx.clock.now();
+    let filled_at = known.last_fill(account, &copy.key, now);
+    Some(filled_at.unwrap_or_else(|| india::midnight(now)))
 }
 
 /// True when the broker's positions had time to take in the last fill before

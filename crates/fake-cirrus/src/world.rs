@@ -29,6 +29,16 @@ pub struct Key {
 /// By account, instrument and product.
 pub type Positions = BTreeMap<(String, String, Product), Position>;
 
+/// What the broker says as the time of a change of an order.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum BrokerClock {
+    #[default]
+    Right,
+    Ahead(TimeDelta),
+    /// It says none.
+    Silent,
+}
+
 #[derive(Default)]
 pub struct World {
     tokens: Tokens,
@@ -53,6 +63,7 @@ pub struct World {
     pub placed: u64,
     /// Order tag to the lookups that will still miss it.
     pub hidden: HashMap<String, u32>,
+    pub broker_clock: BrokerClock,
     /// The time the test has let pass.
     pub now: Duration,
     /// The time of day, when the test has its own.

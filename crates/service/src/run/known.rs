@@ -10,7 +10,7 @@ use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use tokio::sync::OwnedMutexGuard;
 use tradinx_cirrus::{OrderData, PositionRow};
-use tradinx_core::{AccountId, InstrumentId, PositionKey};
+use tradinx_core::{broker_time, AccountId, InstrumentId, PositionKey};
 
 use super::entries::joined;
 use super::ids::PREFIX;
@@ -48,6 +48,8 @@ struct Inner {
     multipliers: BTreeMap<(AccountId, InstrumentId), Decimal>,
     /// What each account holds, as Cirrus told it last.
     positions: BTreeMap<AccountId, Nets>,
+    /// When the last fill of each order was heard, by our clock.
+    filled_at: BTreeMap<AccountId, BTreeMap<String, DateTime<Utc>>>,
     /// The accounts of which a whole order book was heard.
     complete: BTreeSet<AccountId>,
     /// Client tags whose orders could not be counted yet.
@@ -77,8 +79,9 @@ impl Known {
         account: &AccountId,
         orders: &[OrderData],
         is_all: bool,
-        (today, own_app): (NaiveDate, &str),
+        (now, own_app): (DateTime<Utc>, &str),
     ) -> BTreeSet<String> {
+        let today = india::day(now);
         let mut inner = self.inner();
         let before = inner.rows.remove(account).unwrap_or_default();
         let kept = match is_all {
@@ -91,6 +94,9 @@ impl Known {
         let own = orders.iter().filter(is_ours);
         let after = own.fold(kept, with_row);
         let changed = changed_tags(&before, &after);
+        let heard = inner.filled_at.remove(account).unwrap_or_default();
+        let heard = fills_heard(&heard, &before, &after, now);
+        inner.filled_at.insert(account.clone(), heard);
         inner.rows.insert(account.clone(), after);
         if is_all {
             inner.complete.insert(account.clone());
@@ -147,9 +153,14 @@ impl Known {
     }
 
     /// When the last fill of a position was, by the clock of the broker. None
-    /// when none is known. A fill without a time can be from right now, so it
-    /// counts as later than everything.
-    pub fn last_fill(&self, account: &AccountId, key: &PositionKey) -> Option<DateTime<Utc>> {
+    /// when none is known. When the broker says no time that can be, the time at
+    /// which we heard of the fill, which was no earlier than that.
+    pub fn last_fill(
+        &self,
+        account: &AccountId,
+        key: &PositionKey,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
         let inner = self.inner();
         let rows = inner.rows.get(account)?.values();
         let filled = rows.filter(|row| {
@@ -157,7 +168,11 @@ impl Known {
                 && row.instrument_token == key.instrument
                 && product(row.product).ok() == Some(key.product)
         });
-        let at = |row: &OrderData| row.broker_updated_at.unwrap_or(DateTime::<Utc>::MAX_UTC);
+        let heard = inner.filled_at.get(account);
+        let at = |row: &OrderData| {
+            let heard = heard.and_then(|heard| heard.get(&row.order_tag));
+            broker_time(row.broker_updated_at, now).unwrap_or(*heard.unwrap_or(&now))
+        };
         filled.map(at).max()
     }
 
@@ -303,6 +318,23 @@ fn before_snapshot(rows: &Rows, orders: &[OrderData], today: NaiveDate) -> Rows 
     };
     let rows = rows.iter().filter(|(_, row)| stays(row));
     rows.map(|(tag, row)| (tag.clone(), row.clone())).collect()
+}
+
+/// Those of `after`: what was heard before, and `now` for what has filled since.
+fn fills_heard(
+    heard: &BTreeMap<String, DateTime<Utc>>,
+    before: &Rows,
+    after: &Rows,
+    now: DateTime<Utc>,
+) -> BTreeMap<String, DateTime<Utc>> {
+    let filled = |rows: &Rows, tag: &str| rows.get(tag).map_or(0, |row| row.filled_qty);
+    let tags = after.keys().filter(|tag| filled(after, tag) > 0);
+    let times = tags.map(|tag| {
+        let known = heard.get(tag).copied();
+        let known = known.filter(|_| filled(before, tag) == filled(after, tag));
+        (tag.clone(), known.unwrap_or(now))
+    });
+    times.collect()
 }
 
 fn changed_tags(before: &Rows, after: &Rows) -> BTreeSet<String> {

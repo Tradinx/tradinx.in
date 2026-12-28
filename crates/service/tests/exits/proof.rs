@@ -7,7 +7,7 @@ use mongodb::bson::doc;
 use tradinx::alerts::AlertKind;
 use tradinx::run::exits::run_copies;
 use tradinx_core::{CopyState, Side, SkipReason};
-use tradinx_fake_cirrus::{Behaviour, Gate, Settlement};
+use tradinx_fake_cirrus::{Behaviour, BrokerClock, Gate, Settlement};
 
 use crate::desk::*;
 use crate::room::*;
@@ -62,6 +62,35 @@ async fn a_price_that_moves_does_not_turn_a_position() {
     assert_eq!(end(&exit), (CopyState::Copied, 75, 75));
     assert_eq!((room.desk.held("F1").await, room.position("F1")), (0, 0));
     assert!(room.alerts().await.is_empty());
+}
+
+/// One broker has sent times that were 5.5 hours ahead, and others send none. The
+/// position cannot be newer than that for hours.
+#[tokio::test]
+async fn a_wrong_clock_of_the_broker_holds_up_no_exit() {
+    let clocks = [
+        BrokerClock::Ahead(chrono::TimeDelta::minutes(330)),
+        BrokerClock::Silent,
+    ];
+    for (clock, name) in clocks.into_iter().zip(["ahead", "silent"]) {
+        for is_restarted in [false, true] {
+            let mut room = behind_a_turn(&format!("clock_{name}_{is_restarted}")).await;
+            room.fake().set_broker_clock(clock);
+            if is_restarted {
+                room.restart();
+            }
+            room.tell().await;
+            let began = room.desk.ctx.clock.now();
+
+            let copies = room.desk.lead("3", Side::Buy, 75).await;
+            let exit = room.run(&copies).await.remove(0);
+
+            assert_eq!(end(&exit), (CopyState::Copied, 75, 75), "{name}");
+            assert_eq!((room.desk.held("F1").await, room.position("F1")), (0, 0));
+            let took = room.desk.ctx.clock.now() - began;
+            assert!(took.num_seconds() <= 10, "{name}: {took}");
+        }
+    }
 }
 
 #[tokio::test]
