@@ -96,6 +96,8 @@ struct Lost {
     exit: Copy,
     filled: i64,
     after_all: Option<AfterAll>,
+    /// True for the one that sells what a late order seemed not to have sold.
+    is_follow_up: bool,
 }
 
 struct Run {
@@ -104,9 +106,6 @@ struct Run {
     lost: Vec<Lost>,
     /// Exits that were settled, and when their orders fill after all.
     settled: Vec<(usize, Copy)>,
-    /// True once an exit was lost whose order shows up after it was settled, and
-    /// until nothing is lost any more. See `without_a_second_late_order`.
-    has_late_order: bool,
     /// What all exits together have sold and bought.
     exited: i64,
     names: usize,
@@ -119,7 +118,6 @@ impl Run {
             book: lead_holds(0),
             lost: Vec::new(),
             settled: Vec::new(),
-            has_late_order: false,
             exited: 0,
             names: 0,
         }
@@ -179,7 +177,13 @@ impl Run {
                 let filled = units / LOT * tenths / 10 * LOT;
                 let after_all = after_all.filter(|_| filled < units);
                 let after_all = self.without_a_second_late_order(after_all);
-                self.lose(at + orders, exit, filled, after_all);
+                self.lose(Lost {
+                    at: at + orders,
+                    exit,
+                    filled,
+                    after_all,
+                    is_follow_up: false,
+                });
             }
             Fate::Fails if units > 0 && is_lot => {
                 self.book = on_exit_failed(&self.book, &exit);
@@ -191,22 +195,22 @@ impl Run {
 
     /// When two exits were settled as never placed and both orders show up filled,
     /// too much can be sold: nothing says any more that the second one may have
-    /// filled. `left_out.rs` has an example.
-    fn without_a_second_late_order(&mut self, after_all: Option<AfterAll>) -> Option<AfterAll> {
-        let is_quiet = self.lost.is_empty() && self.settled.is_empty();
-        let has_late_order = self.has_late_order && !is_quiet;
-        self.has_late_order = has_late_order || after_all.is_some();
-        after_all.filter(|_| !has_late_order)
+    /// filled. `left_out.rs` has an example. Another one can follow as soon as
+    /// the exit that came after the first one is over, whatever else is lost.
+    fn without_a_second_late_order(&self, after_all: Option<AfterAll>) -> Option<AfterAll> {
+        after_all.filter(|_| !self.has_late_order())
     }
 
-    fn lose(&mut self, at: usize, exit: Copy, filled: i64, after_all: Option<AfterAll>) {
-        self.book = on_exit_unknown(&self.book, &exit);
-        self.lost.push(Lost {
-            at,
-            exit,
-            filled,
-            after_all,
-        });
+    /// An order shows up after its exit was settled, or it has shown up and
+    /// nobody knows yet what the next exit has sold.
+    fn has_late_order(&self) -> bool {
+        let is_part = |lost: &Lost| lost.after_all.is_some() || lost.is_follow_up;
+        !self.settled.is_empty() || self.lost.iter().any(is_part)
+    }
+
+    fn lose(&mut self, lost: Lost) {
+        self.book = on_exit_unknown(&self.book, &lost.exit);
+        self.lost.push(lost);
     }
 
     fn fill(&mut self, exit: &Copy, units: i64) -> Checked {
@@ -257,7 +261,13 @@ impl Run {
             Next::Lost { orders } => {
                 let shows_up_at = at + after_all.orders;
                 self.settled.push((shows_up_at, settled));
-                self.lose(shows_up_at + orders, next, 0, None);
+                self.lose(Lost {
+                    at: shows_up_at + orders,
+                    exit: next,
+                    filled: 0,
+                    after_all: None,
+                    is_follow_up: true,
+                });
             }
             Next::Failed => {
                 self.book = on_exit_failed(&self.book, &next);
