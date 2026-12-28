@@ -147,11 +147,12 @@ pub fn exit_by_hand(
     now: DateTime<Utc>,
 ) -> Option<(Book, Copy)> {
     let row = book.aside(account, key)?;
+    let side = side_against(row);
     let mut exits = book.exits_by_hand(account, key);
-    if exits.next().is_some() || closable_by_hand(book, account, key) == 0 {
+    if exits.next().is_some() || closable_by_hand(book, account, key, side) == 0 {
         return None;
     }
-    let copy = exit(&book.setup_id, row, side_against(row), false, id, now);
+    let copy = exit(&book.setup_id, row, side, false, id, now);
     Some((with_exit(book, &copy).marked_by_hand(id), copy))
 }
 
@@ -179,10 +180,15 @@ pub(crate) fn by_hand_against(
     (-units_by_hand(book, account, key) * side.sign()).max(0)
 }
 
-/// Those that may be sold now, because they are not in doubt.
-pub(crate) fn closable_by_hand(book: &Book, account: &AccountId, key: &PositionKey) -> i64 {
-    let rows = book.in_doubt.iter().filter(|lost| lost.is_by_hand);
-    let own = rows.filter(|lost| lost.account == *account && lost.key == *key);
-    let doubted: i64 = own.map(|lost| lost.units).sum();
-    (units_by_hand(book, account, key).abs() - doubted).max(0)
+/// Those that an order of `side` may close now, because they are not in doubt.
+pub(crate) fn closable_by_hand(
+    book: &Book,
+    account: &AccountId,
+    key: &PositionKey,
+    side: Side,
+) -> i64 {
+    let lost = book.lost_by_hand(account, key);
+    let lost = lost.filter(|lost| lost.side == side);
+    let doubted: i64 = lost.map(|lost| lost.units).sum();
+    (by_hand_against(book, account, key, side) - doubted).max(0)
 }

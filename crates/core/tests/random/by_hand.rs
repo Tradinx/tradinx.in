@@ -386,7 +386,10 @@ impl World {
         aside.exit = None;
         match fate {
             Fate::Fills => self.book = on_copy_ended(&self.book, &exit.id),
-            Fate::Fails => self.book = on_exit_failed(&self.book, &exit),
+            Fate::Fails => {
+                self.book = on_exit_failed(&self.book, &exit);
+                self.ended.push(exit.clone());
+            }
             Fate::Lost(_) => {
                 self.book = on_exit_unknown(&self.book, &exit);
                 aside.lost.push((exit.id.clone(), exit.units));
@@ -429,6 +432,56 @@ impl World {
         position.close(exit, units - by_hand, &self.leads[at.1]);
         self.closes(exit, units, too_many);
         Ok(())
+    }
+
+    /// The rest of the exit goes on.
+    pub fn fill_part(&mut self, by_hand: bool, tenths: i64) -> Checked {
+        let is_meant = |copy: &Copy| {
+            let is_exit = matches!(copy.kind, CopyKind::Exit { .. });
+            is_exit && copy.units > 0 && is_by_hand(copy) == by_hand
+        };
+        let Some(at) = self.line.iter().position(is_meant) else {
+            return Ok(());
+        };
+        let exit = self.line[at].clone();
+        let some = Copy {
+            units: part(exit.units, tenths),
+            ..exit.clone()
+        };
+        let (fate, filled) = self.really(&some, Fate::Fills)?;
+        if filled == 0 || matches!(fate, Fate::Gone) {
+            return Ok(());
+        }
+        let left = exit.units - filled;
+        self.line[at].units = left;
+        match by_hand {
+            true => {
+                self.asides.get_mut(&place(&exit)).unwrap().exit = Some(Some(left));
+                self.fill_by_hand(&exit, filled)
+            }
+            false => {
+                self.close(&exit, filled);
+                Ok(())
+            }
+        }
+    }
+
+    /// The book does not know any more that the user had asked for it.
+    pub fn fill_ended(&mut self, tenths: i64) -> Checked {
+        if self.ended.is_empty() {
+            return Ok(());
+        }
+        let exit = self.ended.remove(0);
+        let some = Copy {
+            units: part(exit.units, tenths),
+            ..exit.clone()
+        };
+        let (fate, filled) = self.really(&some, Fate::Fills)?;
+        if filled == 0 || matches!(fate, Fate::Gone) {
+            return Ok(());
+        }
+        self.close(&exit, filled);
+        self.next_of(place(&exit))
     }
 
     /// It becomes known what a lost exit has filled.

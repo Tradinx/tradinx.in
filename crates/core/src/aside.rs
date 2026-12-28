@@ -6,6 +6,7 @@ use rust_decimal::Decimal;
 
 use crate::book::{Book, Carried, Exiting, Held};
 use crate::copy::Copy;
+use crate::doubt::InDoubt;
 use crate::held::closed;
 use crate::types::{AccountId, PositionKey};
 
@@ -99,6 +100,16 @@ impl Book {
     ) -> impl Iterator<Item = &'a Exiting> {
         let exits = self.exiting.iter().filter(|exit| exit.is_by_hand);
         exits.filter(|exit| exit.account == *account && exit.key == *key)
+    }
+
+    /// Those of which nobody knows what became.
+    pub(crate) fn lost_by_hand<'a>(
+        &'a self,
+        account: &'a AccountId,
+        key: &'a PositionKey,
+    ) -> impl Iterator<Item = &'a InDoubt> {
+        let lost = self.in_doubt.iter().filter(|lost| lost.is_by_hand);
+        lost.filter(|lost| lost.account == *account && lost.key == *key)
     }
 
     /// True for an exit that the user asked for, until it is over.

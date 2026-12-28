@@ -51,6 +51,16 @@ enum Event {
     },
     /// It becomes known what the oldest lost exit has filled.
     Settle,
+    /// The same for the exit by hand that is first among them. So one can be
+    /// worked out while another exit is on its way.
+    WorkByHand(Fate),
+    /// So many tenths of the first exit that is on its way fill, and it goes on.
+    Part {
+        is_by_hand: bool,
+        tenths: i64,
+    },
+    /// The oldest exit by hand that had ended fills some more after all.
+    FillEnded(i64),
     /// The oldest entry that was given up fills after all.
     LateFill,
     Hand(Hand),
@@ -74,6 +84,9 @@ fn events() -> impl Strategy<Value = Vec<Event>> {
         3 => (0..=10i64).prop_map(Fate::Lost),
         1 => Just(Fate::Gone),
     ];
+    let work_by_hand = fate.clone().prop_map(Event::WorkByHand);
+    let part = (any::<bool>(), 0..10i64);
+    let part = part.prop_map(|(is_by_hand, tenths)| Event::Part { is_by_hand, tenths });
     let work = (fate, prop::bool::weighted(0.2));
     let work = work.prop_map(|(fate, is_late)| Event::Work { fate, is_late });
     let event = prop_oneof![
@@ -81,6 +94,9 @@ fn events() -> impl Strategy<Value = Vec<Event>> {
         1 => (0..2usize).prop_map(Event::Switch),
         12 => work,
         2 => Just(Event::Settle),
+        2 => work_by_hand,
+        3 => part,
+        1 => (1..=10i64).prop_map(Event::FillEnded),
         2 => Just(Event::LateFill),
         6 => hands().prop_map(Event::Hand),
     ];
@@ -101,6 +117,8 @@ pub struct World {
     pub line: Vec<Copy>,
     pub lost: Vec<(Copy, i64)>,
     late: Vec<Copy>,
+    /// Exits by hand that have ended without all of their units.
+    pub ended: Vec<Copy>,
     pub names: usize,
 }
 
@@ -131,6 +149,7 @@ impl World {
             line: Vec::new(),
             lost: Vec::new(),
             late: Vec::new(),
+            ended: Vec::new(),
             names: 0,
         }
     }
@@ -158,6 +177,14 @@ impl World {
             Event::Settle if !self.lost.is_empty() => self.settle()?,
             Event::LateFill if !self.late.is_empty() => self.fill_late()?,
             Event::Hand(hand) => self.hand(hand)?,
+            Event::WorkByHand(fate) => {
+                if let Some(at) = self.line.iter().position(is_by_hand) {
+                    let exit = self.line.remove(at);
+                    self.work_one(exit, fate, false)?;
+                }
+            }
+            Event::Part { is_by_hand, tenths } => self.fill_part(is_by_hand, tenths)?,
+            Event::FillEnded(tenths) => self.fill_ended(tenths)?,
             Event::Work { .. } | Event::Settle | Event::LateFill => {}
         }
         Ok(())
@@ -165,6 +192,10 @@ impl World {
 
     pub fn work(&mut self, fate: Fate, is_late: bool) -> Checked {
         let copy = self.line.remove(0);
+        self.work_one(copy, fate, is_late)
+    }
+
+    fn work_one(&mut self, copy: Copy, fate: Fate, is_late: bool) -> Checked {
         match copy.kind {
             CopyKind::Entry { .. } => {
                 self.enter(copy, is_late);
@@ -301,7 +332,7 @@ impl World {
     }
 
     /// So many units of the exit fill.
-    fn close(&mut self, exit: &Copy, units: i64) {
+    pub fn close(&mut self, exit: &Copy, units: i64) {
         let id = place(exit);
         let position = &self.positions[&id];
         let by_hand = self.asides[&id].against(exit.side);

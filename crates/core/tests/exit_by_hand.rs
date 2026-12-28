@@ -312,6 +312,46 @@ fn a_lost_exit_of_the_other_side_does_not_explain_what_is_missing() {
     assert_eq!(parts(&seen), (4, 1));
 }
 
+/// The units by hand of the book turned to the other side. Only an entry that
+/// filled late can do that.
+fn turned(book: &Book) -> Book {
+    let rows = book.by_hand.iter().map(|row| tradinx_core::Held {
+        units: -row.units,
+        ..row.clone()
+    });
+    Book {
+        by_hand: rows.collect(),
+        held: vec![],
+        ..book.clone()
+    }
+}
+
+/// It sells, and there is nothing to sell any more. Another sale would open a
+/// short position.
+#[test]
+fn an_exit_by_hand_never_closes_units_of_the_other_side() {
+    let (given, waits) = press(&four_and_six()).unwrap();
+    assert_eq!(plan_exit(&turned(&given), &waits).1, 0);
+    let (planned, exit) = pressed(&four_and_six(), "hand");
+    let short = turned(&planned);
+    assert_eq!(units_due(&short, &exit), 0);
+    // It can't close these, so they wait for the user.
+    let units = open(&short, &one_to_one());
+    assert_eq!((units.left, units.exiting), (6, 0));
+}
+
+#[test]
+fn a_lost_exit_by_hand_of_the_other_side_blocks_nothing() {
+    let (book, exit) = pressed(&four_and_six(), "hand");
+    let short = turned(&on_exit_unknown(&book, &exit));
+
+    let units = open(&short, &one_to_one());
+    assert_eq!((units.left, units.in_doubt), (6, vec![]));
+    let (_, exit) = pressed(&short, "again");
+    assert_eq!((exit.side, exit.units), (Buy, 6));
+    assert_eq!(parts(&done_by_hand(&short, &account("F"), &i1())), (0, 0));
+}
+
 /// "Done" is for the units that the alert names, and those are not on their way.
 #[test]
 fn done_leaves_what_may_be_sold() {

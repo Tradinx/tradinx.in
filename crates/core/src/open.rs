@@ -55,13 +55,15 @@ pub fn open_units(
 
 /// The same for those that go only by hand.
 pub(crate) fn open_by_hand(book: &Book, account: &AccountId, key: &PositionKey) -> OpenUnits {
-    let all = units_by_hand(book, account, key).abs();
-    let lost = book.in_doubt.iter().filter(|lost| lost.is_by_hand);
-    let lost = lost.filter(|lost| lost.account == *account && lost.key == *key);
-    let in_doubt = within(lost, all);
+    let units = units_by_hand(book, account, key);
+    let closes = |side: Side| side.sign() * units < 0;
+    let all = units.abs();
+    let lost = book.lost_by_hand(account, key);
+    let in_doubt = within(lost.filter(|lost| closes(lost.side)), all);
     let rest = all - in_doubt.iter().map(|(_, units)| *units).sum::<i64>();
     let mut exits = book.exits_by_hand(account, key);
-    let exiting = exits.next().map_or(0, |exit| match exit.to_take {
+    let exit = exits.find(|exit| closes(exit.side));
+    let exiting = exit.map_or(0, |exit| match exit.to_take {
         Some(_) => rest,
         None => exit.units.min(rest),
     });
@@ -148,7 +150,7 @@ pub(crate) fn closes_by_hand(book: &Book, copy: &Copy, units: i64) -> i64 {
 pub fn units_due(book: &Book, exit: &Copy) -> i64 {
     let (account, key, side) = (&exit.follower, &exit.key, exit.side);
     if book.is_by_hand(&exit.id) {
-        return closable_by_hand(book, account, key);
+        return closable_by_hand(book, account, key, side);
     }
     let free = closable(book, account, key, side);
     units_to_exit(book, account, key, side).min(free)
