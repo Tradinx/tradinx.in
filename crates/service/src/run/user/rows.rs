@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use tradinx_cirrus::OrderData;
-use tradinx_core::{AccountId, LeadOrder};
+use tradinx_core::{broker_time, AccountId, LeadOrder};
 
 use super::super::entries::joined;
 use super::super::orders::lead_order;
@@ -75,12 +75,12 @@ impl OrderRows {
     }
 
     /// When the account last had a fill, by the clock of its broker. When the
-    /// broker does not say it, the time at which we heard of it.
-    pub fn last_fill(&self, account: &AccountId) -> Option<DateTime<Utc>> {
+    /// broker says no time that can be, the time at which we heard of it.
+    pub fn last_fill(&self, account: &AccountId, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let heard = self.0.get(account).and_then(|book| book.filled_at);
         let filled = self.of(account).filter(|row| row.filled_qty > 0);
         filled
-            .filter_map(|row| row.broker_updated_at.or(heard))
+            .filter_map(|row| broker_time(row.broker_updated_at, now).or(heard))
             .max()
     }
 }
@@ -95,4 +95,33 @@ pub fn oldest_first(orders: &[OrderData]) -> Vec<OrderData> {
         )
     });
     sorted
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeDelta;
+
+    use super::*;
+    use crate::run::orders::samples::order;
+
+    /// One broker has sent times that were 5.5 hours ahead. No setup of such a
+    /// lead could be turned on until then.
+    #[test]
+    fn a_time_that_is_far_ahead_is_not_the_time_of_the_last_fill() {
+        let (lead, now): (_, DateTime<Utc>) = (order().account, order().created_at);
+        let last_fill = |ahead: TimeDelta| {
+            let row = OrderData {
+                broker_updated_at: Some(now + ahead),
+                ..order()
+            };
+            let mut rows = OrderRows::default();
+            rows.replace(&lead, &[row], now);
+            rows.last_fill(&lead, now)
+        };
+        let little = TimeDelta::seconds(60);
+        assert_eq!(last_fill(little), Some(now + little));
+        for far in [TimeDelta::seconds(61), TimeDelta::minutes(330)] {
+            assert_eq!(last_fill(far), Some(now));
+        }
+    }
 }

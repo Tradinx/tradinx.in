@@ -156,16 +156,21 @@ pub(crate) fn split(net: i64, side: Side, units: i64) -> (i64, i64) {
     (closes, units - closes)
 }
 
-/// None when it is not known. A time that is far ahead says nothing: some
-/// brokers have sent such times for fills of any age.
+/// What a broker said as the time of an order, as far as it is a time. One that
+/// is far ahead says nothing: some brokers have sent such times for fills of any
+/// age.
+pub fn broker_time(said: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    said.filter(|at| *at <= now + CLOCKS_DIFFER)
+}
+
+/// None when it is not known.
 fn fill_time(
     broker: Option<DateTime<Utc>>,
     seen: Seen,
     now: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
     match (broker, seen) {
-        (Some(at), _) if at > now + CLOCKS_DIFFER => None,
-        (Some(at), _) => Some(at.min(now)),
+        (Some(_), _) => broker_time(broker, now).map(|at| at.min(now)),
         (None, Seen::Live) => Some(now),
         (None, Seen::AfterReconnect) => None,
     }

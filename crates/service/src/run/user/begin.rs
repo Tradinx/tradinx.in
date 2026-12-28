@@ -149,7 +149,8 @@ impl UserLoop {
     /// Why the order book is not new enough yet. Each fill makes the wait for it
     /// begin anew.
     pub(super) fn why_not_every_order(&self, lead: &AccountId) -> NotReady {
-        let (last, now) = (self.rows.last_fill(lead), self.ctx.clock.now());
+        let now = self.ctx.clock.now();
+        let last = self.rows.last_fill(lead, now);
         match last.is_some_and(|last| now - last < TRADING) {
             true => NotReady::LeadIsTrading,
             false => NotReady::OrdersNotRead,
@@ -177,7 +178,7 @@ impl UserLoop {
         if told.is_some_and(|told| told != newest.nets) {
             return Err(NotReady::LeadIsTrading);
         }
-        let last = self.rows.last_fill(lead);
+        let last = self.rows.last_fill(lead, self.ctx.clock.now());
         let has_all = |row: &ReadPositions| last.is_none_or(|last| row.at >= last + LAG);
         let kept = kept.filter(|kept| kept.is_like(&newest) && has_all(kept));
         let best = kept.or_else(|| Some(newest).filter(has_all));

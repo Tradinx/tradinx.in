@@ -44,7 +44,7 @@ pub use entry::{
 };
 pub use exit::{exit_units, Share};
 pub use exposure::is_within_maximum;
-pub use fills::{late_price, see, Fill, Seen};
+pub use fills::{broker_time, late_price, see, Fill, Seen};
 pub use gone::{on_units_gone, HoldsLess};
 pub use held::{
     holds_other_side, on_copy_ended, on_copy_filled, on_late_fill, plan_exit, units_against,

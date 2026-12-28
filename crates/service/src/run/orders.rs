@@ -97,13 +97,13 @@ fn lot_size(lot_size: Option<i64>, segment: Option<Segment>) -> Result<i64, OddO
 }
 
 #[cfg(test)]
-mod tests {
+pub mod samples {
     use rust_decimal_macros::dec;
     use tradinx_core::{AccountId, InstrumentId, OrderState};
 
     use super::*;
 
-    fn order() -> OrderData {
+    pub fn order() -> OrderData {
         OrderData {
             order_tag: "T1".into(),
             order_id: Some("7001".into()),
@@ -126,6 +126,15 @@ mod tests {
             created_at: "2027-01-15T18:20:00Z".parse().unwrap(),
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use rust_decimal_macros::dec;
+    use tradinx_core::{InstrumentId, OrderState};
+
+    use super::samples::order;
+    use super::*;
 
     #[test]
     fn an_order_keeps_all_that_the_rules_need() {
