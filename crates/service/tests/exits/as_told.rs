@@ -2,7 +2,7 @@
 //! own must still be there afterwards.
 
 use tradinx::alerts::AlertKind;
-use tradinx_core::Side;
+use tradinx_core::{Setup, SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::by_hand::{fills, is_marked_as_done, names, only_the_sale_is_told};
@@ -16,6 +16,10 @@ const HELD_BACK: &str = "75 units of I1 in account F1 are still to be exited, an
                          earlier exit that is still open at the broker can close them. Cancel it \
                          in your broker's app. The units are then exited by themselves, so do not \
                          exit them as well.";
+
+const OFF_FIRST: &str = "But make sure first that the setup is turned off: this service does not \
+                         see what you exit, and would otherwise exit as many again later, also \
+                         units of your own.";
 
 /// F1 holds 75 of the user's own. The exit of 75 copied ones has waited for the
 /// open order of an earlier exit until it gave up.
@@ -89,6 +93,34 @@ async fn an_order_that_held_back_units_the_user_was_asked_to_exit_is_told() {
     let room = held_back("as_told_both").await;
     fills(&room, 75).await;
     only_the_sale_is_told(&room, 75).await;
+}
+
+/// The user does not wait for the next exit. The service does not see what they
+/// sell, so with the setup on it sells as many again: units of their own.
+#[tokio::test]
+async fn units_exited_by_hand_are_exited_once_with_the_setup_off() {
+    for (is_off, left) in [(true, 150), (false, 0)] {
+        let room = Room::holding(&format!("as_told_off_{is_off}"), &["F1"], 150).await;
+        room.by_hand("F1", Side::Buy, 75);
+        room.tell().await;
+        room.fake().script(REFUSED);
+        room.sell("2", 75).await;
+        let text = names(&room, AlertKind::ExitNeeded, 75).await;
+        assert!(text.contains(OFF_FIRST), "{text}");
+
+        if is_off {
+            let off = |setup: &mut Setup| setup.state = SetupState::Off;
+            room.desk.change_setup(off).await;
+        }
+        sold_by_hand(&room, 75).await;
+        if is_off {
+            begun_again(&room, &[(Side::Buy, 150), (Side::Sell, 75)]).await;
+            names(&room, AlertKind::LeftBehind, 150).await;
+        }
+        room.sell("3", 75).await;
+
+        assert_eq!(room.position("F1"), left, "{is_off}");
+    }
 }
 
 /// F1 has 75 copied units and 75 of the user's own. The next exit was refused, so

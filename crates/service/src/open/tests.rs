@@ -532,3 +532,32 @@ fn no_next_exit_is_named_when_the_setup_is_gone() {
         assert!(told.text.contains(" 25 units of I1"), "{}", told.text);
     }
 }
+
+/// This service does not see what is exited by hand. Once it exits as many again,
+/// units of the user's own are gone.
+#[test]
+fn whoever_is_told_to_exit_units_is_told_to_turn_the_setup_off_first() {
+    let exit = exit();
+    let place = Place {
+        setup_id: "S1",
+        account: &exit.follower,
+        key: &exit.key,
+    };
+    let left = |cause| place.left(cause, 75, None).text;
+    let rule = format!("But {}", off_first("the setup is"));
+    for cause in [
+        Cause::Failed("Why.".into()),
+        Cause::Stopped,
+        Cause::NoExit,
+        Cause::Late(75),
+    ] {
+        let text = left(cause);
+        assert!(text.contains("in your broker's app"), "{text}");
+        assert!(text.ends_with(&rule), "{text}");
+    }
+    let text = place.in_doubt("C1", 75).text;
+    assert!(text.ends_with(&rule), "{text}");
+    // These must not be exited by hand at all.
+    let text = left(Cause::HeldBack);
+    assert!(!text.contains("turned off"), "{text}");
+}

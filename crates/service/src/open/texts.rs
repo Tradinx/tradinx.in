@@ -8,6 +8,17 @@ use crate::alerts::{Alert, AlertKind};
 /// TradinX does not see what is exited by hand, so only this ends the alert.
 const MARK: &str = "Mark this as done once you have exited them.";
 
+/// Why nothing may be exited by hand in a setup that is on.
+pub const UNSEEN: &str = "this service does not see what you exit, and would otherwise exit as \
+                          many again later, also units of your own.";
+
+/// For every text after which a user may exit units by hand. `which` setups, with
+/// "is" or "are". Turning a setup on again begins a new book, and its alert names
+/// what the old one still had.
+pub fn off_first(which: &str) -> String {
+    format!("make sure first that {which} turned off: {UNSEEN}")
+}
+
 /// `units` of the instrument in the account.
 pub fn units_at(account: &AccountId, key: &PositionKey, units: i64) -> String {
     let name = match units {
@@ -85,9 +96,12 @@ impl Place<'_> {
     pub(super) fn in_doubt(&self, copy_id: &str, units: i64) -> Alert {
         let text = format!(
             "Nobody answered what became of the exit of {}. They may still have to be exited. The \
-             orders are looked for until the end of the day. Check the position in your broker's \
-             app before you exit anything.",
-            self.units(units)
+             orders are looked for until the end of the day, and once it is clear that there were \
+             none, the units are exited by themselves. If you do not want to wait for that, check \
+             the position and the open orders in your broker's app before you exit anything there. \
+             But {}",
+            self.units(units),
+            off_first("the setup is")
         );
         let (kind, copy_id) = (AlertKind::UnknownResult, Some(copy_id.to_string()));
         self.alert(kind, copy_id, Some(units), text)
@@ -244,10 +258,12 @@ fn exited_too_much(exit: &Copy, text: String) -> Alert {
 /// `why` is a whole sentence, often from Cirrus.
 fn failed(open: &str, why: &str) -> String {
     format!(
-        "The exit did not go through: {} {open} are still to be exited. Exit them in your \
-         broker's app, or wait: they are tried again with the next exit of the lead, or when the \
-         market opens next.",
-        sentence(why)
+        "The exit did not go through: {} {open} are still to be exited. They are tried again by \
+         themselves: with the next exit of the lead, when the market opens next, or after a new \
+         connection to Cirrus. If you do not want to wait for that, exit them in your broker's \
+         app. But {}",
+        sentence(why),
+        off_first("the setup is")
     )
 }
 
@@ -262,22 +278,26 @@ fn held_back(open: &str) -> String {
 fn stopped(open: &str) -> String {
     format!(
         "Copying was stopped before everything was exited. {open} are still to be exited, and \
-         nothing exits them now. Exit them in your broker's app if you do not want them."
+         nothing exits them now. Exit them in your broker's app if you do not want them. But {}",
+        off_first("the setup is")
     )
 }
 
 fn no_exit(open: &str) -> String {
     format!(
-        "{open} are still to be exited, and no exit is on its way for them. Exit them in your \
-         broker's app, or wait: they go with a later exit, at the latest when the lead closes all \
-         that it holds of it."
+        "{open} are still to be exited, and no exit is on its way for them. They go with a later \
+         one, at the latest when the lead closes all that it holds of it. If you do not want to \
+         wait for that, exit them in your broker's app. But {}",
+        off_first("the setup is")
     )
 }
 
 fn late(open: &str) -> String {
     format!(
         "{open} are still open after this account has stopped copying, because an order filled \
-         late. Nothing exits them. Exit them yourself if you do not want them."
+         late. Nothing exits them now. Exit them in your broker's app if you do not want them. But \
+         {}",
+        off_first("the setup is")
     )
 }
 
