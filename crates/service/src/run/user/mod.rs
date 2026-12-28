@@ -11,7 +11,8 @@
 //! 4. Accounts that Cirrus cannot trade in now are `away` (`accounts`). What
 //!    they owe is asked for when they are back (`owed`).
 //! 5. What cannot be saved for one setup holds up no other (`failing`).
-//! 6. A new day and the daily loss do not need an event either (`daily`).
+//! 6. A new day, the daily loss and the position of the lead do not need an
+//!    event either (`daily`, `lead_position`).
 //! 7. `turning` turns a setup on, and `access` ends copying when the user has
 //!    taken the access back.
 
@@ -23,6 +24,7 @@ mod failing;
 mod feed;
 mod follow;
 mod lead;
+mod lead_position;
 mod owed;
 mod rows;
 mod state;

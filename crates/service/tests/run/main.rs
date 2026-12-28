@@ -15,6 +15,7 @@ mod failing;
 mod feed;
 #[allow(dead_code)]
 mod house;
+mod lead_position;
 mod lease;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]

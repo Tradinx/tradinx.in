@@ -1,8 +1,9 @@
 //! What alerts say about the login and the feed.
 
-use tradinx_core::{AccountId, Follower, PositionKey, Setup};
+use tradinx_core::{AccountId, Book, Follower, LeadDiffers, PositionKey, Setup};
 
 use crate::alerts::{Alert, AlertKind};
+use crate::open::{copied_units, units_at};
 
 /// About the whole account, so there is one however many exits wait.
 pub fn exit_waits(account: &AccountId, key: &PositionKey) -> Alert {
@@ -73,6 +74,39 @@ pub fn daily_loss(setup: &Setup, follower: &Follower) -> Alert {
         setup_id: Some(setup.id.clone()),
         account: Some(follower.account.clone()),
         ..of_the_user(AlertKind::DailyLoss, text)
+    }
+}
+
+/// The lead does not hold what its orders say.
+pub fn position_changed(setup: &Setup, book: &Book, differs: &LeadDiffers) -> Alert {
+    let (lead, key) = (&setup.lead, &differs.key);
+    let units = setup.followers.iter().map(|follower| {
+        let units = copied_units(book, &follower.account, key);
+        (&follower.account, units)
+    });
+    let held = units.filter(|(_, units)| *units != 0);
+    let held: Vec<String> = held
+        .map(|(account, units)| units_at(account, key, units))
+        .collect();
+    let open = match held.is_empty() {
+        true => "No follower holds copied units of it.".to_string(),
+        false => format!(
+            "These copied units stay open, and no exit was sent for them: {}.",
+            held.join(", ")
+        ),
+    };
+    let text = format!(
+        "Lead account {} holds {} of {} at the broker, but {} by the orders that were copied. \
+         Something changed the position without a trade that could be copied. {open} Compare the \
+         positions in your broker's app, and then choose \"Done\" to go on from what the lead \
+         holds now.",
+        lead.0, differs.held, key.instrument.0, differs.expected
+    );
+    Alert {
+        setup_id: Some(setup.id.clone()),
+        account: Some(lead.clone()),
+        key: Some(key.clone()),
+        ..of_the_user(AlertKind::PositionChanged, text)
     }
 }
 

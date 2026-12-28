@@ -144,6 +144,7 @@ impl UserLoop {
     pub(super) fn hear(&mut self, account: &AccountId, orders: &[OrderData]) {
         self.rows.replace(account, orders, self.ctx.clock.now());
         self.heard.insert(account.clone());
+        self.daily.heard_on.insert(account.clone(), self.today());
     }
 
     async fn on_order(&mut self, account: &AccountId, order: &OrderData) -> Result<(), StoreError> {

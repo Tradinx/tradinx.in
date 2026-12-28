@@ -16,6 +16,7 @@ use tradinx_core::{
 };
 
 use super::super::quotes::Prices;
+use super::lead_position::Differs;
 use super::state::UserLoop;
 use super::texts;
 use super::today::{book_of_today, contracts_of};
@@ -32,6 +33,9 @@ pub struct Daily {
     books: BTreeMap<String, UserBook>,
     /// What was kept on this day. None when it must be read.
     days: Option<(NaiveDate, Days)>,
+    /// On which day the whole order book of an account was heard last.
+    pub heard_on: BTreeMap<AccountId, NaiveDate>,
+    pub differs: Differs,
 }
 
 impl Daily {
@@ -43,7 +47,7 @@ impl Daily {
         })
     }
 
-    fn book(&self, setup_id: &str) -> Option<&Book> {
+    pub fn book(&self, setup_id: &str) -> Option<&Book> {
         self.books.get(setup_id).map(|row| &row.book)
     }
 
@@ -98,7 +102,7 @@ impl UserLoop {
             let looked = self.look_at_book(setup, &alerts, today).await;
             self.unless_lost(&setup.id, looked)?;
         }
-        Ok(())
+        self.look_at_leads(&setups, &alerts, today).await
     }
 
     /// The alert of a daily loss is over with its day.
@@ -248,7 +252,7 @@ impl UserLoop {
     }
 
     /// False for a setup that copies nothing and holds nothing.
-    fn is_counted(&self, setup: &Setup, book: &Book) -> bool {
+    pub(super) fn is_counted(&self, setup: &Setup, book: &Book) -> bool {
         let is_off = setup.state == SetupState::Off || self.not_off.contains(&setup.id);
         !is_off || holds_copied(book)
     }
