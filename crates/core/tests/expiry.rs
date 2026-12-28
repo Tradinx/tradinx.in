@@ -138,7 +138,7 @@ fn a_last_day_from_before_the_units_were_bought_ends_nothing() {
     let old = today() - Days::new(10);
     for held in [bought_on(today()), bought_on(today() - Days::new(9))] {
         let same = with_expiry(&held, &instrument(), old, today());
-        assert_eq!(same, held);
+        assert_eq!(parts(&with_expired(&same, today())), (4, 0));
         // Its own last day comes later, and counts.
         let new = with_expiry(&same, &instrument(), today(), today());
         assert_eq!(parts(&with_expired(&new, today())), (4, 0));
@@ -150,11 +150,38 @@ fn a_last_day_from_before_the_units_were_bought_ends_nothing() {
     let id = id_of(today() - Days::new(9));
     let both = run(&before, &one_to_one(), &[ended(order(&id, Buy, 2))]);
     assert_eq!(parts(&both), (6, 0));
-    assert_eq!(with_expiry(&both, &instrument(), old, today()), both);
+    let heard = with_expiry(&both, &instrument(), old, today());
+    assert_eq!(parts(&with_expired(&heard, today())), (6, 0));
     // It is not known since when the lead has this.
     let from_the_start = lead_holds(10);
     let same = with_expiry(&from_the_start, &instrument(), old, today());
     assert_eq!(same, from_the_start);
+}
+
+/// What stays after "Done" can carry the order of the old units. The old last day is
+/// heard again for as long as the market is known, also after a new start.
+#[test]
+fn an_old_last_day_that_ended_nothing_is_not_asked_again_after_done() {
+    let old = today() - Days::new(10);
+    let first = ended(order(&id_of(today() - Days::new(11)), Buy, 4));
+    let before = run(&lead_holds(0), &one_to_one(), &[first]);
+    let bought = [ended(order(&id_of(today()), Buy, 2))];
+    let both = run(&before, &one_to_one(), &bought);
+    let heard = with_expired(&with_expiry(&both, &instrument(), old, today()), today());
+    assert_eq!((parts(&heard), net(&heard, &i1())), ((6, 0), 6));
+    let saved = serde_json::to_string(&heard).unwrap();
+    let started: Book = serde_json::from_str(&saved).unwrap();
+
+    let done = taken(&started, 2);
+    let again = with_expired(&with_expiry(&done, &instrument(), old, today()), today());
+
+    assert_eq!((parts(&again), net(&again, &i1())), ((2, 4), 2));
+    let sold = step(&again, &one_to_one(), &ended(order("O", Side::Sell, 2)));
+    let kinds: Vec<_> = sold.copies.iter().map(|copy| &copy.kind).collect();
+    assert!(matches!(kinds[..], [CopyKind::Exit { .. }]), "{kinds:?}");
+    // The new one ends on its own last day.
+    let own = with_expiry(&again, &instrument(), today(), today());
+    assert_eq!(parts(&with_expired(&own, tomorrow())), (0, 0));
 }
 
 /// Nobody was there on its last day, and nobody had heard of that before.

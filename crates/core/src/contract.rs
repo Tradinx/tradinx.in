@@ -95,7 +95,8 @@ impl Held {
 
 /// Remembers the last day of a contract. One that is before the day that is
 /// known already is of an older contract with the same number. So is one that was
-/// over before anything of the contract was held.
+/// over before something of the contract was bought. That is remembered: what is
+/// left later can be known by an order from before, and must not end with it.
 pub fn with_expiry(
     book: &Book,
     instrument: &InstrumentId,
@@ -107,13 +108,15 @@ pub fn with_expiry(
     if known.any(|row| row.last_day >= last_day) {
         return book.clone();
     }
-    if last_day < today && !was_held_by(book, instrument, last_day) {
+    let is_old = last_day < today && !was_held_by(book, instrument, last_day);
+    let mut days = days_of(book, instrument).into_iter();
+    if is_old && !days.any(|day| day > last_day) {
         return book.clone();
     }
     let new = Expiry {
         instrument: instrument.clone(),
         last_day,
-        is_over: false,
+        is_over: is_old,
     };
     let others = book.expiries.iter().filter(|row| !is_it(row));
     Book {
