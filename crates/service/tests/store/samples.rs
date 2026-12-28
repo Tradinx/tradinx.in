@@ -4,7 +4,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use rust_decimal_macros::dec;
 use tradinx::store::{Lease, Saved, StoreError};
 use tradinx_core::{
-    AccountId, Book, Carried, Copy, CopyKind, CopyState, ExitTry, Exiting, Fill, Follower,
+    AccountId, Book, Carried, Copy, CopyKind, CopyState, ExitTry, Exiting, Expiry, Fill, Follower,
     FollowerState, Held, InDoubt, InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey,
     Product, Refused, Setup, SetupState, Share, Side, Size, SkipReason, Step, StillHeld, Waiting,
 };
@@ -182,6 +182,11 @@ pub fn full_book(setup_id: &str) -> Book {
             is_by_hand: true,
         }],
         still_held: vec![full_still_held()],
+        expiries: vec![Expiry {
+            instrument: InstrumentId("I1".to_string()),
+            last_day: now().date_naive(),
+            is_over: true,
+        }],
     }
 }
 

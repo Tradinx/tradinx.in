@@ -8,7 +8,7 @@ use crate::doubt::InDoubt;
 use crate::exit::Share;
 use crate::layers::{at_start, Layer};
 use crate::still_held::StillHeld;
-use crate::types::{AccountId, OrderState, PositionKey, Segment, Side};
+use crate::types::{AccountId, InstrumentId, OrderState, PositionKey, Segment, Side};
 
 /// An order of the lead as its broker reports it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -182,6 +182,16 @@ pub struct Planned {
     pub has_closed: bool,
 }
 
+/// When a contract ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Expiry {
+    pub instrument: InstrumentId,
+    pub last_day: NaiveDate,
+    /// What was held of it is taken out of the book already. What comes after
+    /// that is of a new contract with the same number.
+    pub is_over: bool,
+}
+
 /// An entry that is not finished yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
@@ -245,6 +255,9 @@ pub struct Book {
     /// The entries of which the lead still holds something.
     #[serde(default)]
     pub still_held: Vec<StillHeld>,
+    /// The last days of contracts, as far as they are known.
+    #[serde(default)]
+    pub expiries: Vec<Expiry>,
 }
 
 impl Book {
@@ -264,6 +277,7 @@ impl Book {
             exiting: Vec::new(),
             in_doubt: Vec::new(),
             still_held: Vec::new(),
+            expiries: Vec::new(),
         };
         // An order without an ID cannot be saved. If it was already filled and
         // gets an ID later, it will look like a new fill.

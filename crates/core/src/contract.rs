@@ -1,8 +1,9 @@
 //! What becomes known of a contract while followers hold it.
 
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
-use crate::book::{Book, Held};
+use crate::book::{Book, Expiry, Held};
 use crate::gone::on_units_gone;
 use crate::types::{AccountId, InstrumentId};
 
@@ -89,4 +90,49 @@ impl Held {
             false => self.with_factor(multiplier),
         }
     }
+}
+
+/// Remembers the last day of a contract. One that is before the day that is
+/// known already is of an older contract with the same number.
+pub fn with_expiry(book: &Book, instrument: &InstrumentId, last_day: NaiveDate) -> Book {
+    let is_it = |row: &&Expiry| row.instrument == *instrument;
+    let mut known = book.expiries.iter().filter(is_it);
+    if known.any(|row| row.last_day >= last_day) {
+        return book.clone();
+    }
+    let new = Expiry {
+        instrument: instrument.clone(),
+        last_day,
+        is_over: false,
+    };
+    let others = book.expiries.iter().filter(|row| !is_it(row));
+    Book {
+        expiries: others.cloned().chain([new]).collect(),
+        ..book.clone()
+    }
+}
+
+/// The book without the contracts whose last day is over, see `on_expired`.
+/// Count what has filled first.
+pub fn with_expired(book: &Book, today: NaiveDate) -> Book {
+    let is_due = |row: &&Expiry| !row.is_over && row.last_day < today;
+    let due = book.expiries.iter().filter(is_due);
+    due.fold(book.clone(), |book, row| {
+        let after = on_expired(&book, &row.instrument);
+        let expiries = after.expiries.iter().map(|other| Expiry {
+            is_over: other.is_over || other.instrument == row.instrument,
+            ..other.clone()
+        });
+        Book {
+            expiries: expiries.collect(),
+            ..after.clone()
+        }
+    })
+}
+
+/// True for a contract that `with_expired` has taken out. A broker can go on
+/// listing it for some days.
+pub fn is_over(book: &Book, instrument: &InstrumentId) -> bool {
+    let mut known = book.expiries.iter();
+    known.any(|row| row.is_over && row.instrument == *instrument)
 }
