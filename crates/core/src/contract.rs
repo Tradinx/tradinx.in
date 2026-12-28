@@ -4,7 +4,7 @@ use rust_decimal::Decimal;
 
 use crate::book::{Book, Held};
 use crate::gone::on_units_gone;
-use crate::types::InstrumentId;
+use crate::types::{AccountId, InstrumentId};
 
 /// The contract is over: nobody holds it any more, neither the lead nor a
 /// follower. At what price it was settled is not known, so no profit or loss is
@@ -44,26 +44,48 @@ pub fn on_expired(book: &Book, instrument: &InstrumentId) -> Book {
     })
 }
 
-/// The price-unit factor that the broker gives for a contract. It is 1 until it
-/// is known, so what was booked today was booked with the old one.
-pub fn with_multiplier(book: &Book, instrument: &InstrumentId, multiplier: Decimal) -> Book {
-    let is_wrong = |row: &Held| row.key.instrument == *instrument && row.multiplier != multiplier;
-    if multiplier <= Decimal::ZERO || !book.held.iter().any(is_wrong) {
-        return book.clone();
-    }
-    let held = book.held.iter().map(|row| match is_wrong(row) {
-        true => Held {
-            multiplier,
-            realised_today: match row.multiplier.is_zero() {
-                true => row.realised_today,
-                false => row.realised_today * multiplier / row.multiplier,
-            },
-            ..row.clone()
-        },
-        false => row.clone(),
+/// The price-unit factor that the broker of this account gives for a contract.
+pub fn with_multiplier(
+    book: &Book,
+    account: &AccountId,
+    instrument: &InstrumentId,
+    multiplier: Decimal,
+) -> Book {
+    let held = book.held.iter().map(|row| {
+        let is_meant = row.account == *account && row.key.instrument == *instrument;
+        match is_meant {
+            true => row.with_factor(multiplier),
+            false => row.clone(),
+        }
     });
     Book {
         held: held.collect(),
         ..book.clone()
+    }
+}
+
+impl Held {
+    /// One factor counts for all of the row, so what was booked today is booked
+    /// again with the new one.
+    pub(crate) fn with_factor(&self, multiplier: Decimal) -> Held {
+        if multiplier <= Decimal::ZERO || multiplier == self.multiplier {
+            return self.clone();
+        }
+        let booked = (self.realised_today * multiplier).checked_div(self.multiplier);
+        Held {
+            multiplier,
+            // Nothing was booked with a factor of 0.
+            realised_today: booked.unwrap_or(self.realised_today),
+            ..self.clone()
+        }
+    }
+
+    /// The same for the factor that came with a fill. 1 can also mean that it is
+    /// not known, so it changes nothing.
+    pub(crate) fn with_factor_of_fill(&self, multiplier: Decimal) -> Held {
+        match multiplier == Decimal::ONE {
+            true => self.clone(),
+            false => self.with_factor(multiplier),
+        }
     }
 }

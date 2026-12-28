@@ -54,7 +54,8 @@ pub fn units_against(book: &Book, account: &AccountId, key: &PositionKey, side: 
 }
 
 /// Counts what filled of a copy. `copy` is as it was before this update.
-/// `filled_units` and `average_price` are totals for the whole copy. The rows
+/// `filled_units` and `average_price` are totals for the whole copy, and a
+/// `multiplier` of 1 also means that it is not known. The rows
 /// move to `day` first, so call `start_day` with the closes before the first
 /// fill of a day.
 ///
@@ -135,11 +136,11 @@ fn count_filled(
     let row = row.unwrap_or_else(|| nothing_held(copy, multiplier, day));
     let row = Held {
         fills: row.fills + 1,
-        ..row
+        ..row.with_factor_of_fill(multiplier)
     };
     let (closes, opens) = split(row.units, copy.side, units);
     let lot_closed = before.lot_closed(&row, copy, closes);
-    let closed = closed(&row, copy.side, closes, price, multiplier);
+    let closed = closed(&row, copy.side, closes, price);
     let closed = Held {
         lot_due: row.lot_due - lot_closed,
         ..closed
@@ -155,7 +156,7 @@ fn count_filled(
         CopyKind::Exit { .. } => book.with_held(closed),
         CopyKind::Entry { .. } => {
             let row = with_opened_share(&closed, copy, closes, share(&book, opens));
-            book.with_held(opened(&row, copy, opens, price, multiplier))
+            book.with_held(opened(&row, copy, opens, price))
                 .with_less_waiting(&copy.id, units)
                 .without_filled(copy, filled_units)
         }
@@ -425,9 +426,9 @@ fn nothing_held(copy: &Copy, multiplier: Decimal, day: NaiveDate) -> Held {
 
 /// The row after `closes` of its units were closed. An empty row stays, because
 /// it holds the money booked today.
-fn closed(row: &Held, side: Side, closes: i64, price: Decimal, multiplier: Decimal) -> Held {
+fn closed(row: &Held, side: Side, closes: i64, price: Decimal) -> Held {
     let units = row.units + side.sign() * closes;
-    let gain = (price - row.day_base_price) * Decimal::from(row.units - units) * multiplier;
+    let gain = (price - row.day_base_price) * Decimal::from(row.units - units) * row.multiplier;
     Held {
         units,
         realised_today: row.realised_today + gain,
@@ -436,7 +437,7 @@ fn closed(row: &Held, side: Side, closes: i64, price: Decimal, multiplier: Decim
 }
 
 /// The row after `opens` units were added on the side of the copy.
-fn opened(row: &Held, copy: &Copy, opens: i64, price: Decimal, multiplier: Decimal) -> Held {
+fn opened(row: &Held, copy: &Copy, opens: i64, price: Decimal) -> Held {
     if opens == 0 {
         return row.clone();
     }
@@ -447,7 +448,6 @@ fn opened(row: &Held, copy: &Copy, opens: i64, price: Decimal, multiplier: Decim
         lot_size: copy.lot_size,
         average_price: blend(row.average_price),
         day_base_price: blend(row.day_base_price),
-        multiplier,
         ..row.clone()
     }
 }

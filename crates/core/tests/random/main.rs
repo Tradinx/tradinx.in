@@ -6,6 +6,7 @@ mod answered;
 mod common;
 mod doubt;
 mod events;
+mod factor;
 mod late;
 mod model;
 mod open;
