@@ -13,7 +13,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tradinx::alerts::AlertKind;
 use tradinx::clock::Clock;
 use tradinx::run::entries::{follow_entries, send_entries, take_orders};
-use tradinx::run::{Ctx, Notice, Parts, Timings};
+use tradinx::run::{Ctx, Gate, Notice, Parts, Timings};
 use tradinx::store::Lease;
 use tradinx_cirrus::{Cirrus, OrderData, Timeouts};
 use tradinx_core::{
@@ -136,6 +136,7 @@ impl Desk {
         let parts = Parts {
             store,
             lease: lease.clone(),
+            gate: Gate::default(),
             cirrus: client(fake),
             tokens: world.tokens.clone(),
             clock: world.time.moving(),

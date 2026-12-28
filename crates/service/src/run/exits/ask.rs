@@ -73,6 +73,7 @@ impl Request<'_> {
                 // Nothing can have come of it before either.
                 return Ok(Asked::refused(Refusal::not_certain()));
             }
+            let _sending = ctx.gate.send().ok_or(StoreError::LeaseLost)?;
             let result = ctx.cirrus.exit(&token, &key, &order).await;
             if !matches!(result, Err(CirrusError::Unauthorized)) {
                 return Ok(asked(copy, result, self.is_repeat));

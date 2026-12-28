@@ -6,6 +6,7 @@ use futures_util::future::join_all;
 use tradinx_cirrus::{CirrusError, EntryOrder, SliceResult};
 use tradinx_core::{Copy, CopyKind, CopyState, Refused, Secret, SkipReason};
 
+use super::super::gate::Permit;
 use super::super::ids::entry_key;
 use super::super::login::Login;
 use super::super::texts;
@@ -23,6 +24,9 @@ pub struct Request {
     attempt: u32,
     token: Secret,
     login: Login,
+    /// From before the entries were saved as sent until their answer is saved.
+    /// So a stop never comes in between.
+    sending: Permit,
 }
 
 /// What one try of a request led to.
@@ -47,12 +51,13 @@ impl Outcome {
 }
 
 impl Request {
-    pub fn new(entries: Vec<Checked>, attempt: u32, token: Secret) -> Request {
+    pub fn new(entries: Vec<Checked>, attempt: u32, token: Secret, sending: Permit) -> Request {
         Request {
             entries,
             attempt,
             token,
             login: Login::default(),
+            sending,
         }
     }
 }
@@ -79,6 +84,7 @@ impl Sending<'_> {
             entries,
             attempt,
             mut login,
+            sending,
             ..
         } = request;
         let copies = copies_of(&entries);
@@ -102,6 +108,7 @@ impl Sending<'_> {
             attempt,
             token,
             login,
+            sending,
         })
     }
 
@@ -115,6 +122,9 @@ impl Sending<'_> {
         if !done.is_empty() {
             let alone = copies;
             return Tried::Over(Outcome { done, alone });
+        }
+        if !request.sending.is_valid() {
+            return Outcome::done(copies);
         }
         let key = entry_key(&ctx.user, self.fill_id, request.attempt);
         let orders: Vec<EntryOrder> = copies.iter().filter_map(order).collect();

@@ -11,6 +11,7 @@ mod desk;
 mod endings;
 mod found;
 mod found_gone;
+mod gate;
 mod late;
 mod live;
 mod lost;

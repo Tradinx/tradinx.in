@@ -6,14 +6,16 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, Mutex};
 use tradinx_cirrus::Cirrus;
+use tradinx_core::{Book, Setup, Step};
 
 use super::entries::save::Tries;
 use super::exits::Lanes;
+use super::gate::Gate;
 use super::known::Known;
 use super::market::Markets;
 use crate::alerts::Alert;
 use crate::clock::Clock;
-use crate::store::{CopyChange, Lease, Store, StoreError};
+use crate::store::{CopyChange, Lease, Saved, Store, StoreError};
 use crate::tokens::Tokens;
 
 /// The same for all users.
@@ -21,6 +23,8 @@ use crate::tokens::Tokens;
 pub struct Parts {
     pub store: Store,
     pub lease: Lease,
+    /// Belongs to the lease.
+    pub gate: Gate,
     pub cirrus: Cirrus,
     pub tokens: Tokens,
     pub clock: Clock,
@@ -111,10 +115,49 @@ impl Ctx {
         self.tell(&alert);
     }
 
+    /// Saves what the rules made of an update of the lead, and tells the alerts
+    /// that it leads to.
+    pub(super) async fn save_step(
+        &self,
+        setup: &Setup,
+        old_version: u64,
+        step: &Step,
+    ) -> Result<(), StoreError> {
+        let _writing = self.gate.write().ok_or(StoreError::LeaseLost)?;
+        let save = self
+            .store
+            .save_step(&self.lease, &self.user, setup, old_version, step);
+        if let Saved::New(raised) = save.await? {
+            raised.iter().for_each(|alert| self.tell(alert));
+        }
+        Ok(())
+    }
+
+    /// Saves the first book of a setup that is turned on, and tells the alerts
+    /// about what the old one still owes.
+    pub(super) async fn create_book(
+        &self,
+        setup: &Setup,
+        old_version: Option<u64>,
+        book: &Book,
+    ) -> Result<(), StoreError> {
+        let _writing = self.gate.write().ok_or(StoreError::LeaseLost)?;
+        let begin = self
+            .store
+            .create_book(&self.lease, &self.user, setup, old_version, book);
+        begin
+            .await?
+            .raised
+            .iter()
+            .for_each(|alert| self.tell(alert));
+        Ok(())
+    }
+
     /// Saves a change of a copy with everything that belongs to it, and tells
     /// the alerts about open units that it leads to. Those of the change itself
     /// are for the caller to tell.
     pub(super) async fn save(&self, change: &CopyChange<'_>) -> Result<(), StoreError> {
+        let _writing = self.gate.write().ok_or(StoreError::LeaseLost)?;
         let save = self.store.save_change(&self.lease, &self.user, change);
         save.await?.iter().for_each(|alert| self.tell(alert));
         Ok(())

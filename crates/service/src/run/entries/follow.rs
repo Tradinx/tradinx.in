@@ -142,6 +142,9 @@ pub async fn cancel(ctx: &Ctx, copy: &Copy, open: &[OpenOrder]) -> bool {
 }
 
 async fn cancel_one(ctx: &Ctx, copy: &Copy, order: &OpenOrder) -> bool {
+    let Some(_sending) = ctx.gate.send() else {
+        return false;
+    };
     let (cirrus, instrument) = (&ctx.cirrus, &copy.key.instrument);
     let call = |token| async move {
         let (id, units) = (&order.order_id, order.units);

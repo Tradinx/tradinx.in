@@ -3,6 +3,7 @@
 mod ctx;
 pub mod entries;
 pub mod exits;
+mod gate;
 pub mod hours;
 pub mod ids;
 mod known;
@@ -12,4 +13,5 @@ pub mod orders;
 mod texts;
 
 pub use ctx::{Ctx, Notice, Parts, Timings};
+pub use gate::{Gate, Permit};
 pub use login::UserTokens;

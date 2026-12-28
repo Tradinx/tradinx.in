@@ -33,8 +33,8 @@ const TOGETHER: u32 = 0;
 /// all of them back as they are saved then, in the same order. The others are
 /// not touched. Entries without a limit wait for `price_entries`.
 ///
-/// One that comes back `Pending` with a limit could not be saved, so nothing
-/// was sent: give it here again.
+/// One that comes back `Pending` with a limit could not be saved, or nothing may
+/// be sent any more. So nothing was sent: give it here again.
 pub async fn send_entries(ctx: &Ctx, copies: &[Copy]) -> Vec<Copy> {
     let fills = copies.iter().fold(Vec::new(), |fills: Vec<&str>, copy| {
         let is_new = !fills.contains(&copy.fill_id.as_str());
@@ -208,6 +208,9 @@ impl<'a> Sending<'a> {
                 return (Vec::new(), copies_of(&ready));
             }
         };
+        let Some(sending) = self.ctx.gate.send() else {
+            return (Vec::new(), copies_of(&ready));
+        };
         let is_first = entries.iter().all(|copy| copy.sent_at.is_none());
         let groups: Vec<(u32, Vec<Checked>)> = match is_first {
             true => vec![(TOGETHER, ready)],
@@ -222,7 +225,12 @@ impl<'a> Sending<'a> {
             let (copies, failed) = self.mark_all(copies, attempt).await;
             unsaved.extend(failed);
             if !copies.is_empty() {
-                requests.push(Request::new(copies, attempt, token.clone()));
+                requests.push(Request::new(
+                    copies,
+                    attempt,
+                    token.clone(),
+                    sending.clone(),
+                ));
             }
         }
         (requests, unsaved)
@@ -283,12 +291,17 @@ impl<'a> Sending<'a> {
         let Some(Prepared { token, ready }) = prepared else {
             return ended;
         };
+        let Some(sending) = self.ctx.gate.send() else {
+            return copies_of(&ready);
+        };
         let (copies, failed) = self.mark_all(ready, attempt).await;
         if copies.is_empty() {
             return failed;
         }
         // One entry never leaves others to be sent alone.
-        self.run(Request::new(copies, attempt, token)).await.done
+        self.run(Request::new(copies, attempt, token, sending))
+            .await
+            .done
     }
 }
 
