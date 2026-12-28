@@ -2,21 +2,32 @@ use chrono::{DateTime, NaiveDate, Utc};
 use mongodb::bson::doc;
 use mongodb::bson::oid::ObjectId;
 use mongodb::ClientSession;
+use tradinx_core::AccountId;
 
 use crate::days::{Day, Days};
 
 use super::open::Writer;
 use super::rows::{bson_date, by_id, DayRow, RowId};
 use super::transaction::{Failure, Work};
-use super::{all, limited, Lease, Store, StoreError};
+use super::{limited, Lease, Store, StoreError, Unreadable};
 
 impl Store {
-    /// What was kept for the accounts of the user on this day.
+    /// What was kept for the accounts of the user on this day, and of which that
+    /// cannot be read.
     pub async fn days(&self, user: &str, date: NaiveDate) -> Result<Days, StoreError> {
         let rows = self.days_rows();
         let find = rows.find(doc! { "user": user, "date": date.to_string() });
-        let rows = limited(async { all(find.await?).await }).await?;
-        Ok(rows.into_iter().map(|row| row.day).collect())
+        let what = ("days", ["day", "account"]);
+        let found = limited(async { self.found((what.0, &what.1), find.await?).await }).await?;
+        // The ID of a row ends with its account.
+        let name = |row: Unreadable| {
+            let id = row.id?;
+            let (_, account) = id.split_once('/')?;
+            Some(AccountId(account.to_string()))
+        };
+        let unreadable = found.unreadable.into_iter().map(name);
+        let days: Days = found.rows.into_iter().map(|row| row.day).collect();
+        Ok(days.with_unreadable(unreadable))
     }
 
     /// Saves these days of accounts in place of what was there.

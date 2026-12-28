@@ -1,6 +1,6 @@
 //! A book must fit in one document of the database, however long it is copied.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use mongodb::bson::serialize_to_vec;
@@ -79,6 +79,7 @@ fn one_day(book: &Book, setup: &Setup, day: NaiveDate) -> Book {
         now,
         logged_in: followers.map(|follower| follower.account.clone()).collect(),
         day_pnl: BTreeMap::new(),
+        day_unreadable: BTreeSet::new(),
     };
     let morning = start_day(book, &BTreeMap::new(), &Default::default(), day);
     (0..ORDERS).fold(prune(&morning, day), |book, i| {

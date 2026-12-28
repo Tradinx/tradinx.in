@@ -216,9 +216,10 @@ impl UserLoop {
     /// user has closed is over, unless saving still fails: then it comes back.
     pub(super) fn remember_failing(&mut self, open: &[&Alert], setups: &Found<Setup>) {
         let now = self.ctx.clock.steady();
+        // One without a setup is about the day of an account.
         let failed = open
             .iter()
-            .filter(|alert| alert.kind == AlertKind::CopyingFailed);
+            .filter(|alert| alert.kind == AlertKind::CopyingFailed && alert.setup_id.is_some());
         let failed: Vec<&Alert> = failed.copied().collect();
         let is_closed = |row: &Failing| {
             let is_open = failed.iter().any(|open| open.account == row.alert.account);

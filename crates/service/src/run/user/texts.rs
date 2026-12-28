@@ -92,6 +92,20 @@ pub fn setup_unreadable(setup_id: &str, lead: Option<&AccountId>) -> Alert {
     }
 }
 
+/// Nobody can say whether this follower has reached its daily loss.
+pub fn day_unreadable(account: &AccountId) -> Alert {
+    let text = format!(
+        "What account {} has lost today cannot be read in the database of this service, so \
+         nobody knows whether it has reached its daily loss. It gets no new copies until that can \
+         be read again or the day is over. Exits go on. Tell whoever runs this service.",
+        account.0
+    );
+    Alert {
+        account: Some(account.clone()),
+        ..of_the_user(AlertKind::CopyingFailed, text)
+    }
+}
+
 pub fn copy_unreadable(setup_id: Option<&str>, followers: &BTreeSet<&AccountId>) -> Alert {
     let names: Vec<&str> = followers.iter().map(|name| name.0.as_str()).collect();
     let of = match names.is_empty() {

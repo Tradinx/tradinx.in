@@ -36,6 +36,8 @@ pub struct Daily {
     /// On which day the whole order book of an account was heard last.
     pub heard_on: BTreeMap<AccountId, NaiveDate>,
     pub differs: Differs,
+    /// The user was told that their day cannot be read.
+    pub told_unreadable: BTreeSet<AccountId>,
     /// On which day the book of a setup was pruned last.
     pruned_on: BTreeMap<String, NaiveDate>,
 }
@@ -103,6 +105,7 @@ impl UserLoop {
         }
         let alerts = store.open_alerts(&user).await?;
         let alerts = self.without_old_losses(alerts, today).await?;
+        self.look_at_unreadable_days(&alerts, today).await?;
         if !self.is_ready() {
             // Nobody can say that they have stayed the same meanwhile.
             self.daily.differs.clear();
@@ -161,8 +164,8 @@ impl UserLoop {
     }
 
     /// What is kept of today. Nobody else changes it, so it is read once a day,
-    /// and again after a save that may have failed. Without it nothing can be
-    /// said about an account, so there is no other way to it.
+    /// and again after a save that may have failed. A row that cannot be read is
+    /// asked for again at each look.
     pub(super) async fn days_of(&mut self, today: NaiveDate) -> Result<Days, StoreError> {
         let known = self.daily.days.as_ref();
         if let Some((_, days)) = known.filter(|(date, _)| *date == today) {

@@ -1,6 +1,6 @@
 //! Turning a setup on.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mongodb::bson::serialize_to_vec;
 use rust_decimal_macros::dec;
@@ -44,6 +44,7 @@ fn update(book: &Book, setup: &Setup, total: i64) -> Step {
         now: now(),
         logged_in: [account("F")].into(),
         day_pnl: BTreeMap::new(),
+        day_unreadable: BTreeSet::new(),
     };
     let (order, tick) = (order(total), dec!(0.05));
     on_lead_order(book, setup, &order, tick, "app", Seen::Live, &conditions)

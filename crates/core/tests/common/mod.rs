@@ -1,7 +1,7 @@
 //! Helpers shared by the tests of the copy step.
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
@@ -90,6 +90,7 @@ pub fn conditions(setup: &Setup) -> Conditions {
         now: now(),
         logged_in: setup.followers.iter().map(|f| f.account.clone()).collect(),
         day_pnl: BTreeMap::new(),
+        day_unreadable: BTreeSet::new(),
     }
 }
 

@@ -84,6 +84,7 @@ impl Case {
                 now: now(),
                 logged_in: BTreeSet::from([account()]),
                 day_pnl: BTreeMap::new(),
+                day_unreadable: BTreeSet::new(),
             },
         }
     }
@@ -242,9 +243,10 @@ fn checks_run_in_the_design_order() {
     case.segment = None;
     case.follower.products.clear();
     case.holds_other_side = true;
+    case.conditions.day_unreadable.insert(account());
     case.lots = 100;
 
-    let fixes: [Fix; 9] = [
+    let fixes: [Fix; 10] = [
         (SkipReason::SetupPaused, |c| c.setup.state = SetupState::On),
         (SkipReason::FollowerPaused, |c| {
             c.follower.state = FollowerState::On
@@ -261,6 +263,9 @@ fn checks_run_in_the_design_order() {
         (SkipReason::TooLate, |c| c.fill.at = Some(now())),
         (SkipReason::HoldsOtherSide, |c| c.holds_other_side = false),
         (SkipReason::MaxLots, |c| c.lots = 1),
+        (SkipReason::DayUnreadable, |c| {
+            c.conditions.day_unreadable.clear()
+        }),
         (SkipReason::DailyLoss, |c| c.conditions.day_pnl.clear()),
     ];
     for (reason, fix) in fixes {

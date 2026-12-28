@@ -188,8 +188,8 @@ impl UserLoop {
     }
 
     fn conditions(&self, setup: &Setup, book: &Book, day: (NaiveDate, &Days)) -> Conditions {
-        let accounts = setup.followers.iter().map(|row| &row.account);
-        let logged_in: BTreeSet<AccountId> = accounts
+        let accounts = || setup.followers.iter().map(|row| &row.account);
+        let logged_in: BTreeSet<AccountId> = accounts()
             .filter(|account| self.is_logged_in(account))
             .cloned()
             .collect();
@@ -197,6 +197,10 @@ impl UserLoop {
             now: self.ctx.clock.now(),
             logged_in,
             day_pnl: self.day_results(setup, book, day),
+            day_unreadable: accounts()
+                .filter(|account| day.1.is_unreadable(account))
+                .cloned()
+                .collect(),
         }
     }
 }

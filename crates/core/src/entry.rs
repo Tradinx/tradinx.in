@@ -31,6 +31,8 @@ pub enum SkipReason {
     MaxLots,
     DailyLoss,
     BelowOneLot,
+    /// Nobody can read what the account has lost today.
+    DayUnreadable,
     /// There was nothing left to exit.
     AlreadyFlat,
     /// The account holds the other side, which is not from copying.
@@ -48,6 +50,9 @@ pub struct Conditions {
     pub logged_in: BTreeSet<AccountId>,
     /// Today's profit or loss per account. A missing account counts as 0.
     pub day_pnl: BTreeMap<AccountId, Decimal>,
+    /// The accounts of which that cannot be said.
+    #[serde(default)]
+    pub day_unreadable: BTreeSet<AccountId>,
 }
 
 /// What the follower has open already, as far as it matters for a new entry.
@@ -182,6 +187,9 @@ fn check_limits(
 ) -> Result<(), SkipReason> {
     if u64::from(open_lots) + u64::from(lots) > u64::from(follower.max_lots) {
         return Err(SkipReason::MaxLots);
+    }
+    if conditions.day_unreadable.contains(&follower.account) {
+        return Err(SkipReason::DayUnreadable);
     }
     let pnl = conditions.day_pnl.get(&follower.account);
     if follower.has_lost_its_limit(pnl.copied().unwrap_or(Decimal::ZERO)) {

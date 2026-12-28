@@ -56,13 +56,35 @@ impl Day {
 
 /// The accounts of one day.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Days(BTreeMap<AccountId, Day>);
+pub struct Days {
+    all: BTreeMap<AccountId, Day>,
+    /// Those whose row cannot be read. None stands for an account that the row does
+    /// not even name.
+    unreadable: BTreeSet<Option<AccountId>>,
+}
 
 impl Days {
+    pub fn with_unreadable(self, accounts: impl IntoIterator<Item = Option<AccountId>>) -> Days {
+        Days {
+            unreadable: self.unreadable.into_iter().chain(accounts).collect(),
+            ..self
+        }
+    }
+
+    /// True when nobody can say what this account has made in other books, or
+    /// whether it was stopped.
+    pub fn is_unreadable(&self, account: &AccountId) -> bool {
+        self.unreadable.contains(&None) || self.unreadable.contains(&Some(account.clone()))
+    }
+
+    pub fn has_unreadable(&self) -> bool {
+        !self.unreadable.is_empty()
+    }
+
     /// What each account has made in other books than this one, which counts for
     /// itself.
     pub fn kept(&self, current: &BookId) -> BTreeMap<AccountId, Decimal> {
-        let kept = self.0.iter().map(|(account, day)| {
+        let kept = self.all.iter().map(|(account, day)| {
             let others = day.results.iter().filter(|(book, _)| book != current);
             (account.clone(), others.map(|(_, result)| *result).sum())
         });
@@ -70,13 +92,13 @@ impl Days {
     }
 
     pub fn stopped(&self) -> BTreeSet<AccountId> {
-        let stopped = self.0.values().filter(|day| day.is_stopped);
+        let stopped = self.all.values().filter(|day| day.is_stopped);
         stopped.map(|day| day.account.clone()).collect()
     }
 
     /// True when the result of this book was kept for the account.
     pub fn has_kept(&self, book: &BookId, account: &AccountId) -> bool {
-        let day = self.0.get(account);
+        let day = self.all.get(account);
         day.is_some_and(|day| day.results.iter().any(|(own, _)| own == book))
     }
 
@@ -102,28 +124,36 @@ impl Days {
         })
     }
 
-    /// Those that are not the same as in `before`.
+    /// Those that are not the same as in `before`. One that cannot be read is left
+    /// as it is, so that nothing is lost and somebody can look at it.
     pub fn changed(&self, before: &Days) -> Vec<Day> {
-        let days = self.0.iter();
-        let changed = days.filter(|(account, day)| before.0.get(*account) != Some(*day));
+        let is_named = |account: &AccountId| self.unreadable.contains(&Some(account.clone()));
+        let days = self.all.iter().filter(|(account, _)| !is_named(account));
+        let changed = days.filter(|(account, day)| before.all.get(*account) != Some(*day));
         changed.map(|(_, day)| day.clone()).collect()
     }
 
     fn of(&self, account: &AccountId) -> Day {
-        let day = self.0.get(account).cloned();
+        let day = self.all.get(account).cloned();
         day.unwrap_or_else(|| Day::new(account))
     }
 
     fn put(&self, day: Day) -> Days {
-        let days = self.0.values().cloned();
-        days.chain([day]).collect()
+        let days = self.all.values().cloned();
+        Days {
+            unreadable: self.unreadable.clone(),
+            ..days.chain([day]).collect()
+        }
     }
 }
 
 impl FromIterator<Day> for Days {
     fn from_iter<T: IntoIterator<Item = Day>>(days: T) -> Days {
         let rows = days.into_iter().map(|day| (day.account.clone(), day));
-        Days(rows.collect())
+        Days {
+            all: rows.collect(),
+            unreadable: BTreeSet::new(),
+        }
     }
 }
 
@@ -195,6 +225,22 @@ mod tests {
         assert_eq!(days.kept(&book("S1", 0))[&account("F1")], dec!(-30));
         let kept = days.with_results(&book("S2", 0), &money(&[("F1", dec!(-1))]));
         assert_eq!(kept.stopped(), days.stopped());
+    }
+
+    #[test]
+    fn an_account_that_cannot_be_read_is_not_written_over() {
+        let before = moved().with_unreadable([Some(account("F9"))]);
+        let after = ["F1", "F9"]
+            .iter()
+            .fold(before.clone(), |days, name| days.with_stop(&account(name)));
+        let changed = after.changed(&before);
+        let names: Vec<&str> = changed.iter().map(|day| day.account.0.as_str()).collect();
+        assert_eq!(names, ["F1"]);
+        let is_unreadable = ["F1", "F9"].map(|name| after.is_unreadable(&account(name)));
+        assert_eq!(is_unreadable, [false, true]);
+        // Of a row without a name it can be anybody.
+        let all = moved().with_unreadable([None]);
+        assert!(all.is_unreadable(&account("F1")));
     }
 
     #[test]
