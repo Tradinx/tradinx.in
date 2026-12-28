@@ -5,7 +5,7 @@ use tradinx_core::{Book, Setup, SetupState};
 use super::super::again::LONG_RUN;
 use super::state::UserLoop;
 use super::texts;
-use crate::alerts::{AlertKind, Solved};
+use crate::alerts::{AlertKind, SavedAlert, Solved};
 use crate::india;
 use crate::open::holds_copied;
 use crate::store::{Found, StoreError};
@@ -23,6 +23,10 @@ impl UserLoop {
     /// half a minute, so the task has to go on for longer than that. Without the
     /// feed it has not done its work yet, unless there can be none.
     pub(super) async fn has_worked(&mut self) {
+        if let Err(error) = self.save_the_stop().await {
+            tracing::error!(%error, "a stop of copying was not saved");
+            return;
+        }
         let ran = self.ctx.clock.steady().saturating_sub(self.began);
         let is_working = ran >= LONG_RUN && (self.is_ready() || self.is_out);
         if self.is_told_to_work || !is_working {
@@ -36,6 +40,34 @@ impl UserLoop {
             }
             Err(error) => tracing::error!(%error, "nobody was told that copying works again"),
         }
+    }
+
+    /// The failures are only in memory. When the database was away, nothing else has
+    /// saved them, and the next start would know nothing of them. Only the first
+    /// look does it: later the user may have marked the alert as done.
+    async fn save_the_stop(&mut self) -> Result<(), StoreError> {
+        if self.is_stop_saved {
+            return Ok(());
+        }
+        if let Some(since) = self.ctx.failures.failing_since() {
+            let (store, user) = (&self.ctx.store, &self.ctx.user);
+            let open = store.open_alerts(user).await?;
+            let is_it = |row: &SavedAlert| row.alert.kind == AlertKind::CopyingStopped;
+            let is_of_today = india::day(since) == india::day(self.ctx.clock.now());
+            match open.iter().any(is_it) {
+                true => {}
+                false if is_of_today => {
+                    store.raise_alert(user, &texts::copying_stopped()).await?;
+                }
+                // The alert would say that it began today.
+                false => {
+                    self.stopped_at = Some(since);
+                    self.tell_that_it_works().await?;
+                }
+            }
+        }
+        self.is_stop_saved = true;
+        Ok(())
     }
 
     /// The order books of today still have what was missed today, so it is copied
@@ -55,14 +87,14 @@ impl UserLoop {
         let setups = store.found_setups(user).await?;
         let books = self.books_of(&setups.rows).await?;
         let accounts = accounts_of(&setups, &books);
+        // Only the user ends that one. It can be from today when the database was
+        // away the day before.
+        let is_told = told.is_some_and(|row| texts::is_told_as_working(&row.alert));
+        if is_told && !accounts.is_empty() {
+            return Ok(true);
+        }
         if first.is_none_or(|at| india::day(at) == today) || accounts.is_empty() {
             if first.is_some() && !self.are_leads_heard(&setups, &books) {
-                // The failures are forgotten after this look. When the database was
-                // away, nothing else has saved them.
-                if told.is_none() && self.ctx.failures.is_failing() {
-                    let alert = texts::copying_stopped();
-                    store.raise_alert(user, &alert).await?;
-                }
                 return Ok(false);
             }
             let solved = Solved {
@@ -73,9 +105,6 @@ impl UserLoop {
                 copy_id: None,
             };
             store.solve_alerts(user, &solved).await?;
-            return Ok(true);
-        }
-        if told.is_some_and(|row| texts::is_told_as_working(&row.alert)) {
             return Ok(true);
         }
         let alert = texts::copying_works_again(&accounts, self.is_out);

@@ -57,6 +57,8 @@ pub struct UserLoop {
     pub(super) began: Duration,
     /// The alert about a task that fails is closed.
     pub(super) is_told_to_work: bool,
+    /// The failures before this task are in an alert, if there were any.
+    pub(super) is_stop_saved: bool,
     /// Since when copying had stopped, until the alert about that is closed or
     /// says what may be missing.
     pub(super) stopped_at: Option<DateTime<Utc>>,
@@ -126,6 +128,7 @@ impl UserLoop {
             source: source.clone(),
             began: ctx.clock.steady(),
             is_told_to_work: false,
+            is_stop_saved: false,
             stopped_at: None,
             _stop_at_the_end: stop.clone().drop_guard(),
             stop,

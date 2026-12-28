@@ -1,14 +1,19 @@
 //! The service works again after a stop, and not everything that was missed can
 //! be made up for.
 
+use mongodb::bson::{doc, Document};
 use tradinx::alerts::AlertKind;
-use tradinx_core::{Setup, SetupState};
+use tradinx_core::{Setup, SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::failing::{holds, two_setups, without_the_last_order};
 use crate::house::*;
-use crate::unreadable::{sold_while_nothing_works, told_as_missed, until_open};
+use crate::logs;
+use crate::unreadable::{is_marked_as_done, sold_while_nothing_works, told_as_missed, until_open};
 use crate::world::{DAY, USER};
+
+/// A task that ran for so many seconds counts as working.
+const A_MINUTE: i64 = 60;
 
 /// Whoever works from now on has connected after this call.
 async fn connected_anew(house: &House) {
@@ -203,6 +208,103 @@ async fn a_stop_that_was_not_saved_is_told_while_the_orders_of_a_lead_are_missin
 
     house.change_account("L1", |_| {});
     until_open(&house, AlertKind::CopyingStopped, false).await;
+}
+
+/// The failures are only in memory, so a restart right after that forgets them.
+#[tokio::test]
+async fn a_stop_that_was_not_saved_is_told_after_a_restart_too() {
+    let (house, mut service) = two_setups("not_saved_restart").await;
+    house.change_account("L1", |row| row.status = "login_required");
+    let db = &house.world.db;
+    db.refuse_inserts("alerts", true).await;
+    house.world.time.break_off_always("UserLoop>::tick");
+    house
+        .pass_until("the task does not fail", || async {
+            service.runner.health().failing_users == 1
+        })
+        .await;
+    house.lead(Side::Sell, 75);
+    house.world.time.break_nothing_off();
+    db.refuse_inserts("alerts", false).await;
+    let began = db.clock.now();
+
+    until_open(&house, AlertKind::CopyingStopped, true).await;
+
+    let took = (db.clock.now() - began).num_seconds();
+    assert!(took < A_MINUTE, "it is saved after {took} seconds");
+    let told = service.told().into_iter();
+    let told = told.filter(|kind| *kind == AlertKind::CopyingStopped);
+    assert_eq!(told.count(), 1);
+    service.stop().await;
+    let service = house.start().await;
+    in_charge(&service).await;
+    without_the_last_order(&house).await;
+    house.pass(180).await;
+    assert!(house.alert(AlertKind::CopyingStopped).await.is_some());
+
+    // The user has looked, and nothing brings it back that day.
+    is_marked_as_done(&house, AlertKind::CopyingStopped).await;
+    house.pass(180).await;
+    assert!(house.alert(AlertKind::CopyingStopped).await.is_none());
+}
+
+/// The same with a sale of the day before. The alert is from the next day then,
+/// and the order book of that day does not have the sale.
+#[tokio::test]
+async fn a_stop_over_midnight_that_was_not_saved_is_told_after_a_restart_too() {
+    let (house, service) = two_setups("not_saved_night").await;
+    house.world.time.pass(house.until_midnight() - 120);
+    in_charge(&service).await;
+    house.looked_at().await;
+    let db = &house.world.db;
+    db.refuse_inserts("alerts", true).await;
+    house.world.time.break_off_always("UserLoop>::tick");
+    house
+        .pass_until("the task does not fail", || async {
+            service.runner.health().failing_users == 1
+        })
+        .await;
+    house.lead(Side::Sell, 75);
+    without_the_last_order(&house).await;
+    house.pass(house.until_midnight() + 1).await;
+    house.world.time.break_nothing_off();
+    db.refuse_inserts("alerts", false).await;
+    until_open(&house, AlertKind::CopyingStopped, true).await;
+
+    service.stop().await;
+    let _service = house.start().await;
+
+    told_as_missed(&house).await;
+}
+
+/// It is looked at every second while the orders of a lead are missing.
+#[tokio::test]
+async fn a_book_that_cannot_be_read_is_logged_once() {
+    logs::begin();
+    let (house, service) = two_setups("book_logged").await;
+    house.add(&setup("S_BOOK", "L3", &["F3"])).await;
+    house.turn_on(&service, "S_BOOK").await;
+    let on = house.store().setup(USER, "S_BOOK").await.unwrap().unwrap();
+    let off = Setup {
+        state: SetupState::Off,
+        ..on.clone()
+    };
+    house.store().change_setup(USER, &on, &off).await.unwrap();
+    house.change_account("L3", |row| row.status = "login_required");
+    let rows = house.world.db.raw.collection::<Document>("books");
+    let change = doc! { "$set": { "book": "broken" } };
+    let broken = rows.update_one(doc! { "setup_id": "S_BOOK" }, change).await;
+    assert_eq!(broken.unwrap().modified_count, 1);
+    house.world.time.break_off_always("UserLoop>::tick");
+    until_open(&house, AlertKind::CopyingStopped, true).await;
+    connected_anew(&house).await;
+    house.world.time.break_nothing_off();
+    house.pass(180).await;
+
+    // Units of it may be open.
+    assert!(house.alert(AlertKind::CopyingStopped).await.is_some());
+    let lines = logs::with("S_BOOK");
+    assert_eq!(lines.len(), 1, "{lines:?}");
 }
 
 /// The user has turned the setup off to exit something by hand, as the alert says.
