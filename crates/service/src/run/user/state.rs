@@ -15,6 +15,7 @@ use url::Url;
 use super::super::entries::forget_all_positions;
 use super::super::{Ctx, UserTokens};
 use super::accounts::Away;
+use super::failing::Failing;
 use super::feed::Set;
 use super::rows::OrderRows;
 use super::turning::{LeadRead, Request, Turning};
@@ -65,8 +66,14 @@ pub struct UserLoop {
     pub(super) is_recovered: bool,
     /// The user has taken the access back.
     pub(super) is_out: bool,
+    /// Setups that could not be turned off then. They copy nothing.
+    pub(super) not_off: BTreeSet<String>,
 
     pub(super) rows: OrderRows,
+    /// Whose order book was heard in this connection.
+    pub(super) heard: BTreeSet<AccountId>,
+    /// Setups for which the orders of the lead could not be saved.
+    pub(super) failing: BTreeMap<String, Failing>,
     /// The leads of all setups.
     pub(super) leads: BTreeSet<AccountId>,
     /// At least one setup is on.
@@ -87,6 +94,9 @@ pub struct UserLoop {
     pub(super) is_looking_at_accounts: bool,
 
     pub(super) owed: BTreeSet<Owed>,
+    /// What was not read when it was asked what is owed: the setup, or None for
+    /// all, and the account it was asked for.
+    pub(super) not_asked: BTreeSet<(Option<String>, Option<AccountId>)>,
     /// Which kinds of markets were open at the last look.
     pub(super) were_open: (bool, bool),
     pub(super) turning: Vec<Turning>,
@@ -110,7 +120,10 @@ impl UserLoop {
             is_loss_told: false,
             is_recovered: false,
             is_out: false,
+            not_off: BTreeSet::new(),
             rows: OrderRows::default(),
+            heard: BTreeSet::new(),
+            failing: BTreeMap::new(),
             leads: BTreeSet::new(),
             is_copying: false,
             followed: BTreeSet::new(),
@@ -123,6 +136,7 @@ impl UserLoop {
             looked_at_accounts: None,
             is_looking_at_accounts: false,
             owed: BTreeSet::new(),
+            not_asked: BTreeSet::new(),
             were_open: (false, false),
             turning: Vec::new(),
         }

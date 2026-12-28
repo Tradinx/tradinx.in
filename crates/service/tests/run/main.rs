@@ -7,6 +7,7 @@ mod accounts;
 #[path = "../login/browser.rs"]
 mod browser;
 mod copying;
+mod failing;
 mod feed;
 #[allow(dead_code)]
 mod house;

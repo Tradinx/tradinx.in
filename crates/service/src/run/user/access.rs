@@ -5,7 +5,7 @@ use tradinx_core::{CopyKind, CopyState, Setup, SetupState, SkipReason};
 
 use super::super::entries::save::skip;
 use super::super::hours::{is_open, Purpose};
-use super::lead::Waits;
+use super::lead::{Waits, MOST_CONFLICTS};
 use super::state::UserLoop;
 use super::texts;
 use crate::alerts::{Alert, AlertKind};
@@ -17,11 +17,11 @@ impl UserLoop {
         self.is_out = true;
         self.feed = None;
         let mut waits = Waits::default();
-        let mut was_on = false;
+        let (mut was_on, mut conflicts) = (false, 0);
         let held = loop {
-            match self.end_copying(&mut was_on).await {
+            match self.end_copying(&mut was_on, conflicts).await {
                 Ok(held) => break held,
-                Err(StoreError::Conflict | StoreError::NotFound) => {}
+                Err(StoreError::Conflict | StoreError::NotFound) => conflicts += 1,
                 Err(StoreError::Unavailable) => self.wait(&mut waits).await?,
                 Err(error) => return Err(error),
             }
@@ -36,7 +36,11 @@ impl UserLoop {
 
     /// Turns everything off, ends what waits, and gives the copied units that
     /// are open.
-    async fn end_copying(&mut self, was_on: &mut bool) -> Result<Vec<String>, StoreError> {
+    async fn end_copying(
+        &mut self,
+        was_on: &mut bool,
+        conflicts: u32,
+    ) -> Result<Vec<String>, StoreError> {
         let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
         let setups = store.setups(&user).await?;
         for setup in setups.iter().filter(|setup| setup.state != SetupState::Off) {
@@ -44,7 +48,15 @@ impl UserLoop {
                 state: SetupState::Off,
                 ..setup.clone()
             };
-            store.change_setup(&user, setup, &off).await?;
+            match store.change_setup(&user, setup, &off).await {
+                Ok(()) => {}
+                Err(error) if is_passing(&error, conflicts) => return Err(error),
+                // The others are turned off all the same.
+                Err(error) => {
+                    tracing::error!(setup = setup.id, %error, "a setup was not turned off");
+                    self.not_off.insert(setup.id.clone());
+                }
+            }
             *was_on = true;
         }
         let open = store.open_copies(&user).await?;
@@ -59,12 +71,41 @@ impl UserLoop {
         self.hand_on(&exits);
         let mut held = Vec::new();
         for setup in &setups {
-            let book = store.book(&user, &setup.id).await?;
+            let book = match store.book(&user, &setup.id).await {
+                Err(error) if !is_passing(&error, conflicts) => {
+                    tracing::error!(setup = setup.id, %error, "a book was not read");
+                    continue;
+                }
+                book => book?,
+            };
             let rows = book.into_iter().flat_map(|book| book.held);
             let rows = rows.filter(|row| row.units != 0);
             held.extend(rows.map(|row| units_at(&row.account, &row.key, row.units)));
         }
         Ok(held)
+    }
+
+    pub(super) async fn turn_off_again(&mut self) {
+        let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
+        for setup_id in self.not_off.clone() {
+            let turned_off = match store.setup(&user, &setup_id).await {
+                Ok(Some(setup)) if setup.state != SetupState::Off => {
+                    let off = Setup {
+                        state: SetupState::Off,
+                        ..setup.clone()
+                    };
+                    store.change_setup(&user, &setup, &off).await
+                }
+                Ok(_) => Ok(()),
+                Err(error) => Err(error),
+            };
+            match turned_off {
+                Ok(()) => {
+                    self.not_off.remove(&setup_id);
+                }
+                Err(error) => tracing::error!(setup_id, %error, "a setup was not turned off"),
+            }
+        }
     }
 
     /// True when an alert of this kind is open that is about no single account.
@@ -110,5 +151,14 @@ impl UserLoop {
     pub(super) async fn feed_is_back(&mut self) {
         (self.lost_since, self.is_loss_told) = (None, false);
         self.solve(AlertKind::FeedLost, None).await;
+    }
+}
+
+/// Another try can work, or this loop is to end.
+fn is_passing(error: &StoreError, conflicts: u32) -> bool {
+    match error {
+        StoreError::Conflict | StoreError::NotFound => conflicts < MOST_CONFLICTS,
+        StoreError::Unavailable | StoreError::LeaseLost => true,
+        _ => false,
     }
 }

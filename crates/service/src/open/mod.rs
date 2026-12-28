@@ -42,6 +42,14 @@ pub struct News<'a> {
     pub cause: &'a Cause,
 }
 
+/// Also an entry that may still fill, and units of which nobody knows whether
+/// they are sold.
+pub fn holds_copied(book: &Book) -> bool {
+    book.held.iter().any(|row| row.units != 0)
+        || !book.waiting.is_empty()
+        || !book.in_doubt.is_empty()
+}
+
 /// What changes in the alerts once this book is saved. `setup` is None when it
 /// was deleted, and `open` are all open alerts of the setup that were worked out
 /// here.

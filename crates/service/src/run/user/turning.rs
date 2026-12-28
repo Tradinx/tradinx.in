@@ -14,6 +14,7 @@ use super::super::known::{nets_of, Nets};
 use super::super::login::with_login;
 use super::super::orders::lead_order;
 use super::state::{Report, UserLoop};
+use crate::open::holds_copied;
 use crate::store::StoreError;
 
 /// A fill can be missing in positions that Cirrus read this soon after it: the
@@ -227,6 +228,7 @@ impl UserLoop {
             ..setup.clone()
         };
         store.change_setup(&user, &setup, &on).await?;
+        self.works_again(&setup.id).await;
         self.leads.insert(setup.lead.clone());
         let accounts = on.followers.iter().map(|row| row.account.clone());
         self.follow(accounts.clone().collect());
@@ -286,14 +288,6 @@ fn check_accounts(setup: &Setup, accounts: &[AccountView]) -> Result<(), Not> {
         Some(unknown) => Err(Not::Ever(TurnOnError::UnknownFollower(unknown.clone()))),
         None => Ok(()),
     }
-}
-
-/// Also an entry that may still fill, and units of which nobody knows whether
-/// they are sold.
-pub(super) fn holds_copied(book: &Book) -> bool {
-    book.held.iter().any(|row| row.units != 0)
-        || !book.waiting.is_empty()
-        || !book.in_doubt.is_empty()
 }
 
 /// Asks Cirrus to read the lead again too, so the next look is a newer one.

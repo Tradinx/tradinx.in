@@ -26,6 +26,9 @@ pub enum StoreError {
     Exists,
     /// A setup must be off before it is deleted or gets another lead.
     NotOff,
+    /// A setup gets another lead only when nothing that it has copied is open.
+    /// Nobody would exit it any more.
+    HoldsCopied,
     /// A setup is only turned on with a new book of its lead.
     NotBegun,
     /// The book is about the orders of another lead.
@@ -52,6 +55,9 @@ impl fmt::Display for StoreError {
             StoreError::NotFound => write!(f, "It does not exist."),
             StoreError::Exists => write!(f, "It exists already."),
             StoreError::NotOff => write!(f, "Turn the setup off first."),
+            StoreError::HoldsCopied => {
+                write!(f, "Exit what is copied first, or mark it as done.")
+            }
             StoreError::NotBegun => write!(f, "The setup has no new book to begin with."),
             StoreError::OtherLead => write!(f, "The saved state is about another lead."),
             StoreError::OtherUser => write!(f, "The setup belongs to another user."),

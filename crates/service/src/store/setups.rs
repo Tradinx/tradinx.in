@@ -6,6 +6,8 @@ use mongodb::bson::oid::ObjectId;
 use mongodb::ClientSession;
 use tradinx_core::{validate, Setup, SetupState};
 
+use crate::open::holds_copied;
+
 use super::error::{code, DUPLICATE_KEY};
 use super::rows::{by_id, AccountRow, BookRow, RowId, SetupRow};
 use super::transaction::{Failure, Work};
@@ -21,7 +23,8 @@ impl Store {
     /// The same for a changed setup. `before` is what the caller read. When the
     /// setup is no longer like that, nothing is saved.
     ///
-    /// Only a setup that is off and stays off can get another lead. One that is
+    /// Only a setup that is off and stays off can get another lead, and only
+    /// when nothing that it has copied is open. One that is
     /// turned on needs a new book first, see `create_book`: the old one does not
     /// know what the lead has done since.
     pub async fn change_setup(
@@ -160,8 +163,14 @@ impl SaveSetup<'_> {
         };
         let was_off = before.state == SetupState::Off;
         let is_off = after.state == SetupState::Off;
-        if before.lead != after.lead && !(was_off && is_off) {
-            return Err(StoreError::NotOff.into());
+        if before.lead != after.lead {
+            if !(was_off && is_off) {
+                return Err(StoreError::NotOff.into());
+            }
+            let book = store.book_row(self.user, &after.id, session).await?;
+            if book.is_some_and(|row| holds_copied(&row.book)) {
+                return Err(StoreError::HoldsCopied.into());
+            }
         }
         if !was_off || is_off {
             return Ok(());

@@ -197,13 +197,14 @@ impl UserLoop {
         if !self.away.contains_key(account) {
             return Ok(());
         }
-        self.rows.replace(account, orders, self.ctx.clock.now());
+        self.hear(account, orders);
         take_orders(&self.ctx, account, orders, true).await;
         self.is_back(account).await;
         self.on_lead_rows(account, &oldest_first(orders), Seen::AfterReconnect)
             .await?;
         self.sweep().await?;
-        self.ask_what_is_owed(Some(account)).await
+        self.ask_what_is_owed(Some(account)).await;
+        Ok(())
     }
 
     async fn is_back(&mut self, account: &AccountId) {

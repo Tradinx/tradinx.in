@@ -102,12 +102,11 @@ impl UserLoop {
                 return Ok(());
             }
             let setup = store.setup(user, &copy.setup_id).await.ok().flatten();
-            let order = setup
-                .and_then(|setup| self.rows.lead_order(&setup.lead, &copy.lead_order_id))
-                .filter(|order| order.average_price.is_some());
-            if let Some(order) = order {
-                self.copy_orders(&copy.setup_id, &[order], Seen::Live)
-                    .await?;
+            if let Some(setup) = setup {
+                let order = self.rows.lead_order(&setup.lead, &copy.lead_order_id);
+                let order = order.filter(|order| order.average_price.is_some());
+                let order: Vec<_> = order.into_iter().collect();
+                self.count_in(&setup, &order, Seen::Live).await?;
             }
         }
         // The wait begins when this loop sees the entry. After a start the price

@@ -1,6 +1,6 @@
 //! What alerts say about the login and the feed.
 
-use tradinx_core::{AccountId, PositionKey};
+use tradinx_core::{AccountId, PositionKey, Setup};
 
 use crate::alerts::{Alert, AlertKind};
 
@@ -46,6 +46,20 @@ pub fn access_removed(held: &[String]) -> Alert {
          with Cirrus again before you turn a setup on."
     );
     of_the_user(AlertKind::AccessRemoved, text)
+}
+
+pub fn copying_failed(setup: &Setup) -> Alert {
+    let text = format!(
+        "Copying from account {} has stopped working, because a trade of this lead could not be \
+         saved. It is tried again by itself. Until then nothing that this lead does is copied, \
+         and that includes exits. Check the positions of the followers in your broker's app.",
+        setup.lead.0
+    );
+    Alert {
+        setup_id: Some(setup.id.clone()),
+        account: Some(setup.lead.clone()),
+        ..of_the_user(AlertKind::CopyingFailed, text)
+    }
 }
 
 pub fn feed_lost() -> Alert {

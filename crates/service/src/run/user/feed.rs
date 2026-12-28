@@ -67,6 +67,7 @@ impl UserLoop {
     /// it could sell what is the user's own.
     fn not_ready(&mut self) {
         self.is_ready.store(false, Ordering::SeqCst);
+        self.heard.clear();
         forget_all_positions(&self.ctx);
     }
 
@@ -89,18 +90,18 @@ impl UserLoop {
             if let Some(set) = &mut self.set {
                 set.orders.remove(account);
             }
+            self.heard.remove(account);
             self.is_missing(account);
         }
     }
 
     async fn on_ready(&mut self) -> Result<(), StoreError> {
         let set = self.set.take().unwrap_or_default();
-        let now = self.ctx.clock.now();
         for (account, rows) in &set.positions {
             take_positions(&self.ctx, account, rows);
         }
         for (account, orders) in &set.orders {
-            self.rows.replace(account, orders, now);
+            self.hear(account, orders);
             // Counts what has filled in the followers before anything is sent.
             take_orders(&self.ctx, account, orders, true).await;
         }
@@ -115,7 +116,7 @@ impl UserLoop {
             self.on_lead_rows(account, &oldest_first(orders), Seen::AfterReconnect)
                 .await?;
         }
-        self.ask_what_is_owed(None).await?;
+        self.ask_what_is_owed(None).await;
         for (account, order) in &set.changes {
             self.on_order(account, order).await?;
         }
@@ -128,10 +129,16 @@ impl UserLoop {
         account: &AccountId,
         orders: &[OrderData],
     ) -> Result<(), StoreError> {
-        self.rows.replace(account, orders, self.ctx.clock.now());
+        self.hear(account, orders);
         take_orders(&self.ctx, account, orders, true).await;
         self.on_lead_rows(account, &oldest_first(orders), Seen::Live)
             .await
+    }
+
+    /// The whole order book of an account.
+    pub(super) fn hear(&mut self, account: &AccountId, orders: &[OrderData]) {
+        self.rows.replace(account, orders, self.ctx.clock.now());
+        self.heard.insert(account.clone());
     }
 
     async fn on_order(&mut self, account: &AccountId, order: &OrderData) -> Result<(), StoreError> {
