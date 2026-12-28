@@ -81,7 +81,7 @@ fn one_day(book: &Book, setup: &Setup, day: NaiveDate) -> Book {
         day_pnl: BTreeMap::new(),
     };
     let morning = Book {
-        held: start_day(&book.held, &BTreeMap::new(), day),
+        held: start_day(&book.held, &BTreeMap::new(), &Default::default(), day),
         ..book.clone()
     };
     (0..ORDERS).fold(prune(&morning, day), |book, i| {

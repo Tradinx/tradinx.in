@@ -129,7 +129,7 @@ fn count_filled(
     let price = price_of_new_part(copy, filled_units, average_price);
     let before = book;
     let book = Book {
-        held: start_day(&book.held, &BTreeMap::new(), day),
+        held: start_day(&book.held, &BTreeMap::new(), &BTreeMap::new(), day),
         ..book.with_less_open(copy, units)
     };
     let row = book.held_by(&copy.follower, &copy.key).cloned();
@@ -417,6 +417,7 @@ fn nothing_held(copy: &Copy, multiplier: Decimal, day: NaiveDate) -> Held {
         day_base_price: Decimal::ZERO,
         realised_today: Decimal::ZERO,
         day,
+        carried: None,
         shares: Vec::new(),
         missed: Vec::new(),
         lot_due: 0,
@@ -432,6 +433,7 @@ fn closed(row: &Held, side: Side, closes: i64, price: Decimal) -> Held {
     Held {
         units,
         realised_today: row.realised_today + gain,
+        carried: row.carried_after(units.abs()),
         ..row.clone()
     }
 }

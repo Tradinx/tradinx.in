@@ -41,7 +41,12 @@ fn morning(book: &Book) -> Book {
     });
     Book {
         lead_orders: orders.collect(),
-        held: start_day(&book.held, &BTreeMap::new(), tomorrow()),
+        held: start_day(
+            &book.held,
+            &BTreeMap::new(),
+            &Default::default(),
+            tomorrow(),
+        ),
         ..book.clone()
     }
 }
@@ -60,6 +65,7 @@ fn in_use(book: &Book) -> Book {
     let held = held.map(|row| Held {
         fills: 0,
         day: tomorrow(),
+        carried: None,
         realised_today: Decimal::ZERO,
         ..row
     });

@@ -8,6 +8,7 @@ mod doubt;
 mod events;
 mod factor;
 mod late;
+mod late_close;
 mod model;
 mod open;
 mod position;

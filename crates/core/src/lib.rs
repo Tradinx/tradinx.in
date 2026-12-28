@@ -29,7 +29,7 @@ mod still_held;
 mod types;
 
 pub use average::on_average_changed;
-pub use book::{Book, Exiting, Held, LeadOrder, LeadProgress, Planned, Waiting};
+pub use book::{Book, Carried, Exiting, Held, LeadOrder, LeadProgress, Planned, Waiting};
 pub use catch_up::{catch_up, CatchUp};
 pub use contract::{on_expired, with_multiplier};
 pub use copy::{Copy, CopyKind, CopyState, ExitTry, Refused, StillOpen};
@@ -50,7 +50,7 @@ pub use held::{
 pub use layers::{Layer, Part};
 pub use lead_position::{lead_differs, LeadDiffers};
 pub use open::{open_units, units_due, units_too_many, OpenUnits};
-pub use pnl::{day_pnl, day_pnls, start_day, with_prices};
+pub use pnl::{day_pnl, day_pnls, start_day, with_closes, with_prices};
 pub use prune::prune;
 pub use secret::Secret;
 pub use setup::{validate, Follower, FollowerState, Setup, SetupError, SetupState, Size};

@@ -126,6 +126,9 @@ pub struct Held {
     /// Money booked on `day`, multiplier included.
     pub realised_today: Decimal,
     pub day: NaiveDate,
+    /// None when nothing was held when `day` began.
+    #[serde(default)]
+    pub carried: Option<Carried>,
     /// Per lead order ID, the exact units the row should still hold for it,
     /// without a sign. `units` can differ, because only whole lots are sent and
     /// an exit can be refused.
@@ -145,6 +148,20 @@ pub struct Held {
     /// about a fill that was counted after it.
     #[serde(default)]
     pub fills: u64,
+}
+
+/// The units of a row that were held when its day began.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Carried {
+    /// With their sign, also those that were closed since. Without those that
+    /// the account lost and nobody knows at what price.
+    pub units: Decimal,
+    /// How many of them are still in `Held::day_base_price`, without a sign.
+    pub left: Decimal,
+    /// The price they count from.
+    pub base: Decimal,
+    /// False while that is only the last price that was known.
+    pub is_close: bool,
 }
 
 /// What has been planned for one follower for one lead order.

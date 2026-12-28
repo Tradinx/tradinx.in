@@ -1,38 +1,118 @@
 //! Profit and loss of what followers hold.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
+use rust_decimal::prelude::Signed;
 use rust_decimal::Decimal;
 
-use crate::book::Held;
+use crate::book::{Carried, Held};
 use crate::setup::Setup;
 use crate::types::{AccountId, InstrumentId};
 
 /// The rows as they stand at the start of `today`. A row from an earlier day
-/// has booked nothing yet and counts from the previous close. Without a close
-/// above 0 it keeps its old base price.
+/// has booked nothing yet and counts from the previous close. While that is not
+/// known it counts from the last price that was, so that an old loss does not
+/// count again. A price of 0 is not known. With neither it keeps its old base
+/// price.
 pub fn start_day(
     held: &[Held],
     previous_closes: &BTreeMap<InstrumentId, Decimal>,
+    last_prices: &BTreeMap<InstrumentId, Decimal>,
     today: NaiveDate,
 ) -> Vec<Held> {
-    held.iter()
-        .map(|row| {
-            if row.day >= today {
-                return row.clone();
-            }
-            let close = previous_closes.get(&row.key.instrument).copied();
-            Held {
-                day: today,
-                realised_today: Decimal::ZERO,
-                day_base_price: close
-                    .filter(|price| *price > Decimal::ZERO)
-                    .unwrap_or(row.day_base_price),
-                ..row.clone()
-            }
+    let rows = held.iter().map(|row| {
+        if row.day >= today {
+            return row.clone();
+        }
+        let close = known(previous_closes, row);
+        let base = close.or_else(|| known(last_prices, row));
+        let base = base.unwrap_or(row.day_base_price);
+        Held {
+            day: today,
+            realised_today: Decimal::ZERO,
+            day_base_price: base,
+            carried: (row.units != 0).then(|| Carried {
+                units: Decimal::from(row.units),
+                left: Decimal::from(row.units.abs()),
+                base,
+                is_close: close.is_some(),
+            }),
+            ..row.clone()
+        }
+    });
+    rows.collect()
+}
+
+/// The rows of today once the broker gives a previous close. It counts when none
+/// was known so far, or as long as the market of the contract is not in `opened`,
+/// those that have opened today. After that a broker may list the close of today
+/// instead.
+///
+/// Only units that were held before today count from it, also those that were
+/// closed since.
+pub fn with_closes(
+    held: &[Held],
+    previous_closes: &BTreeMap<InstrumentId, Decimal>,
+    opened: &BTreeSet<InstrumentId>,
+) -> Vec<Held> {
+    let rows = held.iter().map(|row| {
+        let is_final = |carried: &Carried| carried.is_close && opened.contains(&row.key.instrument);
+        let carried = row.carried.as_ref().filter(|carried| !is_final(carried));
+        match (carried, known(previous_closes, row)) {
+            (Some(carried), Some(close)) => row.with_close(carried, close),
+            _ => row.clone(),
+        }
+    });
+    rows.collect()
+}
+
+fn known(prices: &BTreeMap<InstrumentId, Decimal>, row: &Held) -> Option<Decimal> {
+    let price = prices.get(&row.key.instrument).copied();
+    price.filter(|price| *price > Decimal::ZERO)
+}
+
+impl Held {
+    fn with_close(&self, carried: &Carried, close: Decimal) -> Held {
+        let change = close - carried.base;
+        let open = Decimal::from(self.units.abs());
+        // The base price is an average over the open units.
+        let moved = (change * carried.left).checked_div(open);
+        let sold = carried.units - carried.units.signum() * carried.left;
+        Held {
+            day_base_price: self.day_base_price + moved.unwrap_or_default(),
+            realised_today: self.realised_today - change * sold * self.multiplier,
+            carried: Some(Carried {
+                base: close,
+                is_close: true,
+                ..carried.clone()
+            }),
+            ..self.clone()
+        }
+    }
+
+    /// What is carried when `left` of the open units are left, without a sign.
+    /// An average price does not know which units were closed, so each part of
+    /// them loses as much.
+    pub(crate) fn carried_after(&self, left: i64) -> Option<Carried> {
+        let carried = self.carried.clone()?;
+        let part = carried.left * Decimal::from(left);
+        let part = part.checked_div(Decimal::from(self.units.abs()));
+        Some(Carried {
+            left: part.unwrap_or_default(),
+            ..carried
         })
-        .collect()
+    }
+
+    /// The same when nobody knows at what price the others went.
+    pub(crate) fn carried_without(&self, left: i64) -> Option<Carried> {
+        let (before, after) = (self.carried.as_ref()?, self.carried_after(left)?);
+        let gone = before.left - after.left;
+        Some(Carried {
+            units: before.units - before.units.signum() * gone,
+            ..after
+        })
+    }
 }
 
 /// The last prices after some news. A price of 0 or none is not known, and then

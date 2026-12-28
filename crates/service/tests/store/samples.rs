@@ -4,9 +4,9 @@ use chrono::{DateTime, TimeDelta, Utc};
 use rust_decimal_macros::dec;
 use tradinx::store::{Lease, Saved, StoreError};
 use tradinx_core::{
-    AccountId, Book, Copy, CopyKind, CopyState, ExitTry, Exiting, Fill, Follower, FollowerState,
-    Held, InDoubt, InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey, Product, Refused,
-    Setup, SetupState, Share, Side, Size, SkipReason, Step, StillHeld, Waiting,
+    AccountId, Book, Carried, Copy, CopyKind, CopyState, ExitTry, Exiting, Fill, Follower,
+    FollowerState, Held, InDoubt, InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey,
+    Product, Refused, Setup, SetupState, Share, Side, Size, SkipReason, Step, StillHeld, Waiting,
 };
 
 use crate::mongo::TestDb;
@@ -73,6 +73,12 @@ fn full_held() -> Held {
         day_base_price: dec!(120.10),
         realised_today: dec!(-0.05),
         day: now().date_naive(),
+        carried: Some(Carried {
+            units: dec!(-100),
+            left: dec!(33.333333333333333333333333333),
+            base: dec!(119.95),
+            is_close: true,
+        }),
         shares: vec![
             (
                 "20270115-1".to_string(),

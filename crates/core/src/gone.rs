@@ -44,6 +44,7 @@ pub fn on_units_gone(book: &Book, account: &AccountId, key: &PositionKey, left: 
             let others = row.units.abs() - row.lot_due;
             book.with_held(Held {
                 units: row.units.signum() * left,
+                carried: row.carried_without(left),
                 lot_due: (left - others).max(0),
                 ..with_shares_within(row, Decimal::from(left))
             })

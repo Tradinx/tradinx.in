@@ -30,6 +30,7 @@ fn owes(units: i64) -> Book {
         day_base_price: Decimal::ZERO,
         realised_today: Decimal::ZERO,
         day: Default::default(),
+        carried: None,
         shares: vec![],
         missed: vec![],
         lot_due: 0,
