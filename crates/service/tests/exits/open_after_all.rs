@@ -8,9 +8,10 @@ use mongodb::bson::doc;
 use tradinx::alerts::AlertKind;
 use tradinx::run::exits::{follow_exits, run_copies};
 use tradinx_core::{Copy, CopyState, Side};
-use tradinx_fake_cirrus::Behaviour;
+use tradinx_fake_cirrus::{Behaviour, FakeInstrument};
 
 use crate::by_hand::only_the_sale_is_told;
+use crate::desk::*;
 use crate::endings::{begun_again, turned_on_again};
 use crate::lost::{never_placed, FORGOTTEN};
 use crate::room::*;
@@ -363,14 +364,30 @@ async fn an_open_order_of_a_settled_exit_is_seen_while_the_feed_is_down() {
 /// anew.
 #[tokio::test]
 async fn an_order_that_ends_while_the_exit_gives_up_does_not_leave_it_behind() {
-    let (room, _) = settled("gives_up", 150, Some(REFUSED)).await;
-    refuse_cancels(&room);
-    shows_up(&room).await;
-    let old = old_order(&room).order_tag;
+    let (one, _) = settled("gives_up", 150, Some(REFUSED)).await;
+    refuse_cancels(&one);
+    shows_up(&one).await;
+    // The other one of these goes on resting.
+    let two = with_two_orders("two_give_up", 225).await;
+    for (room, left) in [(one, 0), (two, 75)] {
+        let requests = room.exits().len();
+        // Half of it is sold at once, and the rest waits.
+        ends_while_the_exit_gives_up(&room).await;
+        room.follow_to_the_end().await;
+
+        assert_eq!(asked_units(&room.exits()[requests..]), [75, 75]);
+        assert_eq!((room.sold("F1"), room.desk.held("F1").await), (150, left));
+        assert_eq!(room.position("F1"), 75 + left);
+    }
+}
+
+/// The lead sells 75. Once the exit has filled as many and waited for nearly a
+/// minute, an old order ends.
+async fn ends_while_the_exit_gives_up(room: &Room) {
+    let old = old_order(room).order_tag;
     let copies = room.desk.lead("3", Side::Sell, 75).await;
-    let requests = room.exits().len();
     let running = tokio::spawn(run_copies(&room.desk.ctx, &copies));
-    // Half of it is sold at once, and the rest waits. Nothing is saved then.
+    // Nothing is saved while it waits.
     let clock = &room.desk.ctx.clock;
     in_time(async {
         while room.desk.copy(&copies[0].id).await.filled_units < 75 {
@@ -389,10 +406,70 @@ async fn an_order_that_ends_while_the_exit_gives_up_does_not_leave_it_behind() {
     room.fake().reject(&old);
     room.tell().await;
     in_time(running).await.unwrap();
-    room.follow_to_the_end().await;
+}
 
-    assert_eq!(asked_units(&room.exits()[requests..]), [75, 75]);
-    assert_eq!((room.sold("F1"), room.position("F1")), (150, 75));
+/// The broker made two orders of the old exit, and both rest. `units` copied ones
+/// are held, and the exit after it was refused.
+async fn with_two_orders(name: &str, units: i64) -> Room {
+    let room = Room::holding(&format!("open_{name}"), &["F1"], units).await;
+    room.by_hand("F1", Side::Buy, 75);
+    room.tell().await;
+    room.desk.pass(10).await;
+    room.fake().add_instrument(FakeInstrument {
+        freeze_qty: Some(75),
+        ..FakeInstrument::new(INSTRUMENT, LOT, PRICE)
+    });
+    let lost = lose(&room, "2", 150).await;
+    room.desk.pass(FORGOTTEN).await;
+    room.fake().script(REFUSED);
+    room.follow_until_known(&lost.id).await;
+    room.follow_to_the_end().await;
+    refuse_cancels(&room);
+    shows_up(&room).await;
+    is_told_as_open(&room, 150).await;
+    room
+}
+
+/// One of them is over and the cancels of the other fail. Only the units that
+/// this one can close go on waiting, also after a restart.
+#[tokio::test]
+async fn units_of_one_order_that_is_over_do_not_wait_for_the_other() {
+    for is_restarted in [false, true] {
+        let mut room = with_two_orders(&format!("one_over_{is_restarted}"), 150).await;
+        let requests = room.exits().len();
+        let old = old_order(&room).order_tag;
+        if is_restarted {
+            room.restart();
+            room.tell().await;
+        }
+
+        room.fake().reject(&old);
+        goes_on(&room, 10).await;
+
+        assert_eq!(asked_units(&room.exits()[requests..]), [75]);
+        assert_eq!((room.sold("F1"), room.desk.held("F1").await), (75, 75));
+        is_told_as_open(&room, 75).await;
+        let text = room.text_of(AlertKind::ExitNeeded).await;
+        assert!(text.contains("Cancel it in your broker's app"), "{text}");
+
+        room.fake().clear_script();
+        goes_on(&room, 40).await;
+        assert_eq!((room.sold("F1"), room.position("F1")), (150, 75));
+        assert!(room.alerts().await.is_empty());
+    }
+}
+
+/// What one of them fills is no reason for another exit.
+#[tokio::test]
+async fn an_order_of_two_that_fills_frees_nothing() {
+    let room = with_two_orders("one_fills", 150).await;
+    let requests = room.exits().len();
+    room.fake().fill(&old_order(&room).order_tag, 75);
+    goes_on(&room, 10).await;
+    assert_eq!(room.exits().len(), requests);
+    // One that had begun would have waited for the other order.
+    let text = room.text_of(AlertKind::ExitNeeded).await;
+    assert!(text.starts_with("The exit did not go through"), "{text}");
 }
 
 /// The setup was turned on again before the exit was settled. So its own alert

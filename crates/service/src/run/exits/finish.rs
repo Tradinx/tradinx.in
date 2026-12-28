@@ -3,7 +3,7 @@
 
 use tradinx_core::{
     catch_up, on_copy_ended, on_exit_dropped, on_exit_failed, on_exit_unknown, on_units_gone,
-    plan_exit, Book, CatchUp, Copy, CopyState, Setup,
+    plan_exit, units_due, Book, CatchUp, Copy, CopyState, Setup,
 };
 
 use super::super::entries::save::Tries;
@@ -67,7 +67,8 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
     let book = book.filter(|book| is_exiting(book, copy));
     let is_outdated = |book: &Book| ending.are_units_gone() && !is_seen_as_now(book, copy);
     // An order that ends after the book was read changes it, so this save fails.
-    let is_free = matches!(ending, Ending::HeldBack) && !is_held_back(ctx, copy).await?;
+    let is_free =
+        matches!(ending, Ending::HeldBack) && !is_held_back(ctx, copy, book.as_ref()).await?;
     if is_free || book.as_ref().is_some_and(is_outdated) {
         return Ok(Finished::LookAgain);
     }
@@ -107,9 +108,12 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
     Ok(Finished::Ended(next.map(Box::new)))
 }
 
-async fn is_held_back(ctx: &Ctx, copy: &Copy) -> Result<bool, StoreError> {
+/// True while open orders can still close all that is due.
+async fn is_held_back(ctx: &Ctx, copy: &Copy, book: Option<&Book>) -> Result<bool, StoreError> {
     let others = others_with_old_orders(ctx, copy).await?;
-    Ok(units_resting(ctx, &others).await? > 0)
+    let resting = units_resting(ctx, &others).await?;
+    let due = book.map_or(0, |book| units_due(book, copy));
+    Ok(resting > 0 && due <= resting)
 }
 
 /// The book after this exit, and what is due by then. An exit that failed

@@ -2,7 +2,7 @@
 //! broker after all. They can still close units that are due, so no other exit
 //! is sent for as many until they are over.
 
-use tradinx_core::Copy;
+use tradinx_core::{Copy, StillOpen};
 
 use super::super::Ctx;
 use super::still_open::units_open;
@@ -36,8 +36,15 @@ pub async fn units_resting(ctx: &Ctx, others: &[Copy]) -> Result<i64, StoreError
     Ok(units)
 }
 
-/// True when the last such order of this exit is over. What waited for it can go
-/// on.
+/// True when an order of this exit can close fewer units than before and has not
+/// filled them, or when its last one is over. What waited for it can go on, while
+/// others still hold back theirs.
 pub fn is_freed(before: &Copy, after: &Copy) -> bool {
-    !after.is_written_off && units_open(before) > 0 && units_open(after) == 0
+    let is_over = units_open(before) > 0 && units_open(after) == 0;
+    let is_less = |was: &StillOpen| {
+        let mut now = after.still_open.iter();
+        let now = now.find(|now| now.order_tag == was.order_tag);
+        now.is_some_and(|now| was.open_units - now.open_units > now.filled_units - was.filled_units)
+    };
+    !after.is_written_off && (is_over || before.still_open.iter().any(is_less))
 }
