@@ -135,6 +135,10 @@ pub struct Copy {
     /// copied at all. Its orders filled more than was still to be exited.
     #[serde(default)]
     pub closed_too_many: i64,
+    /// Units that an exit may have sold although they were bought later. Nobody
+    /// knows whether they had filled before that. Not in `closed_too_many`.
+    #[serde(default)]
+    pub maybe_too_many: i64,
     /// True for an exit that ended after its setup had been turned on again. No
     /// book owes the units that it did not close.
     #[serde(default)]

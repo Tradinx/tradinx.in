@@ -86,7 +86,7 @@ impl Default for Timings {
             accounts_every: Duration::from_secs(30),
             accounts_soon: Duration::from_secs(5),
             feed_lost: Duration::from_secs(120),
-            turn_on: Duration::from_secs(30),
+            turn_on: Duration::from_secs(120),
             stop: Duration::from_secs(20),
         }
     }
@@ -124,16 +124,19 @@ impl Ctx {
         }
     }
 
-    /// Saves an alert and tells it. When it cannot be saved, it is still told.
-    pub(super) async fn raise(&self, alert: Alert) {
-        let mut tries = Tries::default();
+    /// Saves an alert and tells it. When it cannot be saved, it is still told,
+    /// and this is false.
+    pub(super) async fn raise(&self, alert: Alert) -> bool {
+        let (mut tries, mut is_saved) = (Tries::default(), true);
         while let Err(error) = self.store.raise_alert(&self.user, &alert).await {
             if !tries.go_on(self, &error).await {
                 tracing::error!(kind = ?alert.kind, %error, "an alert was not saved");
+                is_saved = false;
                 break;
             }
         }
         self.tell(&alert);
+        is_saved
     }
 
     /// Saves what the rules made of an update of the lead, and tells the alerts

@@ -10,11 +10,14 @@
 //!    (`follow`).
 //! 4. Accounts that Cirrus cannot trade in now are `away` (`accounts`). What
 //!    they owe is asked for when they are back (`owed`).
-//! 5. `turning` turns a setup on, and `access` ends copying when the user has
+//! 5. What cannot be saved for one setup holds up no other (`failing`).
+//! 6. `turning` turns a setup on, and `access` ends copying when the user has
 //!    taken the access back.
 
 mod access;
 mod accounts;
+mod begin;
+mod failing;
 mod feed;
 mod follow;
 mod lead;
@@ -26,6 +29,7 @@ mod texts;
 mod tick;
 mod turning;
 
+pub use begin::NotReady;
 pub(super) use state::{Source, UserLoop};
 pub(super) use turning::Request;
 pub use turning::{TurnOnError, TurnedOn};

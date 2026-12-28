@@ -2,21 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use super::again::Restarts;
 use super::user::{Request, Source, UserLoop};
 use super::{Ctx, Parts};
 
 /// Requests of a user that wait.
 const REQUESTS: usize = 8;
-const FIRST_WAIT: Duration = Duration::from_secs(1);
-const LONGEST_WAIT: Duration = Duration::from_secs(60);
-/// A task that ran for this long starts again without a long wait.
-const LONG_RUN: Duration = Duration::from_secs(5 * 60);
 
 pub struct Term {
     pub parts: Parts,
@@ -67,9 +63,8 @@ impl Term {
     /// one context for the whole term.
     async fn keep_running(&self, user: &str, requests: mpsc::Receiver<Request>) {
         let ctx = Ctx::for_user(&self.parts, user);
-        let (mut wait, mut requests) = (FIRST_WAIT, requests);
+        let (mut restarts, mut requests) = (Restarts::new(&ctx.clock), requests);
         while !self.stop.is_cancelled() {
-            let began = ctx.clock.steady();
             let work = UserLoop::new(&ctx, &self.source, &self.stop);
             let ended = tokio::spawn(work.run(requests)).await;
             if self.stop.is_cancelled() {
@@ -80,17 +75,12 @@ impl Term {
                 Ok(Err(error)) => tracing::error!(%error, "the task of a user has failed"),
                 Err(error) => tracing::error!(%error, "the task of a user broke off"),
             }
-            if ctx.clock.steady().saturating_sub(began) >= LONG_RUN {
-                wait = FIRST_WAIT;
-            }
             let (sender, next) = mpsc::channel(REQUESTS);
             self.users().insert(user.to_string(), sender);
             requests = next;
-            tokio::select! {
-                () = self.stop.cancelled() => return,
-                () = ctx.clock.pause(wait) => {}
+            if !restarts.wait(&self.stop).await {
+                return;
             }
-            wait = (wait * 2).min(LONGEST_WAIT);
         }
     }
 

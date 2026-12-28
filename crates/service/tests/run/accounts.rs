@@ -5,7 +5,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tradinx::alerts::AlertKind;
 use tradinx_core::{CopyState, Side, SkipReason};
-use tradinx_fake_cirrus::{Behaviour, FakeInstrument};
+use tradinx_fake_cirrus::{Behaviour, FakeInstrument, Gate};
 
 use crate::house::*;
 
@@ -236,4 +236,39 @@ async fn an_exit_that_has_failed_is_sent_at_the_next_opening() {
         .await;
     assert!(house.world.db.clock.now() >= opens);
     assert_eq!((house.position("F1"), house.streams()), (0, streams));
+}
+
+/// Nobody knows yet what the open exit leaves for the next one. When it fails,
+/// no fill, no login and no new connection would ask for its units again.
+#[tokio::test]
+async fn units_of_an_exit_that_fails_after_a_reconnect_are_asked_for_again() {
+    let (house, _service) = House::holding("open_at_ready", &["F1"], 150).await;
+    let gate = Gate::new();
+    house.fake().script(Behaviour::HoldRequest(gate.clone()));
+    let refuse = Behaviour::RefuseTimes {
+        code: "invalid_request",
+        times: 1,
+    };
+    house.fake().script(refuse);
+    house.lead(Side::Sell, 75);
+    gate.reached().await;
+    house.new_stream().await;
+    // What is owed was looked at some times by now.
+    house.looked_at().await;
+    assert_eq!(house.exits("F1").await.len(), 1);
+    let streams = house.streams();
+
+    gate.open();
+
+    house
+        .pass_until("the units are not asked for again", || async {
+            house.held("F1").await == 75
+        })
+        .await;
+    house.until_held("F1", 75).await;
+    let exits = house.exits("F1").await;
+    let states: Vec<_> = exits.iter().map(|exit| exit.state).collect();
+    assert_eq!(states, [CopyState::Rejected, CopyState::Copied]);
+    assert_eq!(house.streams(), streams);
+    assert!(house.alerts().await.is_empty());
 }

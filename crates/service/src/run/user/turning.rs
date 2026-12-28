@@ -5,20 +5,15 @@
 use std::fmt;
 use std::time::Duration;
 
-use chrono::TimeDelta;
 use tokio::sync::oneshot;
-use tradinx_cirrus::{AccountPositions, AccountView};
-use tradinx_core::{AccountId, Book, LeadOrder, Setup, SetupState};
+use tradinx_cirrus::AccountView;
+use tradinx_core::{AccountId, Book, Setup, SetupState};
 
-use super::super::known::{nets_of, Nets};
-use super::super::login::with_login;
-use super::super::orders::lead_order;
+use super::super::Ctx;
+use super::begin::{has_every_order, read_lead, LeadRead, NotReady, ReadPositions};
 use super::state::{Report, UserLoop};
+use crate::open::holds_copied;
 use crate::store::StoreError;
-
-/// A fill can be missing in positions that Cirrus read this soon after it: the
-/// broker needs some time, and so does the read.
-const POSITIONS_LAG: TimeDelta = TimeDelta::seconds(7);
 
 /// Copying has begun.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,8 +25,8 @@ pub struct TurnedOn {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TurnOnError {
-    /// There is no live feed, or no copy of the service is in charge.
-    NotReady,
+    /// What must be known of the lead was not known in time.
+    NotReady(NotReady),
     /// The user must log in with Cirrus again.
     AccessRemoved,
     NotFound,
@@ -44,15 +39,13 @@ pub enum TurnOnError {
     /// Units of the time before are still open, and they would not be copied any
     /// more. The user must know that first.
     HoldsCopied,
-    /// The lead's orders and positions did not fit together in time.
-    Unsettled,
     Store(StoreError),
 }
 
 impl fmt::Display for TurnOnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TurnOnError::NotReady => write!(f, "There is no live connection to Cirrus."),
+            TurnOnError::NotReady(why) => why.fmt(f),
             TurnOnError::AccessRemoved => write!(f, "Log in with Cirrus again."),
             TurnOnError::NotFound => write!(f, "The setup does not exist."),
             TurnOnError::NotOff => write!(f, "The setup is on already."),
@@ -61,7 +54,6 @@ impl fmt::Display for TurnOnError {
                 write!(f, "Account {} is not linked in Cirrus.", account.0)
             }
             TurnOnError::HoldsCopied => write!(f, "Copied units of this setup are still open."),
-            TurnOnError::Unsettled => write!(f, "The lead is trading now. Try again."),
             TurnOnError::Store(error) => error.fmt(f),
         }
     }
@@ -83,25 +75,30 @@ pub struct Turning {
     began: Duration,
     is_reading: bool,
     read_at: Option<Duration>,
-}
-
-/// What Cirrus says about the lead now. None where it did not answer.
-pub struct LeadRead {
-    accounts: Option<Vec<AccountView>>,
-    positions: Option<AccountPositions>,
+    /// Why it was not turned on at the last look.
+    why: NotReady,
+    positions: Option<ReadPositions>,
 }
 
 /// Why it is not on yet.
 enum Not {
-    Yet,
+    Yet(NotReady),
     Ever(TurnOnError),
+}
+
+impl From<NotReady> for Not {
+    fn from(why: NotReady) -> Not {
+        Not::Yet(why)
+    }
 }
 
 impl From<StoreError> for Not {
     fn from(error: StoreError) -> Not {
         match error {
             // Each is over with a newer look.
-            StoreError::Conflict | StoreError::OldOrders | StoreError::Unavailable => Not::Yet,
+            StoreError::Conflict | StoreError::OldOrders | StoreError::Unavailable => {
+                Not::Yet(NotReady::OrdersNotRead)
+            }
             StoreError::NotFound => Not::Ever(TurnOnError::NotFound),
             error => Not::Ever(TurnOnError::Store(error)),
         }
@@ -120,25 +117,29 @@ impl UserLoop {
             began: self.ctx.clock.steady(),
             is_reading: false,
             read_at: None,
+            why: NotReady::OrdersNotRead,
+            positions: None,
         });
         self.read_leads();
     }
 
-    /// Those that wait are looked at again, until it takes too long.
+    /// Those that wait are looked at again, until it takes too long or nobody
+    /// waits for the answer any more.
     pub(super) async fn go_on_turning(&mut self) -> Result<(), StoreError> {
         let (now, longest) = (self.ctx.clock.steady(), self.ctx.timings.turn_on);
         let is_late = |row: &Turning| now.saturating_sub(row.began) >= longest;
-        let turning = std::mem::take(&mut self.turning);
-        let (late, others): (Vec<_>, Vec<_>) = turning.into_iter().partition(is_late);
+        let turning = std::mem::take(&mut self.turning).into_iter();
+        let turning = turning.filter(|row| !row.request.answer.is_closed());
+        let (late, others): (Vec<_>, Vec<_>) = turning.partition(is_late);
         self.turning = others;
-        let error = match (self.is_out, self.is_ready()) {
-            (true, _) => TurnOnError::AccessRemoved,
-            (false, true) => TurnOnError::Unsettled,
-            (false, false) => TurnOnError::NotReady,
-        };
         for row in late {
+            let error = match (self.is_out, self.is_ready()) {
+                (true, _) => TurnOnError::AccessRemoved,
+                (false, true) => TurnOnError::NotReady(row.why),
+                (false, false) => TurnOnError::NotReady(NotReady::NoFeed),
+            };
             // Nobody waits for the answer any more when this fails.
-            let _ = row.request.answer.send(Err(error.clone()));
+            let _ = row.request.answer.send(Err(error));
         }
         self.read_leads();
         Ok(())
@@ -160,8 +161,9 @@ impl UserLoop {
         }
         for setup_id in ids {
             let ctx = self.ctx.clone();
-            self.aside(async move {
-                let read = read_lead(&ctx, &setup_id).await;
+            let nothing = Report::LeadRead(setup_id.clone(), Box::default());
+            self.aside(nothing, async move {
+                let read = read_setup(&ctx, &setup_id).await;
                 Report::LeadRead(setup_id, Box::new(read))
             });
         }
@@ -177,16 +179,18 @@ impl UserLoop {
             .into_iter()
             .partition(|row| row.request.setup_id == setup_id);
         self.turning = others;
-        for row in now {
-            let answer = match self.turn_on(&row.request, &read).await {
+        for mut row in now {
+            let answer = match self.turn_on(&row.request, &read, &mut row.positions).await {
                 Ok(done) => Ok(done),
                 Err(Not::Ever(TurnOnError::Store(error @ StoreError::LeaseLost))) => {
                     return Err(error)
                 }
                 Err(Not::Ever(error)) => Err(error),
-                Err(Not::Yet) => {
+                Err(Not::Yet(why)) => {
+                    tracing::info!(setup_id, ?why, "a setup is not turned on yet");
                     self.turning.push(Turning {
                         is_reading: false,
+                        why,
                         ..row
                     });
                     continue;
@@ -200,9 +204,14 @@ impl UserLoop {
 
     /// Nothing else happens in this loop meanwhile, so no update of the lead is
     /// lost between the book and the setup.
-    async fn turn_on(&mut self, request: &Request, read: &LeadRead) -> Result<TurnedOn, Not> {
+    async fn turn_on(
+        &mut self,
+        request: &Request,
+        read: &LeadRead,
+        kept: &mut Option<ReadPositions>,
+    ) -> Result<TurnedOn, Not> {
         if !self.is_ready() {
-            return Err(Not::Yet);
+            return Err(Not::Yet(NotReady::NoFeed));
         }
         let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
         let setup = store.setup(&user, &request.setup_id).await?;
@@ -210,14 +219,24 @@ impl UserLoop {
         if setup.state != SetupState::Off {
             return Err(Not::Ever(TurnOnError::NotOff));
         }
-        check_accounts(&setup, read.accounts.as_deref().ok_or(Not::Yet)?)?;
+        let accounts = read.accounts.as_deref();
+        check_accounts(&setup, accounts.ok_or(NotReady::OrdersNotRead)?)?;
         let old = store.book(&user, &setup.id).await?;
         if !request.user_knows && old.as_ref().is_some_and(holds_copied) {
             return Err(Not::Ever(TurnOnError::HoldsCopied));
         }
-        let orders = self.orders_to_begin(&setup.lead)?;
-        let nets = self.positions_to_begin(&setup.lead, read)?;
-        let nets: Vec<_> = nets.into_iter().collect();
+        self.hear_of(&setup.lead)?;
+        let orders = self.orders_to_begin(&setup.lead, read)?;
+        let positions = self.positions_to_keep(&setup.lead, kept.take(), read)?;
+        if !has_every_order(&positions, &setup.lead, read) {
+            *kept = Some(positions);
+            return Err(Not::Yet(NotReady::OrdersNotRead));
+        }
+        if request.answer.is_closed() {
+            // Whoever asked has gone, and would not know that it is on.
+            return Err(Not::Yet(NotReady::OrdersNotRead));
+        }
+        let nets: Vec<_> = positions.into_nets().into_iter().collect();
         let book = Book::begin(&setup.id, &orders, &nets);
         let version = old.map(|book| book.version);
         self.ctx.create_book(&setup, version, &book).await?;
@@ -227,6 +246,7 @@ impl UserLoop {
             ..setup.clone()
         };
         store.change_setup(&user, &setup, &on).await?;
+        self.works_again(&setup.id).await;
         self.leads.insert(setup.lead.clone());
         let accounts = on.followers.iter().map(|row| row.account.clone());
         self.follow(accounts.clone().collect());
@@ -235,45 +255,6 @@ impl UserLoop {
             not_ready: not_ready.collect(),
         })
     }
-
-    /// An order that has filled and has no ID yet would look like a new one as
-    /// soon as it gets it.
-    fn orders_to_begin(&self, lead: &AccountId) -> Result<Vec<LeadOrder>, Not> {
-        let mut orders = Vec::new();
-        for row in self.rows.of(lead) {
-            if row.filled_qty > 0 && row.order_id.as_deref().is_none_or(str::is_empty) {
-                return Err(Not::Yet);
-            }
-            match lead_order(row) {
-                Ok(order) => orders.push(order),
-                Err(error) => {
-                    tracing::warn!(tag = row.order_tag, %error, "an order of a lead is left out");
-                }
-            }
-        }
-        Ok(orders)
-    }
-
-    /// The positions as Cirrus has read them after the last fill that is known,
-    /// and as the feed has them.
-    fn positions_to_begin(&self, lead: &AccountId, read: &LeadRead) -> Result<Nets, Not> {
-        let read = read.positions.as_ref().ok_or(Not::Yet)?;
-        let read_at = read.updated_at.ok_or(Not::Yet)?;
-        let last = self.rows.last_fill(lead);
-        if last.is_some_and(|last| read_at < last + POSITIONS_LAG) {
-            return Err(Not::Yet);
-        }
-        let nets = open_nets(nets_of(&read.data));
-        let told = self.ctx.known.nets(lead).map(open_nets);
-        match told.is_none_or(|told| told == nets) {
-            true => Ok(nets),
-            false => Err(Not::Yet),
-        }
-    }
-}
-
-fn open_nets(nets: Nets) -> Nets {
-    nets.into_iter().filter(|(_, net)| *net != 0).collect()
 }
 
 fn check_accounts(setup: &Setup, accounts: &[AccountView]) -> Result<(), Not> {
@@ -288,48 +269,11 @@ fn check_accounts(setup: &Setup, accounts: &[AccountView]) -> Result<(), Not> {
     }
 }
 
-/// Also an entry that may still fill, and units of which nobody knows whether
-/// they are sold.
-pub(super) fn holds_copied(book: &Book) -> bool {
-    book.held.iter().any(|row| row.units != 0)
-        || !book.waiting.is_empty()
-        || !book.in_doubt.is_empty()
-}
-
-/// Asks Cirrus to read the lead again too, so the next look is a newer one.
-async fn read_lead(ctx: &super::super::Ctx, setup_id: &str) -> LeadRead {
-    let cirrus = &ctx.cirrus;
-    let nothing = LeadRead {
-        accounts: None,
-        positions: None,
-    };
-    let setup = match ctx.store.setup(&ctx.user, setup_id).await {
-        Ok(Some(setup)) => setup,
+async fn read_setup(ctx: &Ctx, setup_id: &str) -> LeadRead {
+    match ctx.store.setup(&ctx.user, setup_id).await {
+        Ok(Some(setup)) => read_lead(ctx, &setup.lead).await,
         // Whoever turns it on finds out.
-        Ok(None) => {
-            return LeadRead {
-                accounts: Some(Vec::new()),
-                ..nothing
-            }
-        }
-        Err(_) => return nothing,
-    };
-    let lead = &setup.lead;
-    let accounts = with_login(ctx, |token| async move { cirrus.accounts(&token).await }).await;
-    let positions = with_login(
-        ctx,
-        |token| async move { cirrus.positions(&token, lead).await },
-    )
-    .await;
-    let refresh = with_login(
-        ctx,
-        |token| async move { cirrus.refresh(&token, lead).await },
-    );
-    if let Err(error) = refresh.await {
-        tracing::warn!(account = lead.0, %error, "a lead was not read again");
-    }
-    LeadRead {
-        accounts: accounts.ok(),
-        positions: positions.ok().flatten(),
+        Ok(None) => LeadRead::of_no_setup(),
+        Err(_) => LeadRead::default(),
     }
 }

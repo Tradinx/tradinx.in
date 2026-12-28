@@ -1,10 +1,12 @@
 //! The loops of each account. One that Cirrus answers slowly holds up nobody.
 
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::sync::atomic::Ordering;
 
 use tradinx_core::{AccountId, Copy, CopyKind};
 
+use super::super::again::keep_running;
 use super::super::entries::{follow::read_when_due, follow_entries};
 use super::super::exits::follow_exits;
 use super::super::Ctx;
@@ -18,25 +20,39 @@ impl UserLoop {
             if !self.followed.insert(account.clone()) {
                 continue;
             }
-            let (ctx, stop, is_ready) = (&self.ctx, &self.stop, &self.is_ready);
-            let entries = (ctx.clone(), stop.clone(), is_ready.clone(), account.clone());
-            let exits = (ctx.clone(), stop.clone(), is_ready.clone(), account);
-            // A call that has begun is never cut off, only the wait after it.
-            tokio::spawn(async move {
-                let (ctx, stop, is_ready, account) = entries;
-                while !stop.is_cancelled() {
-                    follow_entries(&ctx, &account, is_ready.load(Ordering::SeqCst)).await;
-                    ctx.clock.pause(ctx.timings.look_every).await;
-                }
+            self.keep_looking("entries", &account, |ctx, account, is_ready| async move {
+                follow_entries(&ctx, &account, is_ready).await;
             });
-            tokio::spawn(async move {
-                let (ctx, stop, is_ready, account) = exits;
-                while !stop.is_cancelled() {
-                    look_at_exits(&ctx, &account, is_ready.load(Ordering::SeqCst)).await;
-                    ctx.clock.pause(ctx.timings.look_every).await;
-                }
+            self.keep_looking("exits", &account, |ctx, account, is_ready| async move {
+                look_at_exits(&ctx, &account, is_ready).await;
             });
         }
+    }
+
+    /// Looks once a second, also after a look that broke off. A call that has
+    /// begun is never cut off, only the wait after it.
+    fn keep_looking<F>(
+        &self,
+        what: &str,
+        account: &AccountId,
+        look: impl Fn(Ctx, AccountId, bool) -> F + Clone + Send + Sync + 'static,
+    ) where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let (ctx, stop, is_ready) = (self.ctx.clone(), self.stop.clone(), self.is_ready.clone());
+        let what = format!("the {what} of account {}", account.0);
+        let account = account.clone();
+        keep_running(&self.ctx.clock, &self.stop, what, move || {
+            let (ctx, stop, is_ready) = (ctx.clone(), stop.clone(), is_ready.clone());
+            let (account, look) = (account.clone(), look.clone());
+            async move {
+                while !stop.is_cancelled() {
+                    let is_ready = is_ready.load(Ordering::SeqCst);
+                    look(ctx.clone(), account.clone(), is_ready).await;
+                    ctx.clock.pause(ctx.timings.look_every).await;
+                }
+            }
+        });
     }
 }
 

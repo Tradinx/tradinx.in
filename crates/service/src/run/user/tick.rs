@@ -7,11 +7,12 @@ use tradinx_core::{AccountId, Setup, SetupState};
 use super::super::hours::{is_open, Purpose};
 use super::state::UserLoop;
 use super::sweep::is_exit;
-use crate::alerts::AlertKind;
+use crate::alerts::{Alert, AlertKind};
 use crate::store::StoreError;
 
 impl UserLoop {
     pub(super) async fn tick(&mut self) -> Result<(), StoreError> {
+        self.turn_off_again().await;
         self.look_for_a_login().await;
         if self.feed.is_none() && !self.is_out {
             self.open_feed();
@@ -25,6 +26,8 @@ impl UserLoop {
         self.tell_who_must_log_in().await;
         self.sweep().await?;
         if self.is_ready() {
+            self.try_failing_again().await?;
+            self.ask_again().await;
             self.look_at_the_markets().await;
             self.give_what_is_owed().await?;
         }
@@ -46,12 +49,18 @@ impl UserLoop {
         let of_setups = of_setups.map(|row| row.account.clone());
         let open = copies.iter().filter(|copy| is_exit(copy));
         let open = open.map(|copy| (copy.follower.clone(), copy.key.clone()));
-        let failed = alerts.iter().map(|row| &row.alert);
-        let failed = failed.filter(|alert| alert.kind == AlertKind::ExitNeeded);
+        let told: Vec<_> = alerts.iter().map(|row| &row.alert).collect();
+        self.remember_failing(&told);
+        let failed = told
+            .into_iter()
+            .filter(|alert| alert.kind == AlertKind::ExitNeeded);
         let failed = failed.filter_map(|alert| alert.account.clone().zip(alert.key.clone()));
         self.exits_due = open.chain(failed).collect();
         let of_copies = copies.into_iter().map(|copy| copy.follower);
-        let of_alerts = alerts.into_iter().filter_map(|row| row.alert.account);
+        let is_of_a_follower = |alert: &Alert| alert.kind != AlertKind::CopyingFailed;
+        let of_alerts = alerts.into_iter().map(|row| row.alert);
+        let of_alerts = of_alerts.filter(is_of_a_follower);
+        let of_alerts = of_alerts.filter_map(|alert| alert.account);
         let accounts: BTreeSet<AccountId> = of_setups.chain(of_copies).chain(of_alerts).collect();
         let is_on = |setup: &Setup| setup.state != SetupState::Off;
         self.is_copying = setups.iter().any(is_on);
@@ -69,10 +78,7 @@ impl UserLoop {
         );
         let has_opened = are_open.0 && !self.were_open.0 || are_open.1 && !self.were_open.1;
         if has_opened {
-            if let Err(error) = self.ask_what_is_owed(None).await {
-                tracing::error!(%error, "it was not asked what is owed");
-                return;
-            }
+            self.ask_what_is_owed(None).await;
         }
         self.were_open = are_open;
     }

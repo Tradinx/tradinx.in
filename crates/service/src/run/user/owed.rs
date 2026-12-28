@@ -10,26 +10,46 @@ use crate::store::StoreError;
 
 impl UserLoop {
     /// From now on it is asked for everything that is held, of one account or of
-    /// all. An exit that fails is not asked for again until the next call.
-    pub(super) async fn ask_what_is_owed(
-        &mut self,
-        account: Option<&AccountId>,
-    ) -> Result<(), StoreError> {
-        let (store, user) = (&self.ctx.store, &self.ctx.user);
-        for setup in store.setups(user).await? {
-            if setup.state == SetupState::Off {
-                continue;
+    /// all. An exit that fails is not asked for again until the next call. What
+    /// cannot be read now is asked again, and holds up nothing else.
+    pub(super) async fn ask_what_is_owed(&mut self, account: Option<&AccountId>) {
+        match self.ctx.store.setups(&self.ctx.user).await {
+            Ok(setups) => {
+                for setup in setups.iter().filter(|setup| setup.state != SetupState::Off) {
+                    self.ask_in(&setup.id, account).await;
+                }
             }
-            let Some(book) = store.book(user, &setup.id).await? else {
-                continue;
-            };
-            let is_asked = |of: &AccountId| account.is_none_or(|account| account == of);
-            let held = book.held.iter();
-            let held = held.filter(|row| row.units != 0 && is_asked(&row.account));
-            let rows = held.map(|row| (setup.id.clone(), row.account.clone(), row.key.clone()));
-            self.owed.extend(rows);
+            Err(error) => {
+                tracing::error!(%error, "it was not asked what is owed");
+                self.not_asked.insert((None, account.cloned()));
+            }
         }
-        Ok(())
+    }
+
+    async fn ask_in(&mut self, setup_id: &str, account: Option<&AccountId>) {
+        let book = match self.ctx.store.book(&self.ctx.user, setup_id).await {
+            Ok(book) => book,
+            Err(error) => {
+                tracing::error!(setup_id, %error, "it was not asked what is owed");
+                let not_asked = (Some(setup_id.to_string()), account.cloned());
+                self.not_asked.insert(not_asked);
+                return;
+            }
+        };
+        let is_asked = |of: &AccountId| account.is_none_or(|account| account == of);
+        let held = book.into_iter().flat_map(|book| book.held);
+        let held = held.filter(|row| row.units != 0 && is_asked(&row.account));
+        let rows = held.map(|row| (setup_id.to_string(), row.account, row.key));
+        self.owed.extend(rows);
+    }
+
+    pub(super) async fn ask_again(&mut self) {
+        for (setup_id, account) in std::mem::take(&mut self.not_asked) {
+            match setup_id {
+                Some(setup_id) => self.ask_in(&setup_id, account.as_ref()).await,
+                None => self.ask_what_is_owed(account.as_ref()).await,
+            }
+        }
     }
 
     /// Looks at each of them once. One that has to wait stays for the next look.

@@ -20,9 +20,9 @@ use tradinx_core::{open_units, AccountId, Book, Copy, CopyKind, PositionKey, Set
 pub use behind::{of_an_earlier_exit, of_the_book_before, of_units_beyond};
 use cause::cause_and_units;
 pub use cause::Cause;
-pub use late::{late, units_left, Late};
+pub use late::{late, own_units, units_left, Late};
 use texts::Place;
-pub use texts::{maybe_too_much, too_much, units_at};
+pub use texts::{too_much, units_at, TooMany};
 
 use crate::alerts::{About, Alert, AlertKind};
 
@@ -40,6 +40,14 @@ pub const KINDS: [AlertKind; 4] = [
 pub struct News<'a> {
     pub copy: &'a Copy,
     pub cause: &'a Cause,
+}
+
+/// Also an entry that may still fill, and units of which nobody knows whether
+/// they are sold.
+pub fn holds_copied(book: &Book) -> bool {
+    book.held.iter().any(|row| row.units != 0)
+        || !book.waiting.is_empty()
+        || !book.in_doubt.is_empty()
 }
 
 /// What changes in the alerts once this book is saved. `setup` is None when it

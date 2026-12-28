@@ -140,3 +140,16 @@ fn an_exit_explains_what_it_has_found_gone_itself() {
     let other = late(&settled(0), settled(75), &[own.copy]);
     assert_eq!(taken(&other), (vec![("gone", 25)], 50));
 }
+
+/// One that ended in its own book has given its units back to that.
+#[test]
+fn only_an_exit_that_no_book_answers_for_has_units_of_its_own() {
+    let lost = Copy {
+        state: CopyState::Unknown,
+        filled_units: 25,
+        ..exit()
+    };
+    let never_worked_out = Copy { units: 0, ..left() };
+    let units = [left(), lost, settled(0), never_worked_out].map(|exit| own_units(&exit));
+    assert_eq!(units, [75, 125, 0, 0]);
+}

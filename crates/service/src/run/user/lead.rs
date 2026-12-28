@@ -11,11 +11,16 @@ use tradinx_core::{
 use super::super::market::{tick_now, until_answered};
 use super::super::orders::lead_order;
 use super::state::{Report, UserLoop};
-use super::turning::holds_copied;
+use crate::open::holds_copied;
 use crate::store::StoreError;
 
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
+/// So often is one order tried while the database does not answer. After that
+/// its setup is one that fails, and the others go on.
+const MOST_OUTAGES: u32 = 3;
+/// The same for a save that finds something else than was read.
+pub(super) const MOST_CONFLICTS: u32 = 50;
 
 /// Growing waits while the database is away.
 pub(super) struct Waits(Duration);
@@ -48,18 +53,10 @@ impl UserLoop {
         if !self.leads.contains(account) {
             return Ok(());
         }
-        let orders = rows.iter().filter_map(|row| {
-            lead_order(row)
-                .inspect_err(|error| {
-                    let (account, tag) = (&account.0, &row.order_tag);
-                    tracing::error!(account, tag, %error, "an order of a lead cannot be used");
-                })
-                .ok()
-        });
-        let orders: Vec<LeadOrder> = orders.collect();
+        let orders = usable(account, rows);
         for setup in self.setups_patiently().await? {
             if setup.lead == *account {
-                self.copy_orders(&setup.id, &orders, seen).await?;
+                self.count_in(&setup, &orders, seen).await?;
             }
         }
         Ok(())
@@ -75,8 +72,7 @@ impl UserLoop {
         }
     }
 
-    /// Never passes over an order: what cannot be saved is worked out again
-    /// from what is saved then, however long that takes.
+    /// Never passes over an order: with the first that cannot be saved it ends.
     pub(super) async fn copy_orders(
         &mut self,
         setup_id: &str,
@@ -84,7 +80,7 @@ impl UserLoop {
         seen: Seen,
     ) -> Result<(), StoreError> {
         let (mut orders, mut waits) = (orders.iter().peekable(), Waits::default());
-        let mut view = None;
+        let (mut view, mut outages, mut conflicts) = (None, 0, 0);
         while let Some(order) = orders.peek() {
             let result = match view.take() {
                 Some(view) => self.copy_order(view, order, seen).await,
@@ -98,11 +94,15 @@ impl UserLoop {
             match result {
                 Ok(unchanged) => {
                     view = unchanged;
-                    waits = Waits::default();
+                    (waits, outages, conflicts) = (Waits::default(), 0, 0);
                     orders.next();
                 }
-                Err(StoreError::Conflict | StoreError::NotFound) => tokio::task::yield_now().await,
-                Err(error @ StoreError::Unavailable) => {
+                Err(StoreError::Conflict | StoreError::NotFound) if conflicts < MOST_CONFLICTS => {
+                    conflicts += 1;
+                    tokio::task::yield_now().await;
+                }
+                Err(error @ StoreError::Unavailable) if outages < MOST_OUTAGES => {
+                    outages += 1;
                     tracing::error!(setup = setup_id, %error, "a fill of a lead waits");
                     self.wait(&mut waits).await?;
                 }
@@ -120,6 +120,7 @@ impl UserLoop {
         let setup = store.setup(user, setup_id).await?;
         let book = store.book(user, setup_id).await?;
         let both = setup.zip(book);
+        let both = both.filter(|_| !self.not_off.contains(setup_id));
         Ok(both.filter(|(setup, book)| setup.state != SetupState::Off || holds_copied(book)))
     }
 
@@ -159,7 +160,7 @@ impl UserLoop {
         let tick = tick_now(&self.ctx, instrument);
         if tick.is_none() && self.ticks_asked.insert(instrument.clone()) {
             let (ctx, instrument) = (self.ctx.clone(), instrument.clone());
-            self.aside(async move {
+            self.aside(Report::TickAsked(instrument.clone()), async move {
                 until_answered(&ctx, &instrument).await;
                 Report::TickAsked(instrument)
             });
@@ -181,4 +182,17 @@ impl UserLoop {
             day_pnl: BTreeMap::new(),
         }
     }
+}
+
+/// The form that the rules use. One that cannot be used is left out.
+pub(super) fn usable(account: &AccountId, rows: &[OrderData]) -> Vec<LeadOrder> {
+    let orders = rows.iter().filter_map(|row| {
+        lead_order(row)
+            .inspect_err(|error| {
+                let (account, tag) = (&account.0, &row.order_tag);
+                tracing::error!(account, tag, %error, "an order of a lead cannot be used");
+            })
+            .ok()
+    });
+    orders.collect()
 }

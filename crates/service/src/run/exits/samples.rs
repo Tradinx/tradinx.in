@@ -43,6 +43,7 @@ pub fn exit() -> Copy {
         closed_late: 0,
         never_placed: 0,
         closed_too_many: 0,
+        maybe_too_many: 0,
         is_left_behind: false,
     }
 }

@@ -1,7 +1,7 @@
 //! What the task of one user knows, and its loop.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::pending;
+use std::future::{pending, Future};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,9 +15,11 @@ use url::Url;
 use super::super::entries::forget_all_positions;
 use super::super::{Ctx, UserTokens};
 use super::accounts::Away;
+use super::begin::LeadRead;
+use super::failing::Failing;
 use super::feed::Set;
 use super::rows::OrderRows;
-use super::turning::{LeadRead, Request, Turning};
+use super::turning::{Request, Turning};
 use crate::store::StoreError;
 
 /// Where the feed comes from.
@@ -43,6 +45,10 @@ pub(super) enum Report {
 /// A held row of a setup for which it is asked whether an exit is owed.
 pub(super) type Owed = (String, AccountId, PositionKey);
 
+/// What broke off is done again after this long, or it could break off all the
+/// time.
+const BROKEN_WAIT: Duration = Duration::from_secs(5);
+
 pub struct UserLoop {
     pub(super) ctx: Ctx,
     source: Source,
@@ -65,8 +71,14 @@ pub struct UserLoop {
     pub(super) is_recovered: bool,
     /// The user has taken the access back.
     pub(super) is_out: bool,
+    /// Setups that could not be turned off then. They copy nothing.
+    pub(super) not_off: BTreeSet<String>,
 
     pub(super) rows: OrderRows,
+    /// Whose order book was heard in this connection.
+    pub(super) heard: BTreeSet<AccountId>,
+    /// Setups for which the orders of the lead could not be saved.
+    pub(super) failing: BTreeMap<String, Failing>,
     /// The leads of all setups.
     pub(super) leads: BTreeSet<AccountId>,
     /// At least one setup is on.
@@ -87,6 +99,9 @@ pub struct UserLoop {
     pub(super) is_looking_at_accounts: bool,
 
     pub(super) owed: BTreeSet<Owed>,
+    /// What was not read when it was asked what is owed: the setup, or None for
+    /// all, and the account it was asked for.
+    pub(super) not_asked: BTreeSet<(Option<String>, Option<AccountId>)>,
     /// Which kinds of markets were open at the last look.
     pub(super) were_open: (bool, bool),
     pub(super) turning: Vec<Turning>,
@@ -110,7 +125,10 @@ impl UserLoop {
             is_loss_told: false,
             is_recovered: false,
             is_out: false,
+            not_off: BTreeSet::new(),
             rows: OrderRows::default(),
+            heard: BTreeSet::new(),
+            failing: BTreeMap::new(),
             leads: BTreeSet::new(),
             is_copying: false,
             followed: BTreeSet::new(),
@@ -123,6 +141,7 @@ impl UserLoop {
             looked_at_accounts: None,
             is_looking_at_accounts: false,
             owed: BTreeSet::new(),
+            not_asked: BTreeSet::new(),
             were_open: (false, false),
             turning: Vec::new(),
         }
@@ -179,12 +198,25 @@ impl UserLoop {
         self.is_ready.load(Ordering::SeqCst)
     }
 
-    /// Runs beside the loop, and tells it when it is over.
-    pub(super) fn aside(&self, work: impl std::future::Future<Output = Report> + Send + 'static) {
-        let report = self.report.clone();
+    /// Runs beside the loop, and tells it when it is over. When the work breaks
+    /// off, `broken` is told a while later: the loop waits for one of them.
+    pub(super) fn aside(
+        &self,
+        broken: Report,
+        work: impl Future<Output = Report> + Send + 'static,
+    ) {
+        let (report, clock) = (self.report.clone(), self.ctx.clock.clone());
         tokio::spawn(async move {
+            let over = match tokio::spawn(work).await {
+                Ok(over) => over,
+                Err(error) => {
+                    tracing::error!(%error, "work beside the loop of a user broke off");
+                    clock.pause(BROKEN_WAIT).await;
+                    broken
+                }
+            };
             // Nobody listens any more when the loop has ended.
-            let _ = report.send(work.await);
+            let _ = report.send(over);
         });
     }
 }

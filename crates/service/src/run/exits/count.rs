@@ -18,7 +18,7 @@ use super::still_open::{ended_unheard, filled_since, in_steps, still_open, told,
 use super::told::over;
 use crate::alerts::{AlertChanges, AlertKind, Cause};
 use crate::india;
-use crate::open::{late, too_much, Late};
+use crate::open::{late, too_much, Late, TooMany};
 use crate::store::{CopyChange, StoreError};
 
 /// An exit as it is saved, with what is known of its orders. Both come from the
@@ -206,7 +206,8 @@ async fn without_book(
     let unclear = (late.explained + late.not_told(before, is_told)).min(held);
     Ok(News {
         copy: Copy {
-            closed_too_many: before.closed_too_many + late.beyond + unclear,
+            closed_too_many: before.closed_too_many + late.beyond,
+            maybe_too_many: before.maybe_too_many + unclear,
             ..late.copy
         },
         book: None,
@@ -239,8 +240,12 @@ fn news(ctx: &Ctx, before: &Copy, copy: Copy, book: &Book, setup: Option<&Setup>
         closed_too_many: before.closed_too_many + too_many,
         ..copy
     };
-    // One alert for all of them, also when they fill one after the other.
-    let raised = (too_many > 0).then(|| too_much(&copy, copy.closed_too_many));
+    let all = TooMany {
+        certain: copy.closed_too_many,
+        maybe: copy.maybe_too_many,
+        are_uncounted: false,
+    };
+    let raised = (too_many > 0).then(|| too_much(&copy, all));
     News {
         alerts: AlertChanges {
             solved,

@@ -126,3 +126,43 @@ async fn no_more_is_told_after_midnight_than_the_order_could_fill() {
 
     told_as_unclear(&room, 25).await;
 }
+
+/// 25 units were certainly closed, and left the book. Whether the other 50 have
+/// filled was never heard, so they are named apart, and 50 are held.
+#[tokio::test]
+async fn units_that_were_closed_and_those_that_may_have_been_are_told_apart() {
+    let (room, _) = resting("unheard_after_part").await;
+    sold_by_hand(&room, 150).await;
+    found_empty(&room).await;
+    both_buy(&room).await;
+    room.fake().fill(&old_order(&room).order_tag, 25);
+    heard(&room).await;
+    assert_eq!(room.desk.held("F1").await, 50);
+
+    room.desk.pass(14 * 3600).await;
+    room.follow().await;
+
+    assert_eq!(room.desk.held("F1").await, 50);
+    assert_eq!(room.alert_kinds().await, [AlertKind::ExitedTooMuch]);
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    let closed = " 25 units of I1 in account F1 were closed that should have stayed";
+    assert!(text.contains(closed), "{text}");
+    let maybe = " 50 units of I1 in account F1 may have been sold by it";
+    assert!(text.contains(maybe), "{text}");
+}
+
+/// Nobody knows when 75 units of the order have filled, and of the other 75
+/// nobody hears whether they have.
+#[tokio::test]
+async fn units_that_were_unclear_before_midnight_are_still_told_after_it() {
+    let (room, _) = partly_filled_unseen("unclear_unheard", 75).await;
+    room.fake().show_orders();
+    heard(&room).await;
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    assert!(text.contains(" 75 units of I1 in account F1 may"), "{text}");
+
+    room.desk.pass(14 * 3600).await;
+    room.follow().await;
+
+    told_as_unclear(&room, 150).await;
+}

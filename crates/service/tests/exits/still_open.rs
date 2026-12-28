@@ -80,7 +80,7 @@ async fn resting_unseen(name: &str) -> (Room, Copy) {
 }
 
 /// The same with an order that has filled `filled` more units unseen.
-async fn partly_filled_unseen(name: &str, filled: i64) -> (Room, Copy) {
+pub async fn partly_filled_unseen(name: &str, filled: i64) -> (Room, Copy) {
     let units = 75 + filled;
     let room = Room::holding(name, &["F1"], units).await;
     room.desk.pass(10).await;
@@ -244,7 +244,10 @@ async fn only_what_an_open_order_fills_later_is_new() {
 
     assert_eq!(room.desk.held("F1").await, 0);
     let text = room.text_of(AlertKind::ExitedTooMuch).await;
-    assert!(!text.contains("may have been"), "{text}");
+    assert!(text.contains("after all: 150 units of I1"), "{text}");
+    // Of the first 75 nobody knows when they filled, and that stays so.
+    let maybe = " 75 units of I1 in account F1 may have been sold by it";
+    assert!(text.contains(maybe), "{text}");
     room.desk.pass(10).await;
     room.sell("6", 75).await;
     assert_eq!((room.sold("F1"), room.position("F1")), (150, 75));

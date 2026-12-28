@@ -83,7 +83,7 @@ impl UserLoop {
         }
         (self.looked_at_accounts, self.is_looking_at_accounts) = (Some(now), true);
         let ctx = self.ctx.clone();
-        self.aside(async move {
+        self.aside(Report::Accounts(None), async move {
             let cirrus = &ctx.cirrus;
             let read = with_login(&ctx, |token| async move { cirrus.accounts(&token).await });
             let views = read.await.inspect_err(|error| {
@@ -108,6 +108,11 @@ impl UserLoop {
             .cloned()
             .collect::<Vec<_>>()
         {
+            if self.is_ready() && !self.heard.contains(&account) {
+                // It was linked or got its setup after the set. Without this it
+                // would only be read with the next connection.
+                self.is_missing(&account);
+            }
             let view = views.iter().find(|view| view.account == account);
             self.on_account(&account, view, refused.contains(&account));
         }
@@ -197,13 +202,14 @@ impl UserLoop {
         if !self.away.contains_key(account) {
             return Ok(());
         }
-        self.rows.replace(account, orders, self.ctx.clock.now());
+        self.hear(account, orders);
         take_orders(&self.ctx, account, orders, true).await;
         self.is_back(account).await;
         self.on_lead_rows(account, &oldest_first(orders), Seen::AfterReconnect)
             .await?;
         self.sweep().await?;
-        self.ask_what_is_owed(Some(account)).await
+        self.ask_what_is_owed(Some(account)).await;
+        Ok(())
     }
 
     async fn is_back(&mut self, account: &AccountId) {

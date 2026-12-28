@@ -172,6 +172,14 @@ impl TestDb {
         self.raw.run_command(command).await.unwrap();
     }
 
+    /// Makes MongoDB refuse every write to the rows of one setup, or none.
+    #[allow(dead_code)]
+    pub async fn refuse_setup(&self, collection: &str, setup_id: Option<&str>) {
+        let validator = setup_id.map_or(doc! {}, |id| doc! { "setup_id": { "$ne": id } });
+        let command = doc! { "collMod": collection, "validator": validator };
+        self.raw.run_command(command).await.unwrap();
+    }
+
     /// Makes commands of this test's store fail inside MongoDB until the
     /// returned value is given to `stop_failing`. `mode` is "alwaysOn" or
     /// `{ times: n }`.

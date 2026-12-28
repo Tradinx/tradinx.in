@@ -25,7 +25,11 @@ const POSITIONS: &str = "positions";
 impl UserLoop {
     pub(super) async fn on_event(&mut self, event: Option<FeedEvent>) -> Result<(), StoreError> {
         match event {
-            None => self.feed = None,
+            None => {
+                // It can have broken off without a word.
+                self.not_ready();
+                (self.feed, self.set) = (None, None);
+            }
             Some(FeedEvent::Connected { .. }) => {
                 self.not_ready();
                 self.set = Some(Set::default());
@@ -67,6 +71,7 @@ impl UserLoop {
     /// it could sell what is the user's own.
     fn not_ready(&mut self) {
         self.is_ready.store(false, Ordering::SeqCst);
+        self.heard.clear();
         forget_all_positions(&self.ctx);
     }
 
@@ -89,18 +94,18 @@ impl UserLoop {
             if let Some(set) = &mut self.set {
                 set.orders.remove(account);
             }
+            self.heard.remove(account);
             self.is_missing(account);
         }
     }
 
     async fn on_ready(&mut self) -> Result<(), StoreError> {
         let set = self.set.take().unwrap_or_default();
-        let now = self.ctx.clock.now();
         for (account, rows) in &set.positions {
             take_positions(&self.ctx, account, rows);
         }
         for (account, orders) in &set.orders {
-            self.rows.replace(account, orders, now);
+            self.hear(account, orders);
             // Counts what has filled in the followers before anything is sent.
             take_orders(&self.ctx, account, orders, true).await;
         }
@@ -115,23 +120,30 @@ impl UserLoop {
             self.on_lead_rows(account, &oldest_first(orders), Seen::AfterReconnect)
                 .await?;
         }
-        self.ask_what_is_owed(None).await?;
+        self.ask_what_is_owed(None).await;
         for (account, order) in &set.changes {
             self.on_order(account, order).await?;
         }
         Ok(())
     }
 
-    /// A whole order book outside a set.
+    /// A whole order book outside a set. Its fills can be old, so without a time
+    /// of the broker none of them counts as one of now.
     async fn on_orders(
         &mut self,
         account: &AccountId,
         orders: &[OrderData],
     ) -> Result<(), StoreError> {
-        self.rows.replace(account, orders, self.ctx.clock.now());
+        self.hear(account, orders);
         take_orders(&self.ctx, account, orders, true).await;
-        self.on_lead_rows(account, &oldest_first(orders), Seen::Live)
+        self.on_lead_rows(account, &oldest_first(orders), Seen::AfterReconnect)
             .await
+    }
+
+    /// The whole order book of an account.
+    pub(super) fn hear(&mut self, account: &AccountId, orders: &[OrderData]) {
+        self.rows.replace(account, orders, self.ctx.clock.now());
+        self.heard.insert(account.clone());
     }
 
     async fn on_order(&mut self, account: &AccountId, order: &OrderData) -> Result<(), StoreError> {

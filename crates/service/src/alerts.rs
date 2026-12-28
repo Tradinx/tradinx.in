@@ -21,6 +21,9 @@ pub enum AlertKind {
     AccessRemoved,
     /// There has been no live feed for a while, so nothing new is copied.
     FeedLost,
+    /// What the lead does cannot be saved for this setup, so nothing of it is
+    /// copied, exits included. The account is the lead.
+    CopyingFailed,
     DailyLoss,
     /// The position of the lead changed without an order.
     PositionChanged,
@@ -68,6 +71,7 @@ impl AlertKind {
             }
             AlertKind::ExitNeeded
             | AlertKind::PositionTurned
+            | AlertKind::CopyingFailed
             | AlertKind::DailyLoss
             | AlertKind::PositionChanged
             | AlertKind::HoldsLess
