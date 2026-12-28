@@ -9,7 +9,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use mongodb::bson::{doc, Document};
 use mongodb::options::{CollectionOptions, ReadConcern};
 use rust_decimal::Decimal;
@@ -27,7 +27,9 @@ use tradinx_core::{
     AccountId, Book, Copy, CopyKind, Follower, InstrumentId, PositionKey, Product, Setup,
     SetupState, Side, Size,
 };
-use tradinx_fake_cirrus::{FakeAccount, FakeCirrus, FakeInstrument, FakeOrder, Recorded};
+use tradinx_fake_cirrus::{
+    Behaviour, FakeAccount, FakeCirrus, FakeInstrument, FakeOrder, Recorded,
+};
 
 use crate::world::{tokens, World, USER};
 
@@ -35,6 +37,10 @@ pub const INSTRUMENT: &str = "I1";
 pub const OTHER: &str = "I2";
 pub const LOT: i64 = 75;
 pub const PRICE: Decimal = dec!(100);
+/// Only `caught_up` uses it.
+const MARK: &str = "I3";
+/// How long a second of the test lasts while it only waits.
+const A_SECOND: Duration = Duration::from_millis(30);
 /// Far longer than any test works.
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// So often does the service renew its lease within the time that it lasts.
@@ -138,7 +144,7 @@ impl House {
         world.logged_in(USER).await;
         let clock = world.db.clock.clone();
         world.fake.use_clock(move || clock.now());
-        for name in [INSTRUMENT, OTHER] {
+        for name in [INSTRUMENT, OTHER, MARK] {
             let instrument = FakeInstrument::new(name, LOT, PRICE);
             world.fake.add_instrument(instrument);
         }
@@ -156,6 +162,11 @@ impl House {
             self.fake().add_account(USER, account);
         }
         self.store().create_setup(USER, setup).await.unwrap();
+    }
+
+    /// How many streams were opened so far.
+    pub fn streams(&self) -> usize {
+        self.fake().streams_opened_at().len()
     }
 
     pub fn fake(&self) -> &FakeCirrus {
@@ -249,6 +260,50 @@ impl House {
         }
     }
 
+    /// Time passes until this is so, about as fast as the service can follow.
+    pub async fn pass_until<F: Future<Output = bool>>(&self, what: &str, is_so: impl Fn() -> F) {
+        let looks = async {
+            while !is_so().await {
+                self.pass(1).await;
+                sleep(A_SECOND).await;
+            }
+        };
+        assert!(timeout(LONGEST_WAIT, looks).await.is_ok(), "{what}");
+    }
+
+    /// Cirrus cannot be reached any more, and the stream is gone too.
+    pub async fn cut_off(&self) {
+        self.fake().close().await;
+        self.fake().script(Behaviour::DropStream);
+    }
+
+    /// The service has a set of snapshots that is newer than this call.
+    pub async fn new_stream(&self) {
+        let before = self.fake().streams_opened_at().len();
+        self.fake().script(Behaviour::DropStream);
+        self.until("there is no new stream", || async {
+            self.fake().streams_opened_at().len() > before
+        })
+        .await;
+    }
+
+    /// Everything that the feed brought until now is worked on: an order of the
+    /// lead that came after it was copied into F1 and exited again.
+    pub async fn caught_up(&self) {
+        self.mark(Side::Buy).await;
+        self.mark(Side::Sell).await;
+    }
+
+    async fn mark(&self, side: Side) {
+        let before = self.copies("F1").await.len();
+        self.lead_of("L1", MARK, side, LOT);
+        self.pass_until("the feed is not worked on", || async {
+            let open = self.open_copies().await;
+            self.copies("F1").await.len() > before && !open.iter().any(|copy| copy.key == key(MARK))
+        })
+        .await;
+    }
+
     /// How many seconds the lease still lasts. None when nobody has it.
     pub async fn lease_left(&self) -> Option<i64> {
         let row = self.lease_row().await?;
@@ -259,6 +314,21 @@ impl House {
             .to_system_time()
             .into();
         Some((ends - self.world.db.clock.now()).num_seconds())
+    }
+
+    pub async fn term(&self) -> i64 {
+        let row = self.lease_row().await.unwrap();
+        row.get_i64("term").unwrap()
+    }
+
+    /// The lease as another copy of the service on another computer has it.
+    pub async fn give_lease_away(&self, seconds: i64) {
+        let ends = self.world.db.clock.now() + TimeDelta::seconds(seconds);
+        let ends = mongodb::bson::DateTime::from_millis(ends.timestamp_millis());
+        let leases = self.world.db.raw.collection::<Document>("lease");
+        let change =
+            doc! { "$set": { "holder": "another", "expires_at": ends }, "$inc": { "term": 1_i64 } };
+        leases.update_one(doc! {}, change).await.unwrap();
     }
 
     async fn lease_row(&self) -> Option<Document> {

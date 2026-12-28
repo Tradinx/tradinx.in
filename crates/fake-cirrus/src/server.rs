@@ -45,7 +45,7 @@ impl Server {
         (url, server)
     }
 
-    /// Breaks every connection. New ones are refused.
+    /// Breaks every connection but the open streams. New ones are refused.
     pub async fn close(&mut self) {
         self.task.abort();
         // Until the listener is gone. The error only says that it was aborted.

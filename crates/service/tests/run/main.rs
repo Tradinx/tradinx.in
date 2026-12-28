@@ -1,12 +1,16 @@
 //! The whole service against the fake Cirrus and a real MongoDB. They need
 //! Docker.
 
+mod access;
+mod accounts;
 #[allow(dead_code)]
 #[path = "../login/browser.rs"]
 mod browser;
 mod copying;
+mod feed;
 #[allow(dead_code)]
 mod house;
+mod lease;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;

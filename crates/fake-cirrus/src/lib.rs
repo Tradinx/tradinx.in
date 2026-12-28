@@ -61,7 +61,8 @@ impl FakeCirrus {
         }
     }
 
-    /// Breaks every connection and refuses new ones.
+    /// Refuses new connections, and breaks those that wait for an answer. Open
+    /// streams stay: `DropStream` ends them.
     pub async fn close(&self) {
         self.server.lock().await.close().await;
     }

@@ -1,0 +1,238 @@
+//! The live feed is lost, comes back, or does not know something.
+
+use chrono::{DateTime, Utc};
+use serde_json::json;
+use tradinx::alerts::AlertKind;
+use tradinx_core::{CopyKind, CopyState, Side, SkipReason};
+use tradinx_fake_cirrus::Behaviour;
+
+use crate::house::*;
+use crate::world::USER;
+
+fn missing(account: &str, kind: Option<&str>) -> String {
+    let mut message =
+        json!({ "type": "missing", "account": account, "code": "stale", "reason": "x" });
+    if let Some(kind) = kind {
+        message["kind"] = json!(kind);
+    }
+    message.to_string()
+}
+
+/// An entry that is late is not sent, and an exit always is.
+#[tokio::test]
+async fn fills_missed_while_disconnected() {
+    let (house, _service) = House::holding("missed", &["F1"], 150).await;
+    house.cut_off().await;
+    house.lead(Side::Sell, 75);
+    house.lead_of("L1", OTHER, Side::Buy, 75);
+    house.pass(65).await;
+    assert_eq!(house.held("F1").await, 150);
+
+    house.fake().open_again().await;
+
+    house.until_held("F1", 75).await;
+    assert_eq!(house.exits("F1").await.len(), 1);
+    let entries = house.entries("F1").await;
+    let late: Vec<_> = entries
+        .iter()
+        .filter(|copy| copy.key == key(OTHER))
+        .collect();
+    assert_eq!(late.len(), 1);
+    let why = (late[0].state, late[0].reason);
+    assert_eq!(why, (CopyState::Skipped, Some(SkipReason::TooLate)));
+    assert_eq!(house.orders_of("F1").len(), 2);
+}
+
+/// Not known is not empty. The lead is not flat, and neither is the follower.
+#[tokio::test]
+async fn missing_orders_mean_unknown_not_none() {
+    let (house, _service) = House::holding("unknown", &["F1", "F2"], 75).await;
+    let before = (house.book().await, house.sends());
+    house.change_account("L1", |row| row.status = "login_required");
+    house.change_account("F1", |row| row.status = "login_required");
+    house.new_stream().await;
+    // They are asked for every few seconds from now on.
+    let looks = house.requests_to("GET", "/v1/accounts").len();
+    house
+        .pass_until("nobody asks for the accounts", || async {
+            house.requests_to("GET", "/v1/accounts").len() >= looks + 3
+        })
+        .await;
+    assert_eq!((house.book().await, house.sends()), before);
+    assert!(house.exits("F1").await.is_empty() && house.exits("F2").await.is_empty());
+    assert!(house.alerts().await.is_empty());
+
+    // What the lead has done meanwhile is known as soon as it is back.
+    house.lead(Side::Sell, 75);
+    house.change_account("L1", |row| row.status = "ready");
+    house.change_account("F1", |row| row.status = "ready");
+    house.new_stream().await;
+    for follower in ["F1", "F2"] {
+        house.until_held(follower, 0).await;
+        assert_eq!(house.orders_of(follower).len(), 2);
+    }
+}
+
+/// The same outside a set, for each kind of data.
+#[tokio::test]
+async fn what_is_missing_changes_nothing() {
+    let (house, _service) = House::holding("nothing", &["F1", "F2"], 75).await;
+    for account in ["L1", "F2"] {
+        for kind in [None, Some("orders"), Some("positions"), Some("funds")] {
+            house.fake().send_message(USER, &missing(account, kind));
+        }
+    }
+    house.caught_up().await;
+    for follower in ["F1", "F2"] {
+        assert_eq!(house.held(follower).await, 75);
+        let exits = house.exits(follower).await;
+        assert!(exits.iter().all(|exit| exit.key != key(INSTRUMENT)));
+    }
+    assert!(house.alerts().await.is_empty());
+}
+
+/// The user has sold more than was copied, so an exit would close what is the
+/// user's own. The last thing that the feed said is the time before that.
+#[tokio::test]
+async fn an_exit_does_not_trust_positions_that_are_missing() {
+    let (house, _service) = House::holding("not_trusted", &["F1"], 75).await;
+    house.fake().hold_updates(true);
+    house.lead_of("F1", INSTRUMENT, Side::Sell, 150);
+    house
+        .fake()
+        .send_message(USER, &missing("F1", Some("positions")));
+    house.lead(Side::Sell, 75);
+    let tag = house.orders_of("L1").last().unwrap().order_tag.clone();
+    let row = house.fake().order_row(&tag);
+    let before = house.sends();
+    house.fake().push_order("L1", &row);
+
+    house
+        .pass_until("nobody is told", || async {
+            house.alert(AlertKind::PositionTurned).await.is_some()
+        })
+        .await;
+    assert_eq!(house.position("F1"), -75);
+    assert_eq!(house.sends(), before);
+}
+
+/// The same for an exit that is tried again after the connection was lost.
+#[tokio::test]
+async fn an_exit_does_not_trust_positions_from_before_the_loss() {
+    let (house, _service) = House::holding("from_before", &["F1"], 75).await;
+    let refuse = Behaviour::RefuseTimes {
+        code: "service_unavailable",
+        times: 1,
+    };
+    house.fake().script(refuse);
+    let before = house.sends();
+    house.lead(Side::Sell, 75);
+    house
+        .until("the exit was not tried", || async {
+            house.sends() > before
+        })
+        .await;
+    house.fake().hold_updates(true);
+    house.lead_of("F1", INSTRUMENT, Side::Sell, 150);
+    house.fake().script(Behaviour::NoSnapshotDone);
+    house.new_stream().await;
+
+    house
+        .pass_until("nobody is told", || async {
+            house.alert(AlertKind::PositionTurned).await.is_some()
+        })
+        .await;
+    assert_eq!(house.position("F1"), -75);
+    assert_eq!(house.sends(), before + 1);
+}
+
+/// A part of a set can be older than what was told after it.
+#[tokio::test]
+async fn nothing_is_copied_before_the_set_is_complete() {
+    let (house, _service) = House::on("half_a_set", &["F1"]).await;
+    house.fake().script(Behaviour::NoSnapshotDone);
+    house.new_stream().await;
+    house.lead(Side::Buy, 75);
+    house.pass(1).await;
+    assert!(house.copies("F1").await.is_empty());
+
+    let done = json!({ "type": "snapshot_done" }).to_string();
+    house.fake().send_message(USER, &done);
+
+    house.until_held("F1", 75).await;
+    assert_eq!(house.orders_of("F1").len(), 1);
+}
+
+#[tokio::test]
+async fn a_feed_that_stays_lost_is_told_once() {
+    let (house, mut service) = House::on("stays_lost", &["F1"]).await;
+    service.told();
+    house.cut_off().await;
+    for _ in 0..11 {
+        house.pass(10).await;
+    }
+    assert!(house.alerts().await.is_empty());
+
+    house
+        .pass_until("nobody is told", || async {
+            house.alert(AlertKind::FeedLost).await.is_some()
+        })
+        .await;
+    for _ in 0..30 {
+        house.pass(10).await;
+    }
+    assert_eq!(service.told(), [AlertKind::FeedLost]);
+
+    house.fake().open_again().await;
+    house
+        .until("the alert stays", || async {
+            house.alerts().await.is_empty()
+        })
+        .await;
+}
+
+/// At night nothing is lost with it.
+#[tokio::test]
+async fn a_feed_that_is_lost_while_no_market_is_open_is_not_told() {
+    let (house, service) = House::on("at_night", &["F1"]).await;
+    let night: DateTime<Utc> = "2027-01-16T05:00:00Z".parse().unwrap();
+    let left = (night - house.world.db.clock.now()).num_seconds();
+    house.cut_off().await;
+    service.kill();
+    house.world.time.pass(left as u64);
+    let mut service = house.start().await;
+    in_charge(&service).await;
+    for _ in 0..20 {
+        house.pass(10).await;
+    }
+    assert!(house.alerts().await.is_empty());
+    assert!(service.told().is_empty());
+}
+
+/// Nothing is told any more, and the entry is cancelled in time all the same.
+#[tokio::test]
+async fn an_entry_that_rests_is_followed_without_the_feed() {
+    let (house, _service) = House::on("rests", &["F1"]).await;
+    house.fake().script(Behaviour::RestUnfilled);
+    house.lead(Side::Buy, 75);
+    house
+        .until("nothing was sent", || async {
+            house.orders_of("F1").len() == 1
+        })
+        .await;
+    let code = Behaviour::CloseStream {
+        code: 4000,
+        times: 10_000,
+    };
+    house.fake().script(code);
+    house.fake().script(Behaviour::DropStream);
+    house
+        .pass_until("the entry was not ended", || async {
+            house.open_copies().await.is_empty()
+        })
+        .await;
+    let entry = house.entries("F1").await.remove(0);
+    assert_eq!(entry.state, CopyState::Skipped, "{entry:?}");
+    assert!(matches!(entry.kind, CopyKind::Entry { limit: Some(_) }));
+    assert_eq!(house.held("F1").await, 0);
+}
