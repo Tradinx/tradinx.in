@@ -101,6 +101,16 @@ fn open_units_of(exit: &Copy) -> i64 {
     }
 }
 
+/// The units that an exit of an earlier book speaks for. When the account is
+/// seen empty, they are what it found gone. One that ended in its own book, or
+/// was never worked out, speaks for none.
+pub fn own_units(exit: &Copy) -> i64 {
+    match exit.units {
+        0 => 0,
+        _ => open_units_of(exit),
+    }
+}
+
 /// Those of the `units` that an exit is for which nothing has closed.
 pub fn units_left(exit: &Copy, units: i64) -> i64 {
     (units - exit.filled_units - exit.closed_late).max(0)

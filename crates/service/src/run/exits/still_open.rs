@@ -20,7 +20,7 @@ use super::texts;
 use super::watch::cancel_all;
 use crate::alerts::{AlertChanges, AlertKind, Solved};
 use crate::india;
-use crate::open::maybe_too_much;
+use crate::open::{maybe_too_much, own_units};
 use crate::store::StoreError;
 
 /// The orders that can still fill or could when they were seen first, as they
@@ -182,7 +182,8 @@ async fn others_unseen(ctx: &Ctx, exit: &Copy) -> Others {
         let after = written_off(&copy, copy.still_open.clone());
         (copy, after)
     });
-    Ok(marked.filter(|(_, after)| is_unseen(after)).collect())
+    let unseen = marked.filter(|(_, after)| is_unseen(after)).collect();
+    with_own_units(ctx, unseen).await
 }
 
 /// True for another exit of the same units.
@@ -214,7 +215,28 @@ async fn others_open(ctx: &Ctx, exit: &Copy) -> Others {
         let after = written_off(&copy, still_open(&copy, &orders, now));
         (copy, after)
     });
-    Ok(marked.filter(|(_, after)| units_open(after) > 0).collect())
+    let open = marked.filter(|(_, after)| units_open(after) > 0).collect();
+    with_own_units(ctx, open).await
+}
+
+/// The units of an exit of an earlier book are in no book, so it says itself
+/// that they are gone. Those of the book of now leave the book with the exit
+/// that has found the account empty.
+async fn with_own_units(ctx: &Ctx, marked: Vec<(Copy, Copy)>) -> Others {
+    let mut others = Vec::new();
+    for (before, after) in marked {
+        let is_of_this_book = ctx.store.is_of_current_book(&ctx.user, &before).await?;
+        let found_gone = match is_of_this_book {
+            true => after.found_gone,
+            false => own_units(&before),
+        };
+        let after = Copy {
+            found_gone,
+            ..after
+        };
+        others.push((before, after));
+    }
+    Ok(others)
 }
 
 type Others = Result<Vec<(Copy, Copy)>, StoreError>;
