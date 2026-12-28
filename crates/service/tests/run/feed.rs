@@ -43,6 +43,26 @@ async fn fills_missed_while_disconnected() {
     assert_eq!(house.orders_of("F1").len(), 2);
 }
 
+/// The lead is out first and then in again. The other way round only a part of
+/// what is copied would be sold. The set has the newest first.
+#[tokio::test]
+async fn missed_fills_are_counted_from_the_oldest() {
+    let (house, _service) = House::holding("oldest", &["F1"], 150).await;
+    house.cut_off().await;
+    house.lead(Side::Sell, 150);
+    house.pass(5).await;
+    house.lead(Side::Buy, 150);
+    house.pass(65).await;
+
+    house.fake().open_again().await;
+
+    house.until_held("F1", 0).await;
+    let entry = house.entries("F1").await.remove(1);
+    let why = (entry.state, entry.reason);
+    assert_eq!(why, (CopyState::Skipped, Some(SkipReason::TooLate)));
+    assert_eq!(house.exits("F1").await.len(), 1);
+}
+
 /// The broker of the lead does not say when an order filled. Live that is now,
 /// and after a gap it can be long ago.
 #[tokio::test]

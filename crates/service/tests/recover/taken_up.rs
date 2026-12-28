@@ -79,6 +79,32 @@ async fn an_exit_of_a_user_without_a_setup_that_is_on() {
     assert_eq!(house.position("F1"), 0);
 }
 
+/// Not even the setup is there any more.
+#[tokio::test]
+async fn an_exit_of_a_user_without_a_setup() {
+    let (house, service) = House::holding("deleted", &["F1"], 75).await;
+    let gate = Gate::new();
+    house.fake().script(Behaviour::HoldRequest(gate.clone()));
+    house.lead(Side::Sell, 75);
+    gate.reached().await;
+    service.kill();
+    house
+        .change_setup(|setup| setup.state = SetupState::Off)
+        .await;
+    let setup = house.setup().await;
+    house.store().delete_setup(USER, &setup).await.unwrap();
+    assert!(house.store().users().await.unwrap().is_empty());
+    let _next = house.start().await;
+    house.world.time.pass(LEASE);
+    gate.open();
+    house
+        .pass_until("the exit is not over", || async {
+            house.open_copies().await.is_empty() && house.held("F1").await == 0
+        })
+        .await;
+    assert_eq!(house.position("F1"), 0);
+}
+
 /// An exit that was never begun has nobody who works on it when the login is
 /// gone at the start.
 #[tokio::test]

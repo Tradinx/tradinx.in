@@ -1,13 +1,17 @@
 //! Accounts that Cirrus cannot trade in for a while.
 
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
 use tradinx::alerts::AlertKind;
 use tradinx_core::{CopyState, Side, SkipReason};
-use tradinx_fake_cirrus::FakeInstrument;
+use tradinx_fake_cirrus::{Behaviour, FakeInstrument};
 
 use crate::house::*;
 
-async fn until_away(house: &House) {
+/// The accounts were asked for two times, and between that everything is looked
+/// at once.
+async fn accounts_are_read(house: &House) {
     let before = house.requests_to("GET", "/v1/accounts").len();
     house
         .pass_until("nobody asks for the accounts", || async {
@@ -64,7 +68,7 @@ async fn exit_with_a_lost_login_raises_an_alert() {
 async fn owed_units_go_after_a_login_also_when_the_lead_is_in_again() {
     let (house, _service) = House::holding("in_again", &["F1"], 75).await;
     house.change_account("F1", |row| row.status = "login_required");
-    until_away(&house).await;
+    accounts_are_read(&house).await;
     house.lead(Side::Sell, 75);
     house
         .pass_until("the exit has not failed", || async {
@@ -97,7 +101,7 @@ async fn owed_units_go_after_a_login_also_when_the_lead_is_in_again() {
 async fn an_account_without_a_login_gets_no_entries() {
     let (house, _service) = House::on("no_login", &["F1", "F2"]).await;
     house.change_account("F2", |row| row.status = "login_required");
-    until_away(&house).await;
+    accounts_are_read(&house).await;
     house.lead(Side::Buy, 75);
     house.until_held("F1", 75).await;
     let entry = house.entries("F2").await.remove(0);
@@ -159,4 +163,78 @@ async fn an_exit_that_waited_for_the_market_is_sent_when_it_opens() {
     let opens: DateTime<Utc> = "2027-01-18T03:45:00Z".parse().unwrap();
     assert!(house.world.db.clock.now() >= opens);
     assert_eq!((house.position("F1"), house.sends()), (0, before + 1));
+}
+
+/// The lead is out, and Cirrus takes no exit for so long that it fails.
+async fn exit_fails(house: &House) {
+    // The first look at the markets is over. It asks for what is owed too.
+    accounts_are_read(house).await;
+    let wait = Duration::from_secs(30 * 60);
+    house.fake().script(Behaviour::AskToWait { wait, times: 1 });
+    house.lead(Side::Sell, 75);
+    house.until_alert(AlertKind::ExitNeeded).await;
+    house.pass(10).await;
+    assert_eq!(
+        (house.held("F1").await, house.exits("F1").await.len()),
+        (75, 1)
+    );
+}
+
+/// Neither a login nor an opening comes, only a new set of snapshots.
+#[tokio::test]
+async fn an_exit_that_has_failed_is_sent_with_the_next_set() {
+    let (house, _service) = House::holding("next_set", &["F1"], 75).await;
+    exit_fails(&house).await;
+
+    house.new_stream().await;
+
+    house
+        .pass_until("the exit was not sent again", || async {
+            house.held("F1").await == 0 && house.alerts().await.is_empty()
+        })
+        .await;
+    assert_eq!(
+        (house.position("F1"), house.exits("F1").await.len()),
+        (0, 2)
+    );
+}
+
+/// The stream lasts, so only the opening asks for it. Oil is traded from 9:00,
+/// and most of the others from 9:15.
+#[tokio::test]
+async fn an_exit_that_has_failed_is_sent_at_the_next_opening() {
+    let (house, service) = House::holding("next_opening", &["F1"], 75).await;
+    service.kill();
+    let oil = FakeInstrument {
+        exchange: "MCX".into(),
+        ..FakeInstrument::new(INSTRUMENT, LOT, PRICE)
+    };
+    house.fake().add_instrument(oil);
+    // A Monday, 9:05 in India.
+    let morning: DateTime<Utc> = "2027-01-18T03:35:00Z".parse().unwrap();
+    let left = morning - house.world.db.clock.now();
+    house.world.time.pass(left.num_seconds() as u64);
+    let service = house.start().await;
+    in_charge(&service).await;
+    // An order that comes after the first set is skipped, so the set is used.
+    house.lead_of("L1", OTHER, Side::Buy, 75);
+    house
+        .until("the set is not used", || async {
+            house.entries("F1").await.len() == 2
+        })
+        .await;
+    exit_fails(&house).await;
+    let streams = house.streams();
+    let opens: DateTime<Utc> = "2027-01-18T03:45:00Z".parse().unwrap();
+    let left = (opens - house.world.db.clock.now()).num_seconds();
+    house.pass(left as u64 - 5).await;
+    assert_eq!(house.exits("F1").await.len(), 1);
+
+    house
+        .pass_until("the exit was not sent again", || async {
+            house.held("F1").await == 0
+        })
+        .await;
+    assert!(house.world.db.clock.now() >= opens);
+    assert_eq!((house.position("F1"), house.streams()), (0, streams));
 }
