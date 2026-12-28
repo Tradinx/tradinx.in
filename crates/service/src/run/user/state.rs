@@ -1,7 +1,7 @@
 //! What the task of one user knows, and its loop.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::pending;
+use std::future::{pending, Future};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +44,10 @@ pub(super) enum Report {
 
 /// A held row of a setup for which it is asked whether an exit is owed.
 pub(super) type Owed = (String, AccountId, PositionKey);
+
+/// What broke off is done again after this long, or it could break off all the
+/// time.
+const BROKEN_WAIT: Duration = Duration::from_secs(5);
 
 pub struct UserLoop {
     pub(super) ctx: Ctx,
@@ -194,12 +198,25 @@ impl UserLoop {
         self.is_ready.load(Ordering::SeqCst)
     }
 
-    /// Runs beside the loop, and tells it when it is over.
-    pub(super) fn aside(&self, work: impl std::future::Future<Output = Report> + Send + 'static) {
-        let report = self.report.clone();
+    /// Runs beside the loop, and tells it when it is over. When the work breaks
+    /// off, `broken` is told a while later: the loop waits for one of them.
+    pub(super) fn aside(
+        &self,
+        broken: Report,
+        work: impl Future<Output = Report> + Send + 'static,
+    ) {
+        let (report, clock) = (self.report.clone(), self.ctx.clock.clone());
         tokio::spawn(async move {
+            let over = match tokio::spawn(work).await {
+                Ok(over) => over,
+                Err(error) => {
+                    tracing::error!(%error, "work beside the loop of a user broke off");
+                    clock.pause(BROKEN_WAIT).await;
+                    broken
+                }
+            };
             // Nobody listens any more when the loop has ended.
-            let _ = report.send(work.await);
+            let _ = report.send(over);
         });
     }
 }

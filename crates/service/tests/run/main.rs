@@ -4,6 +4,7 @@
 mod access;
 mod accounts;
 mod beginning;
+mod breaking;
 #[allow(dead_code)]
 #[path = "../login/browser.rs"]
 mod browser;

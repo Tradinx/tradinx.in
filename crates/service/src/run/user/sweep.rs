@@ -50,7 +50,7 @@ impl UserLoop {
         let ids: Vec<String> = copies.iter().map(|copy| copy.id.clone()).collect();
         self.running.extend(ids.iter().cloned());
         let work = run_copies(&self.ctx, copies);
-        self.aside(async move {
+        self.aside(Report::Over(ids.clone()), async move {
             work.await;
             Report::Over(ids)
         });

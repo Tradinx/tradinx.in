@@ -25,7 +25,11 @@ const POSITIONS: &str = "positions";
 impl UserLoop {
     pub(super) async fn on_event(&mut self, event: Option<FeedEvent>) -> Result<(), StoreError> {
         match event {
-            None => self.feed = None,
+            None => {
+                // It can have broken off without a word.
+                self.not_ready();
+                (self.feed, self.set) = (None, None);
+            }
             Some(FeedEvent::Connected { .. }) => {
                 self.not_ready();
                 self.set = Some(Set::default());

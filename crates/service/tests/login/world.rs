@@ -1,5 +1,6 @@
 //! The service, the fake Cirrus and one time for both of them.
 
+use std::backtrace::Backtrace;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -38,9 +39,55 @@ pub struct Time {
     clock: mongo::Clock,
     steady: Arc<Mutex<Duration>>,
     fake: Arc<FakeCirrus>,
+    /// Names of functions that break off when they ask for the time next, and
+    /// whether they do so each time.
+    traps: Arc<Mutex<Vec<(&'static str, bool)>>>,
 }
 
 impl Time {
+    /// The next time that a function whose path has this in it, or one that it
+    /// has called, asks for the time, it panics. Only for a clock that stands
+    /// still.
+    #[allow(dead_code)]
+    pub fn break_off(&self, function: &'static str) {
+        self.traps.lock().unwrap().push((function, false));
+    }
+
+    /// The same each time.
+    #[allow(dead_code)]
+    pub fn break_off_always(&self, function: &'static str) {
+        self.traps.lock().unwrap().push((function, true));
+    }
+
+    #[allow(dead_code)]
+    pub fn break_nothing_off(&self) {
+        self.traps.lock().unwrap().clear();
+    }
+
+    /// True when it has not panicked yet.
+    #[allow(dead_code)]
+    pub fn is_to_break(&self, function: &str) -> bool {
+        let traps = self.traps.lock().unwrap();
+        traps.iter().any(|(name, _)| *name == function)
+    }
+
+    fn look_at_traps(traps: &Mutex<Vec<(&'static str, bool)>>) {
+        if traps.lock().unwrap().is_empty() {
+            return;
+        }
+        let stack = Backtrace::force_capture().to_string();
+        let mut traps = traps.lock().unwrap();
+        let Some(at) = traps.iter().position(|(name, _)| stack.contains(name)) else {
+            return;
+        };
+        let (name, is_always) = traps[at];
+        if !is_always {
+            traps.remove(at);
+        }
+        drop(traps);
+        panic!("a test breaks off {name}");
+    }
+
     /// Somebody sets the clock of this computer back. No time passes.
     pub fn set_back(&self, seconds: i64) {
         self.clock.advance(-seconds);
@@ -81,10 +128,17 @@ impl Time {
 
     /// The same on a computer whose clock is this many seconds behind.
     pub fn still_and_behind(&self, seconds: i64) -> Clock {
-        let clock = self.clock.clone();
+        let (clock, steady) = (self.clock.clone(), self.steady());
+        let (of_now, of_steady) = (self.traps.clone(), self.traps.clone());
         Clock::new(
-            move || clock.now() - TimeDelta::seconds(seconds),
-            self.steady(),
+            move || {
+                Time::look_at_traps(&of_now);
+                clock.now() - TimeDelta::seconds(seconds)
+            },
+            move || {
+                Time::look_at_traps(&of_steady);
+                steady()
+            },
             |_| tokio::time::sleep(Duration::from_millis(5)),
         )
     }
@@ -155,6 +209,7 @@ impl World {
             clock: db.clock.clone(),
             steady: Arc::default(),
             fake: fake.clone(),
+            traps: Arc::default(),
         };
         let clock = clock(&time);
         let tokens = tokens(db.store.clone(), fake.url(), clock.clone());

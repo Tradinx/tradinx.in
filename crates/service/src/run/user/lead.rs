@@ -160,7 +160,7 @@ impl UserLoop {
         let tick = tick_now(&self.ctx, instrument);
         if tick.is_none() && self.ticks_asked.insert(instrument.clone()) {
             let (ctx, instrument) = (self.ctx.clone(), instrument.clone());
-            self.aside(async move {
+            self.aside(Report::TickAsked(instrument.clone()), async move {
                 until_answered(&ctx, &instrument).await;
                 Report::TickAsked(instrument)
             });

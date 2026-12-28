@@ -161,7 +161,8 @@ impl UserLoop {
         }
         for setup_id in ids {
             let ctx = self.ctx.clone();
-            self.aside(async move {
+            let nothing = Report::LeadRead(setup_id.clone(), Box::default());
+            self.aside(nothing, async move {
                 let read = read_setup(&ctx, &setup_id).await;
                 Report::LeadRead(setup_id, Box::new(read))
             });

@@ -83,7 +83,7 @@ impl UserLoop {
         }
         (self.looked_at_accounts, self.is_looking_at_accounts) = (Some(now), true);
         let ctx = self.ctx.clone();
-        self.aside(async move {
+        self.aside(Report::Accounts(None), async move {
             let cirrus = &ctx.cirrus;
             let read = with_login(&ctx, |token| async move { cirrus.accounts(&token).await });
             let views = read.await.inspect_err(|error| {
