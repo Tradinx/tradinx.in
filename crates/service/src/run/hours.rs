@@ -91,14 +91,15 @@ pub fn is_open(market: Option<&Market>, purpose: Purpose, now: DateTime<Utc>) ->
     }
 }
 
-/// True once the market may have opened on this day, also after it has closed.
+/// True once the market has opened on this day, also after it has closed. When it
+/// is not known which one that is, the latest opening of those possible counts.
 pub fn has_opened(market: Option<&Market>, now: DateTime<Utc>) -> bool {
     let local = local(now);
     if matches!(local.weekday(), Weekday::Sat | Weekday::Sun) {
         return false;
     }
     let mut possible = possible_hours(market, local.date()).into_iter();
-    possible.any(|hours| hours.start <= local.time())
+    possible.all(|hours| hours.start <= local.time())
 }
 
 /// True once the market may have closed on this day.
