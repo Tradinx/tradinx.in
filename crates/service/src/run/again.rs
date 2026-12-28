@@ -33,6 +33,8 @@ impl Restarts {
             self.wait = FIRST_WAIT;
         }
         tokio::select! {
+            // A stop comes first, also when the wait is over too.
+            biased;
             () = stop.cancelled() => return false,
             () = self.clock.pause(self.wait) => {}
         }
