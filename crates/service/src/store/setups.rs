@@ -15,7 +15,8 @@ use super::{all, limited, names, Found, Store, StoreError, Unreadable};
 
 impl Store {
     /// Checks a new setup against the user's other ones and saves it together
-    /// with the list of its accounts.
+    /// with the list of its accounts. It has to be off: only turning on begins the
+    /// book that it needs.
     pub async fn create_setup(&self, user: &str, setup: &Setup) -> Result<(), StoreError> {
         self.save_setup(user, None, setup).await
     }
@@ -176,6 +177,9 @@ impl SaveSetup<'_> {
     async fn check_book(&self, store: &Store, session: &mut ClientSession) -> Result<(), Failure> {
         let after = self.after;
         let Some(before) = self.before else {
+            if after.state != SetupState::Off {
+                return Err(StoreError::NotOff.into());
+            }
             // The book of a deleted setup stays, and it is never used for the
             // orders of another lead.
             let book = store.book_row(self.user, &after.id, session).await?;

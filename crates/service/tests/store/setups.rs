@@ -61,10 +61,10 @@ async fn setups_come_back_equal_and_belong_to_one_user() {
         ..first.clone()
     };
     db.store.create_setup(USER, &second).await.unwrap();
-    db.store.create_setup(USER, &first).await.unwrap();
+    db.add_setup(&first).await;
 
     // Another user may link the same accounts.
-    db.store.create_setup("U2", &of_another).await.unwrap();
+    db.add_setup(&of_another).await;
     let mixed_up = db.store.create_setup("U2", &first).await;
 
     assert_eq!(mixed_up, Err(StoreError::OtherUser));
@@ -122,7 +122,7 @@ async fn deleting_a_setup_frees_its_accounts() {
         ..on.clone()
     };
     let off = setup("S1", "L", &["F"]);
-    db.store.create_setup(USER, &on).await.unwrap();
+    db.add_setup(&on).await;
     for (busy, next) in [(&on, &paused), (&paused, &off)] {
         let refused = db.store.delete_setup(USER, busy, true).await;
         assert_eq!(refused, Err(StoreError::NotOff));
@@ -208,6 +208,15 @@ async fn two_changes_from_the_same_view_never_both_win() {
     }
 }
 
+#[tokio::test]
+async fn a_new_setup_is_off() {
+    let db = TestDb::new("new_is_off").await;
+    let on = db.store.create_setup(USER, &running()).await;
+    assert_eq!(on, Err(StoreError::NotOff));
+    assert_eq!(db.count("setups").await, 0);
+    assert_eq!(db.count("setup_accounts").await, 0);
+}
+
 /// Its book is about the orders of the first one.
 #[tokio::test]
 async fn only_a_setup_that_is_off_gets_another_lead() {
@@ -217,10 +226,7 @@ async fn only_a_setup_that_is_off_gets_another_lead() {
         state,
         ..setup("S1", lead, &["F"])
     };
-    db.store
-        .create_setup(USER, &with("L", SetupState::On))
-        .await
-        .unwrap();
+    db.add_setup(&with("L", SetupState::On)).await;
     let mut before = with("L", SetupState::On);
     for (state, next) in [
         (SetupState::On, SetupState::On),

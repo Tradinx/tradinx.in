@@ -317,7 +317,7 @@ pub async fn turned_on(name: &str) -> (TestDb, Lease, Book) {
     let db = TestDb::new(name).await;
     let lease = db.lease().await;
     let first = empty_book("S1");
-    db.store.create_setup(USER, &running()).await.unwrap();
+    db.add_setup(&running()).await;
     let book = begin_again(&db, &lease, None, &first).await.unwrap();
     (db, lease, book)
 }

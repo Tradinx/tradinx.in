@@ -20,7 +20,7 @@ fn off() -> Setup {
 async fn holding(name: &str) -> (TestDb, Lease) {
     let db = TestDb::new(name).await;
     let lease = db.lease().await;
-    db.store.create_setup(USER, &running()).await.unwrap();
+    db.add_setup(&running()).await;
     let sample = full_book("S1").held.remove(0);
     let held = Held {
         units: 75,
@@ -78,6 +78,12 @@ async fn an_id_with_the_book_of_another_lead_is_not_used_again() {
     let refused = db.store.create_setup(USER, &other).await;
     assert_eq!(refused, Err(StoreError::OtherLead));
     assert_eq!(db.store.setups(USER).await, Ok(Vec::new()));
+    // On at once, it would copy the sale of what is left behind as a new entry.
+    for state in [SetupState::On, SetupState::Paused] {
+        let at_once = Setup { state, ..running() };
+        let refused = db.store.create_setup(USER, &at_once).await;
+        assert_eq!(refused, Err(StoreError::NotOff));
+    }
     assert_eq!(db.store.create_setup(USER, &off()).await, Ok(()));
     // The empty book does not know what the lead has done.
     let turned_on = db.store.change_setup(USER, &off(), &running()).await;

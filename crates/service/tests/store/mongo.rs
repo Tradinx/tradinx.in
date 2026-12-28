@@ -6,14 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, serialize_to_bson, Document};
 use mongodb::{Client, Database};
 use testcontainers::core::{IntoContainerPort, Mount, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{GenericImage, ImageExt};
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard, OnceCell};
 use tradinx::store::{Lease, Store};
-use tradinx_core::Secret;
+use tradinx_core::{Secret, Setup, SetupState};
 
 use crate::samples::now;
 
@@ -154,6 +154,23 @@ impl TestDb {
     pub async fn lease(&self) -> Lease {
         let taken = self.store.take_lease("A", self.clock.now()).await;
         taken.unwrap().expect("the lease is free")
+    }
+
+    /// Saves a new setup in whatever state it is. The store lets none begin as
+    /// on, so the state is written past it.
+    #[allow(dead_code)]
+    pub async fn add_setup(&self, setup: &Setup) {
+        let off = Setup {
+            state: SetupState::Off,
+            ..setup.clone()
+        };
+        self.store.create_setup(&setup.user, &off).await.unwrap();
+        let filter = doc! { "user": &setup.user, "setup_id": &setup.id };
+        let state = serialize_to_bson(&setup.state).unwrap();
+        let change = doc! { "$set": { "setup.state": state } };
+        let rows = self.raw.collection::<Document>("setups");
+        let changed = rows.update_one(filter, change).await.unwrap();
+        assert_eq!(changed.matched_count, 1);
     }
 
     pub async fn count(&self, collection: &str) -> u64 {

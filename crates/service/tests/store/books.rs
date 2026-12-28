@@ -199,7 +199,7 @@ async fn a_book_needs_the_setup_that_was_read() {
         lead: account("M"),
         ..running()
     };
-    db.store.create_setup(USER, &other_lead).await.unwrap();
+    db.add_setup(&other_lead).await;
 
     assert_eq!(begin().await, Err(StoreError::Conflict));
     assert_eq!(db.count("books").await, 0);
