@@ -34,8 +34,11 @@ pub struct Contracts {
 /// nothing: a changed book is written as a whole.
 pub fn book_of_today(book: &Book, contracts: &Contracts, today: NaiveDate) -> Book {
     let last_days = contracts.last_days.iter();
-    let known = last_days.fold(book.clone(), |book, (instrument, last_day)| {
-        with_expiry(&book, instrument, *last_day)
+    // First without what is over by what the book knows. A new last day can be of a
+    // new contract with the same number.
+    let rest = with_expired(book, today);
+    let known = last_days.fold(rest, |book, (instrument, last_day)| {
+        with_expiry(&book, instrument, *last_day, today)
     });
     let held = with_expired(&known, today);
     let started = with_day(&held, contracts, today);
@@ -93,11 +96,10 @@ pub fn prices_that_count(ctx: &Ctx, book: &Book) -> Prices {
 pub fn contracts_of(ctx: &Ctx, book: &Book) -> Contracts {
     let (now, quotes) = (ctx.clock.now(), &ctx.quotes);
     let all = instruments(book);
-    let markets = all.iter().filter_map(|id| {
-        let market = market_seldom(ctx, id)?;
-        Some((id.clone(), market.expiry?.parse().ok()?))
-    });
-    let last_days = markets.chain(quotes.expiries(&all)).collect();
+    let last_days = all
+        .iter()
+        .filter_map(|id| Some((id.clone(), last_day_of(ctx, id)?)));
+    let last_days = last_days.collect();
     let held = || book.held.iter().chain(&book.by_hand);
     let opened = held().map(|row| row.key.instrument.clone());
     let opened = opened.filter(|id| has_opened(market_seldom(ctx, id).as_ref(), now));
@@ -119,6 +121,14 @@ pub fn contracts_of(ctx: &Ctx, book: &Book) -> Contracts {
         opened: opened.collect(),
         multipliers: held().filter_map(factor).collect(),
     }
+}
+
+/// The last day of the contract that has this number now, as far as it is known. An
+/// account can still list an older one.
+pub fn last_day_of(ctx: &Ctx, instrument: &InstrumentId) -> Option<NaiveDate> {
+    let market = market_seldom(ctx, instrument).and_then(|market| market.expiry);
+    let of_market = market.and_then(|day| day.parse().ok());
+    of_market.max(ctx.quotes.expiry(instrument))
 }
 
 /// Those that the lead or a follower holds.
@@ -245,6 +255,30 @@ mod tests {
         assert_eq!((units("I1"), units("I2")), (0, 10));
         assert_eq!((net(&after, "I1"), net(&after, "I2")), (0, 10));
         assert!(is_over(&after, &id("I1")));
+    }
+
+    /// The service was down from the last day of I1 until its number was used
+    /// again.
+    #[test]
+    fn units_of_an_old_contract_do_not_go_on_as_those_of_a_new_one() {
+        let old = with_expiry(&book(), &id("I1"), friday(), friday());
+        let contracts = Contracts {
+            last_days: vec![(id("I1"), monday() + Days::new(7))],
+            ..known()
+        };
+        let after = book_of_today(&old, &contracts, monday());
+        assert_eq!((net(&after, "I1"), net(&after, "I2")), (0, 10));
+    }
+
+    /// The service still knows it, because it runs for so long.
+    #[test]
+    fn the_last_day_of_an_older_contract_takes_nothing_away() {
+        let long_ago = friday() - Days::new(10);
+        let contracts = Contracts {
+            last_days: vec![(id("I1"), long_ago)],
+            ..known()
+        };
+        assert_eq!(book_of_today(&book(), &contracts, friday()), book());
     }
 
     #[test]

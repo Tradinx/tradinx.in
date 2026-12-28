@@ -2,7 +2,7 @@
 //! before, and the last day. It is kept in memory only, and over the night: a
 //! position whose close does not come counts from its last price.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -106,14 +106,9 @@ impl Quotes {
             .collect()
     }
 
-    /// The last days of these contracts, as far as they are known.
-    pub fn expiries(&self, of: &BTreeSet<InstrumentId>) -> Vec<(InstrumentId, NaiveDate)> {
-        let inner = self.inner();
-        let known = of.iter().filter_map(|id| {
-            let last_day = inner.expiries.get(id)?;
-            Some((id.clone(), *last_day))
-        });
-        known.collect()
+    /// The last day of this contract, as far as it is known.
+    pub fn expiry(&self, of: &InstrumentId) -> Option<NaiveDate> {
+        self.inner().expiries.get(of).copied()
     }
 }
 
@@ -259,8 +254,8 @@ mod tests {
         // A row that does not say it takes nothing away.
         quotes.take(&[ends(None)], friday());
 
-        let of = [id("I1"), id("I2"), id("I3")].into();
         let last_day = "2027-01-28".parse().unwrap();
-        assert_eq!(quotes.expiries(&of), [(id("I1"), last_day)]);
+        assert_eq!(quotes.expiry(&id("I1")), Some(last_day));
+        assert_eq!(quotes.expiry(&id("I2")), None);
     }
 }

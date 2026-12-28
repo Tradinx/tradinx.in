@@ -81,6 +81,27 @@ async fn an_instrument_is_read_once_for_all_followers_and_fills() {
 }
 
 /// Cirrus does not know the instrument, and takes its time to say so.
+/// On Monday the number of a contract that ended on Friday can be of a new one.
+/// When it is not, nobody asks again with every order.
+#[tokio::test]
+async fn an_instrument_is_read_again_once_its_last_day_is_over() {
+    let mut desk = desk_at("lookup_over", 0, MARKET_WAIT).await;
+    desk.fake().change_instrument(INSTRUMENT, |found| {
+        found.expiry = Some("2027-01-15".into());
+    });
+    for (number, lookups) in [("1", 1), ("2", 1)] {
+        let copies = desk.lead(number, Side::Buy, 75).await;
+        send_in_time(&desk, &copies).await;
+        assert_eq!(desk.lookups(), lookups);
+    }
+    desk.jump(3 * 24 * 3600).await;
+    for number in ["3", "4"] {
+        let copies = desk.lead(number, Side::Buy, 75).await;
+        send_in_time(&desk, &copies).await;
+        assert_eq!(desk.lookups(), 2);
+    }
+}
+
 #[tokio::test]
 async fn sends_that_wait_together_share_a_failure() {
     let desk = desk_at("shared_failure", 0, LONGEST_WAIT).await;

@@ -1,10 +1,12 @@
-//! On which market an instrument is, and in which steps its price moves. Cirrus is asked once per instrument, and
-//! everybody who needs it at the same time waits for the same answer.
+//! On which market an instrument is, and in which steps its price moves. Cirrus
+//! is asked once per instrument, and everybody who needs it at the same time
+//! waits for the same answer.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use tokio::sync::watch;
 use tokio::time::{timeout_at, Instant};
@@ -13,6 +15,7 @@ use tradinx_core::InstrumentId;
 use super::hours::{is_open, Market, Purpose};
 use super::login::with_login;
 use super::Ctx;
+use crate::india;
 
 const MOST_LOOKUPS: u32 = 3;
 /// Between two questions about an instrument that nobody waits for.
@@ -25,9 +28,18 @@ struct Found {
     tick: Decimal,
 }
 
+impl Found {
+    /// The contract has ended, so this can be of another one by now.
+    fn is_over(&self, today: NaiveDate) -> bool {
+        let last_day = self.market.expiry.as_deref().map(str::parse::<NaiveDate>);
+        last_day.is_some_and(|last_day| last_day.is_ok_and(|last_day| last_day < today))
+    }
+}
+
 #[derive(Clone)]
 enum Answer {
-    Known(Found),
+    /// With the steady time of the answer.
+    Known(Found, Duration),
     /// With the steady time of the failure.
     Failed(Duration),
 }
@@ -40,7 +52,8 @@ struct Lookup {
     answer: watch::Receiver<Option<Answer>>,
 }
 
-/// Kept in memory only. An instrument never changes its market.
+/// Kept in memory only. An instrument never changes its market, but a broker gives
+/// the number of a contract that is over to a new one.
 #[derive(Default)]
 pub struct Markets(Mutex<BTreeMap<InstrumentId, Lookup>>);
 
@@ -49,8 +62,9 @@ impl Markets {
     /// when the last one failed at least `retry` ago.
     fn lookup(&self, ctx: &Ctx, instrument: &InstrumentId, retry: Duration) -> Lookup {
         let mut lookups = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let times = (ctx.clock.steady(), india::day(ctx.clock.now()));
         let last = lookups.get(instrument);
-        if let Some(last) = last.filter(|last| last.is_of_use(ctx.clock.steady(), retry)) {
+        if let Some(last) = last.filter(|last| last.is_of_use(times, retry)) {
             return last.clone();
         }
         let new = Lookup::begin(ctx, instrument);
@@ -73,10 +87,12 @@ impl Lookup {
         }
     }
 
-    fn is_of_use(&self, now: Duration, retry: Duration) -> bool {
-        match *self.answer.borrow() {
-            Some(Answer::Known(_)) => true,
-            Some(Answer::Failed(at)) => now.saturating_sub(at) < retry,
+    fn is_of_use(&self, (now, today): (Duration, NaiveDate), retry: Duration) -> bool {
+        match &*self.answer.borrow() {
+            Some(Answer::Known(found, at)) => {
+                !found.is_over(today) || now.saturating_sub(*at) < SELDOM
+            }
+            Some(Answer::Failed(at)) => now.saturating_sub(*at) < retry,
             // Without a sender it broke off, and no answer comes.
             None => self.answer.has_changed().is_ok(),
         }
@@ -100,7 +116,7 @@ impl Lookup {
 
 fn market_in(answer: Option<&Answer>) -> Option<Market> {
     match answer {
-        Some(Answer::Known(found)) => Some(found.market.clone()),
+        Some(Answer::Known(found, _)) => Some(found.market.clone()),
         Some(Answer::Failed(_)) | None => None,
     }
 }
@@ -113,7 +129,7 @@ pub fn tick_now(ctx: &Ctx, instrument: &InstrumentId) -> Option<Decimal> {
         .lookup(ctx, instrument, ctx.timings.market_retry);
     let answer = lookup.answer.borrow();
     match answer.as_ref() {
-        Some(Answer::Known(found)) => Some(found.tick),
+        Some(Answer::Known(found, _)) => Some(found.tick),
         Some(Answer::Failed(_)) | None => None,
     }
 }
@@ -188,10 +204,11 @@ async fn look_up(ctx: &Ctx, instrument: &InstrumentId) -> Answer {
     match with_login(ctx, call).await {
         Ok(row) => {
             let tick = row.tick_size.filter(|tick| *tick > Decimal::ZERO);
-            Answer::Known(Found {
+            let found = Found {
                 tick: tick.unwrap_or(Decimal::ZERO),
                 market: Market::from(row),
-            })
+            };
+            Answer::Known(found, ctx.clock.steady())
         }
         Err(error) => {
             tracing::warn!(instrument = instrument.0, %error, "a market is not known");

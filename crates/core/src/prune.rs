@@ -18,7 +18,8 @@ const DAYS_REMEMBERED: Days = Days::new(7);
 /// older than a week.
 ///
 /// The day of a lead order is the one its ID starts with. One without a day
-/// stays.
+/// stays. So do the last days of all contracts: a new contract can get the number
+/// of an old one at any time, and must not end with it.
 pub fn prune(book: &Book, today: NaiveDate) -> Book {
     let named = named_orders(book);
     let is_old = |id: &str| day_of(id).is_some_and(|day| day < today - DAYS_REMEMBERED);
@@ -36,10 +37,7 @@ pub fn prune(book: &Book, today: NaiveDate) -> Book {
     // An order can still be corrected after its end, so its plans stay as long.
     let planned = book.planned.iter();
     let planned = planned.filter(|row| is_remembered(&row.order_id));
-    let expiries = book.expiries.iter();
-    let expiries = expiries.filter(|row| row.last_day >= today - DAYS_REMEMBERED);
     Book {
-        expiries: expiries.cloned().collect(),
         lead_orders: orders.collect(),
         lead_net: with_units(book),
         planned: planned.cloned().collect(),
@@ -49,7 +47,8 @@ pub fn prune(book: &Book, today: NaiveDate) -> Book {
     }
 }
 
-fn day_of(order_id: &str) -> Option<NaiveDate> {
+/// The day that the ID of an order starts with.
+pub(crate) fn day_of(order_id: &str) -> Option<NaiveDate> {
     let (day, _) = order_id.split_once('-')?;
     NaiveDate::parse_from_str(day, "%Y%m%d").ok()
 }

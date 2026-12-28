@@ -72,7 +72,7 @@ async fn an_order_of_a_contract_that_is_over_was_not_too_much() {
     let (room, lost) = filled_unseen("gone_expired", 0).await;
     let book = room.desk.book().await;
     let today = book.held[0].day;
-    let known = with_expiry(&book, &key(INSTRUMENT).instrument, today);
+    let known = with_expiry(&book, &key(INSTRUMENT).instrument, today, today);
     let over = with_expired(&known, today + Days::new(1));
     assert_eq!(over.lead_net, []);
     aside::save(&room, book.version, over, Vec::new()).await;

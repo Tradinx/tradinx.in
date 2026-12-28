@@ -5,6 +5,7 @@ use rust_decimal::Decimal;
 
 use crate::book::{Book, Expiry, Held};
 use crate::gone::on_units_gone;
+use crate::prune::day_of;
 use crate::types::{AccountId, InstrumentId};
 
 /// The contract is over: nobody holds it any more, neither the lead nor a
@@ -93,11 +94,20 @@ impl Held {
 }
 
 /// Remembers the last day of a contract. One that is before the day that is
-/// known already is of an older contract with the same number.
-pub fn with_expiry(book: &Book, instrument: &InstrumentId, last_day: NaiveDate) -> Book {
+/// known already is of an older contract with the same number. So is one that was
+/// over before anything of the contract was held.
+pub fn with_expiry(
+    book: &Book,
+    instrument: &InstrumentId,
+    last_day: NaiveDate,
+    today: NaiveDate,
+) -> Book {
     let is_it = |row: &&Expiry| row.instrument == *instrument;
     let mut known = book.expiries.iter().filter(is_it);
     if known.any(|row| row.last_day >= last_day) {
+        return book.clone();
+    }
+    if last_day < today && !was_held_by(book, instrument, last_day) {
         return book.clone();
     }
     let new = Expiry {
@@ -110,6 +120,31 @@ pub fn with_expiry(book: &Book, instrument: &InstrumentId, last_day: NaiveDate) 
         expiries: others.cloned().chain([new]).collect(),
         ..book.clone()
     }
+}
+
+/// True when the units of a contract are known to be from this day or an earlier
+/// one. Nobody can have bought after its last day, so units from after it belong
+/// to a new contract with the same number.
+fn was_held_by(book: &Book, instrument: &InstrumentId, last_day: NaiveDate) -> bool {
+    let mut rows = book.held.iter().chain(&book.by_hand);
+    let days = days_of(book, instrument);
+    let is_from_then = |row: &Held| {
+        let is_it = row.key.instrument == *instrument;
+        is_it && row.units != 0 && row.day <= last_day
+    };
+    let has_some = days.iter().any(|day| *day <= last_day) || rows.any(is_from_then);
+    has_some && days.iter().all(|day| *day <= last_day)
+}
+
+/// The days of the lead's orders that something held of this contract is from.
+fn days_of(book: &Book, instrument: &InstrumentId) -> Vec<NaiveDate> {
+    let layers = book.lead_layers.iter();
+    let layers = layers.filter(|layer| layer.key.instrument == *instrument);
+    let layers = layers.map(|layer| &layer.order_id);
+    let rows = book.held.iter().chain(&book.by_hand);
+    let rows = rows.filter(|row| row.key.instrument == *instrument);
+    let shares = rows.flat_map(|row| &row.shares).map(|(id, _)| id);
+    layers.chain(shares).filter_map(|id| day_of(id)).collect()
 }
 
 /// The book without the contracts whose last day is over, see `on_expired`.
@@ -132,7 +167,20 @@ pub fn with_expired(book: &Book, today: NaiveDate) -> Book {
 
 /// True for a contract that `with_expired` has taken out. A broker can go on
 /// listing it for some days.
+///
+/// It can give the number to a new contract too. So this is false again as soon as
+/// something is held that was bought after the last day, also while nobody knows
+/// the last day of the new one.
 pub fn is_over(book: &Book, instrument: &InstrumentId) -> bool {
     let mut known = book.expiries.iter();
-    known.any(|row| row.is_over && row.instrument == *instrument)
+    let known = known.find(|row| row.is_over && row.instrument == *instrument);
+    known.is_some_and(|row| !has_new(book, row))
+}
+
+fn has_new(book: &Book, old: &Expiry) -> bool {
+    let days = days_of(book, &old.instrument);
+    // Nothing of the old one was left here, and a late fill of it never comes here.
+    let mut by_hand = book.by_hand.iter();
+    let has_by_hand = by_hand.any(|row| row.units != 0 && row.key.instrument == old.instrument);
+    has_by_hand || days.iter().any(|day| *day > old.last_day)
 }

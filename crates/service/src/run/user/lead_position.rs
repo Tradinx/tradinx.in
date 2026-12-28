@@ -12,6 +12,7 @@ use tradinx_core::{
 
 use super::state::UserLoop;
 use super::texts;
+use super::today::last_day_of;
 use crate::alerts::{Alert, AlertKind, SavedAlert, Solved};
 use crate::india;
 use crate::store::{Found, StoreError};
@@ -65,10 +66,11 @@ impl UserLoop {
             return Ok(());
         };
         let is_counted = self.is_counted(setup, &book);
+        let goes_on = |id: &InstrumentId| last_day_of(&self.ctx, id) >= Some(today);
         let differs = match (is_counted, self.nets_of_lead(setup)) {
             // It copies nothing any more, so it has nothing to say.
             (false, _) => Vec::new(),
-            (true, Some(nets)) => differences(&book, &nets),
+            (true, Some(nets)) => differences(&book, &nets, goes_on),
             // Nobody knows it now, and what was told stays.
             (true, None) => return Ok(()),
         };
@@ -150,16 +152,25 @@ fn since(before: &Differs, place: &(String, PositionKey), row: &LeadDiffers) -> 
     (same == row).then_some(*since)
 }
 
-/// A broker can go on listing a contract that is over.
-fn differences(book: &Book, nets: &[(PositionKey, i64)]) -> Vec<LeadDiffers> {
+/// A broker can go on listing a contract that is over. `goes_on` is true for one
+/// whose last day is known and still to come. When the book has an older one that
+/// is over, the number was used again.
+fn differences(
+    book: &Book,
+    nets: &[(PositionKey, i64)],
+    goes_on: impl Fn(&InstrumentId) -> bool,
+) -> Vec<LeadDiffers> {
     let differs = lead_differs(book, nets).into_iter();
+    let is_listed = |id: &InstrumentId| !is_over(book, id) || goes_on(id);
     differs
-        .filter(|row| !is_over(book, &row.key.instrument))
+        .filter(|row| is_listed(&row.key.instrument))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use tradinx_core::Expiry;
+
     use super::*;
     use crate::samples::key;
 
@@ -169,6 +180,22 @@ mod tests {
             expected: 75,
             held,
         }
+    }
+
+    /// The lead has bought it with an order that nobody can use.
+    #[test]
+    fn a_new_contract_with_an_old_number_is_not_over() {
+        let old = Expiry {
+            instrument: key("I1").instrument,
+            last_day: "2027-01-15".parse().unwrap(),
+            is_over: true,
+        };
+        let book = Book {
+            expiries: vec![old],
+            ..Book::begin("S1", &[], &[])
+        };
+        let seen = |goes_on: bool| differences(&book, &[(key("I1"), 75)], |_| goes_on).len();
+        assert_eq!((seen(false), seen(true)), (0, 1));
     }
 
     #[test]

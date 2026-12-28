@@ -2,8 +2,8 @@
 
 use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
-use tradinx_core::{FollowerState, Side};
-use tradinx_fake_cirrus::Behaviour;
+use tradinx_core::{CopyKind, FollowerState, Side};
+use tradinx_fake_cirrus::{Behaviour, FakeInstrument};
 
 use crate::house::*;
 use crate::world::{DAY, HOUR, MINUTE};
@@ -45,6 +45,49 @@ async fn a_new_day_makes_no_fills() {
     house.lead(Side::Sell, 75);
     house.until_held("F1", 0).await;
     assert_eq!(house.copies("F1").await.len(), 2);
+}
+
+/// Nine days later the number belongs to a new contract, and the service has run all
+/// the time. The old last day is heard once more after the units are bought.
+#[tokio::test]
+async fn a_new_contract_with_the_number_of_an_old_one_is_copied() {
+    let (house, _service) = House::at_night("number_again", &["F1"]).await;
+    let ends = |day: &str| {
+        let day = Some(day.to_string());
+        let change = |found: &mut FakeInstrument| found.expiry = day;
+        house.fake().change_instrument(INSTRUMENT, change);
+    };
+    ends("2027-01-15");
+    house.lead(Side::Buy, 75);
+    house.until_held("F1", 75).await;
+    house.until_tomorrow().await;
+    for account in ["L1", "F1"] {
+        let fake = house.fake();
+        fake.change_position(account, INSTRUMENT, key(INSTRUMENT).product, -75);
+    }
+    house.until_held("F1", 0).await;
+    house.world.time.pass(9 * DAY + 10 * HOUR);
+    house.new_stream().await;
+    house.looked_at().await;
+    let sent = house.sends();
+
+    house.lead(Side::Buy, 75);
+
+    house.until_held("F1", 75).await;
+    house.looked_at().await;
+    let nets = house.book().await.unwrap().lead_net;
+    assert_eq!(
+        (house.held("F1").await, nets),
+        (75, vec![(key(INSTRUMENT), 75)])
+    );
+    ends("2027-02-26");
+    house.new_stream().await;
+    house.looked_at().await;
+    house.lead(Side::Sell, 75);
+    house.until_held("F1", 0).await;
+    assert_eq!(house.sends(), sent + 2);
+    let last = house.copies("F1").await.pop().unwrap();
+    assert!(matches!(last.kind, CopyKind::Exit { .. }));
 }
 
 #[tokio::test]

@@ -6,9 +6,9 @@ use chrono::{DateTime, Days, NaiveDate, Utc};
 use mongodb::bson::serialize_to_vec;
 use rust_decimal::Decimal;
 use tradinx_core::{
-    on_copy_ended, on_copy_filled, on_lead_order, plan_exit, prune, start_day, AccountId, Book,
-    Conditions, Copy, CopyKind, Follower, InstrumentId, LeadOrder, OrderState, PositionKey,
-    Product, Seen, Segment, Setup, SetupState, Side, Size,
+    on_copy_ended, on_copy_filled, on_lead_order, plan_exit, prune, start_day, with_expired,
+    with_expiry, AccountId, Book, Conditions, Copy, CopyKind, Follower, InstrumentId, LeadOrder,
+    OrderState, PositionKey, Product, Seen, Segment, Setup, SetupState, Side, Size,
 };
 
 /// Far below the 15 MiB that the database layer takes.
@@ -115,6 +115,26 @@ fn after_a_week_a_book_grows_only_by_what_stays_open() {
         "{growth:?}"
     );
     assert!(growth[0] > 10_000, "{growth:?}");
+}
+
+/// Those that are over stay for ever. 40 a week is a lead that trades options on
+/// every day.
+#[test]
+fn a_year_of_weekly_contracts_adds_little() {
+    let start = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+    let mut book = Book::begin("S1", &[], &[]);
+    let empty = serialize_to_vec(&book).unwrap().len();
+    for contract in 0..52 * 40 {
+        let last_day = start + Days::new(contract / 40 * 7);
+        let instrument = InstrumentId(format!("NSE_FO_{contract:06}"));
+        let known = with_expiry(&book, &instrument, last_day, last_day);
+        let morning = last_day + Days::new(1);
+        book = prune(&with_expired(&known, morning), morning);
+    }
+    let bytes = serialize_to_vec(&book).unwrap().len() - empty;
+    println!("{} contracts take {bytes} bytes", book.expiries.len());
+    assert_eq!(book.expiries.len(), 52 * 40);
+    assert!(bytes < 250_000, "{bytes}");
 }
 
 #[test]
