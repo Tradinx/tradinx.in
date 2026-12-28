@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{Days as Later, NaiveDate};
 use rust_decimal::Decimal;
 use tradinx_core::{
-    day_pnls, kept_today, resume, stop_for_loss, AccountId, Book, FollowerState, Held, Setup,
-    SetupState, Step,
+    day_pnls, kept_today, prune, resume, stop_for_loss, AccountId, Book, FollowerState, Held,
+    Setup, SetupState, Step,
 };
 
 use super::super::quotes::Prices;
@@ -36,6 +36,8 @@ pub struct Daily {
     /// On which day the whole order book of an account was heard last.
     pub heard_on: BTreeMap<AccountId, NaiveDate>,
     pub differs: Differs,
+    /// On which day the book of a setup was pruned last.
+    pruned_on: BTreeMap<String, NaiveDate>,
 }
 
 impl Daily {
@@ -231,6 +233,12 @@ impl UserLoop {
         let book = self.daily.book(&setup.id).cloned();
         if let Some(before) = book.filter(|book| self.is_counted(setup, book)) {
             let book = book_of_today(&before, &contracts_of(&self.ctx, &before), today);
+            // Not more often: every exit of the lead leaves something to take
+            // out, and then the next order would wait for one more write.
+            let book = match self.daily.pruned_on.get(&setup.id) == Some(&today) {
+                true => book,
+                false => prune(&book, today),
+            };
             if book != before {
                 let step = Step {
                     book: book.clone(),
@@ -240,6 +248,7 @@ impl UserLoop {
                 };
                 self.ctx.save_step(setup, before.version, &step).await?;
             }
+            self.daily.pruned_on.insert(setup.id.clone(), today);
             self.look_at_losses(setup, &book, today).await?;
         }
         self.pause_stopped(setup, alerts, today).await

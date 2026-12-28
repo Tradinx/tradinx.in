@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use tradinx_core::{
-    prune, start_day, with_closes, with_expired, with_expiry, with_multiplier, AccountId, Book,
-    Held, InstrumentId,
+    start_day, with_closes, with_expired, with_expiry, with_multiplier, AccountId, Book, Held,
+    InstrumentId,
 };
 
 use super::super::hours::has_opened;
@@ -29,7 +29,8 @@ pub struct Contracts {
     pub multipliers: Vec<(AccountId, InstrumentId, Decimal)>,
 }
 
-/// Whatever has filled must be counted before.
+/// Whatever has filled must be counted before. It changes little, and mostly
+/// nothing: a changed book is written as a whole.
 pub fn book_of_today(book: &Book, contracts: &Contracts, today: NaiveDate) -> Book {
     let last_days = contracts.last_days.iter();
     let known = last_days.fold(book.clone(), |book, (instrument, last_day)| {
@@ -38,7 +39,7 @@ pub fn book_of_today(book: &Book, contracts: &Contracts, today: NaiveDate) -> Bo
     let held = with_expired(&known, today);
     let started = start_day(&held, &contracts.closes, &contracts.last_prices, today);
     let factors = contracts.multipliers.iter();
-    let priced = factors.fold(prune(&started, today), |book, (account, id, factor)| {
+    let priced = factors.fold(started, |book, (account, id, factor)| {
         with_multiplier(&book, account, id, *factor)
     });
     with_closes(&priced, &contracts.closes, &contracts.opened)
@@ -194,20 +195,6 @@ mod tests {
         let factors: Vec<Decimal> = after.held.iter().map(|row| row.multiplier).collect();
         assert_eq!(factors, [dec!(100), dec!(1)]);
         assert_eq!(result(&after, &known(), friday()), dec!(-7070));
-    }
-
-    #[test]
-    fn what_no_later_step_needs_is_dropped() {
-        let empty = Held {
-            units: 0,
-            ..row("I1")
-        };
-        let book = Book {
-            held: vec![empty, row("I2")],
-            ..book()
-        };
-        assert_eq!(book_of_today(&book, &known(), friday()).held.len(), 2);
-        assert_eq!(book_of_today(&book, &known(), monday()).held.len(), 1);
     }
 
     /// It is worked out every second, and only a change is saved.

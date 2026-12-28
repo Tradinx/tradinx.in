@@ -189,3 +189,29 @@ async fn a_contract_is_not_over_while_a_sale_of_the_lead_is_not_saved() {
     let sold = sold.iter().filter(|copy| copy.side == Side::Sell);
     assert_eq!(sold.count(), 0);
 }
+
+/// A write of the whole book takes long, and it holds up what comes next. What
+/// is over is taken out once a day, and not after every order.
+#[tokio::test]
+async fn a_look_does_not_write_the_book_after_an_exit() {
+    let (house, _service) = House::holding("no_writes", &["F1"], 75).await;
+    house.looked_at().await;
+    house.lead(Side::Sell, 75);
+    house.until_held("F1", 0).await;
+    let closed = house.book().await.unwrap();
+    assert_eq!(closed.lead_net, [(key(INSTRUMENT), 0)]);
+    house.looked_at().await;
+    assert_eq!(house.book().await.unwrap(), closed);
+}
+
+#[tokio::test]
+async fn what_is_over_is_taken_out_the_next_day() {
+    let (house, _service) = House::at_night("tidy", &["F1"]).await;
+    house.lead(Side::Buy, 75);
+    house.until_held("F1", 75).await;
+    house.lead(Side::Sell, 75);
+    house.until_held("F1", 0).await;
+    house.until_tomorrow().await;
+    let book = house.book().await.unwrap();
+    assert_eq!((book.lead_net, book.held), (vec![], vec![]));
+}
