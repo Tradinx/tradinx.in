@@ -303,3 +303,66 @@ async fn an_entry_that_rests_is_followed_without_the_feed() {
     assert!(matches!(entry.kind, CopyKind::Entry { limit: Some(_) }));
     assert_eq!(house.held("F1").await, 0);
 }
+
+/// The whole order book of the lead comes outside a set, without the times of
+/// the broker or with them.
+async fn after_ten_minutes(name: &str, has_time: bool) -> House {
+    let house = House::new(name, &["F1"]).await;
+    let service = house.start().await;
+    in_charge(&service).await;
+    house.turn_on(&service, "S1").await;
+    house.change_account("L1", |row| row.status = "login_required");
+    house.new_stream().await;
+    house.looked_at().await;
+    // Only the order book tells them.
+    house.fake().hold_updates(true);
+    house.lead(Side::Buy, 75);
+    house.pass(600).await;
+    house.lead_of("L1", OTHER, Side::Buy, 75);
+    let rows = house.orders_of("L1").into_iter().map(|order| {
+        let row = house.fake().order_row(&order.order_tag);
+        let mut row: serde_json::Value = serde_json::from_str(&row).unwrap();
+        if !has_time {
+            row["broker_updated_at"] = serde_json::Value::Null;
+        }
+        row
+    });
+    let rows: Vec<_> = rows.collect();
+    let message = json!({
+        "type": "portfolio", "account": "L1", "kind": "orders", "data": rows,
+    });
+    house.fake().send_message(USER, &message.to_string());
+    house
+        .until("the orders are not counted", || async {
+            house.entries("F1").await.len() == 2
+        })
+        .await;
+    house
+        .pass_until("copies are open", || async {
+            house.open_copies().await.is_empty()
+        })
+        .await;
+    service.stop().await;
+    house
+}
+
+/// Nobody knows how old these fills are.
+#[tokio::test]
+async fn a_whole_order_book_without_times_is_not_live() {
+    let house = after_ten_minutes("whole_no_time", false).await;
+    for entry in house.entries("F1").await {
+        let why = (entry.state, entry.reason);
+        assert_eq!(why, (CopyState::Skipped, Some(SkipReason::TooLate)));
+    }
+    assert!(house.orders_of("F1").is_empty());
+}
+
+#[tokio::test]
+async fn a_new_fill_of_a_whole_order_book_is_copied() {
+    let house = after_ten_minutes("whole_time", true).await;
+    let entries = house.entries("F1").await;
+    let of = |name: &str| entries.iter().find(|copy| copy.key == key(name)).unwrap();
+    assert_eq!(of(INSTRUMENT).reason, Some(SkipReason::TooLate));
+    assert_eq!(of(OTHER).state, CopyState::Copied);
+    assert_eq!(house.orders_of("F1").len(), 1);
+}

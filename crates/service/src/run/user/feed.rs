@@ -123,7 +123,8 @@ impl UserLoop {
         Ok(())
     }
 
-    /// A whole order book outside a set.
+    /// A whole order book outside a set. Its fills can be old, so without a time
+    /// of the broker none of them counts as one of now.
     async fn on_orders(
         &mut self,
         account: &AccountId,
@@ -131,7 +132,7 @@ impl UserLoop {
     ) -> Result<(), StoreError> {
         self.hear(account, orders);
         take_orders(&self.ctx, account, orders, true).await;
-        self.on_lead_rows(account, &oldest_first(orders), Seen::Live)
+        self.on_lead_rows(account, &oldest_first(orders), Seen::AfterReconnect)
             .await
     }
 
