@@ -1,5 +1,6 @@
 mod common;
 
+use chrono::TimeDelta;
 use common::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -230,6 +231,31 @@ fn limits_do_not_stop_an_exit() {
     );
     assert_eq!(ids(&step), ["L:A:3:F:exit"]);
     assert_eq!(held_by_f(&settle_all(&step)), 0);
+}
+
+/// Up to a minute ahead is a clock that is a little off.
+#[test]
+fn a_fill_with_a_time_far_ahead_is_only_exited() {
+    let setup = setup(&[f(times(dec!(1)))]);
+    let given = |book: &Book, order: LeadOrder, ahead, seen| {
+        let update = LeadOrder {
+            broker_updated_at: Some(now() + TimeDelta::seconds(ahead)),
+            ..order
+        };
+        let conditions = conditions(&setup);
+        on_lead_order(book, &setup, &update, dec!(0), OWN_APP, seen, &conditions)
+    };
+    for seen in [Seen::Live, Seen::AfterReconnect] {
+        let entry = |ahead| given(&lead_holds(0), order("A", Buy, 1), ahead, seen);
+        let why = |step: Step| (step.copies[0].state, step.copies[0].reason);
+        assert_eq!(why(entry(60)), (CopyState::Pending, None));
+        let too_late = (CopyState::Skipped, Some(SkipReason::TooLate));
+        assert_eq!(why(entry(61)), too_late);
+
+        let exit = given(&long(3), order("A", Sell, 3), 19_800, seen);
+        assert_eq!(ids(&exit), ["L:A:3:F:exit"]);
+        assert_eq!(held_by_f(&settle_all(&exit)), 0);
+    }
 }
 
 #[test]

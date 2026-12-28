@@ -313,6 +313,22 @@ fn after_reconnect_the_broker_time_is_used_up_to_now() {
     }
 }
 
+/// Some brokers have sent times that were 5.5 hours ahead. A fill with such a
+/// time can be of any moment.
+#[test]
+fn a_broker_time_far_ahead_is_not_a_time() {
+    for seen in [Seen::Live, Seen::AfterReconnect] {
+        for (ahead, expected) in [(60, Some(now())), (61, None), (19_800, None)] {
+            let update = LeadOrder {
+                broker_updated_at: Some(now() + TimeDelta::seconds(ahead)),
+                ..order("A1", Buy, 50, "100")
+            };
+            let (_, fill) = see_as(&empty(), &update, seen);
+            assert_eq!(fill.unwrap().at, expected, "{seen:?}, {ahead}");
+        }
+    }
+}
+
 #[test]
 fn after_reconnect_without_broker_time_is_unknown() {
     let (_, fill) = see_as(&empty(), &order("A1", Buy, 50, "100"), Seen::AfterReconnect);

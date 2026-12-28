@@ -1,6 +1,6 @@
 //! Turns order updates of the lead into fills.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +10,8 @@ use crate::types::{AccountId, PositionKey, Side};
 
 /// Start of the client tag on orders that TradinX places.
 const OWN_TAG_PREFIX: &str = "tdx-";
+/// The clock of a broker can be ahead of ours by this much.
+const CLOCKS_DIFFER: TimeDelta = TimeDelta::seconds(60);
 
 /// How an update reached us.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -154,14 +156,17 @@ pub(crate) fn split(net: i64, side: Side, units: i64) -> (i64, i64) {
     (closes, units - closes)
 }
 
+/// None when it is not known. A time that is far ahead says nothing: some
+/// brokers have sent such times for fills of any age.
 fn fill_time(
     broker: Option<DateTime<Utc>>,
     seen: Seen,
     now: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
-    let capped = broker.map(|at| at.min(now));
-    match seen {
-        Seen::Live => Some(capped.unwrap_or(now)),
-        Seen::AfterReconnect => capped,
+    match (broker, seen) {
+        (Some(at), _) if at > now + CLOCKS_DIFFER => None,
+        (Some(at), _) => Some(at.min(now)),
+        (None, Seen::Live) => Some(now),
+        (None, Seen::AfterReconnect) => None,
     }
 }
