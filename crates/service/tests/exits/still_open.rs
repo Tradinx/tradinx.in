@@ -15,7 +15,7 @@ use crate::lost::FORGOTTEN;
 use crate::room::*;
 
 /// Only said when no book has counted the units.
-const SELLS_AS_MANY_AGAIN: &str = "the next exit can sell as many again";
+pub const SELLS_AS_MANY_AGAIN: &str = "the next exit can sell as many again";
 
 pub fn refuse_cancels(room: &Room) {
     let reason = "broker_rejected";

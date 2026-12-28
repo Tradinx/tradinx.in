@@ -53,8 +53,12 @@ pub fn unheard(before: &Copy, orders: &[OrderData], now: DateTime<Utc>) -> Optio
 }
 
 /// The day of these orders is over, and nobody has heard how they ended. They
-/// may have closed what `book` holds, which stays as it is.
-pub fn ended_unheard(before: &Copy, book: &Book) -> (Copy, AlertChanges) {
+/// may have closed what `book` holds, which stays as it is. What is known to
+/// have closed too much still counts as held when the exit is of an earlier book.
+pub fn ended_unheard(
+    before: &Copy,
+    (book, is_of_this_book): (&Book, bool),
+) -> (Copy, AlertChanges) {
     let after = Copy {
         still_open: over(&before.still_open),
         ..before.clone()
@@ -67,7 +71,7 @@ pub fn ended_unheard(before: &Copy, book: &Book) -> (Copy, AlertChanges) {
     let too_many = TooMany {
         certain: before.closed_too_many,
         maybe: maybe_too_many(before, units, held),
-        are_uncounted: false,
+        are_uncounted: !is_of_this_book,
     };
     let maybe = (units > 0).then(|| too_much(&after, too_many));
     let raised = alerts.raised.into_iter().chain(maybe).collect();

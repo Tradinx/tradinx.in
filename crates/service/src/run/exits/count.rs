@@ -89,7 +89,8 @@ async fn count_once(
 /// All that is known of its orders is counted, and their day is over.
 async fn end_unheard(ctx: &Ctx, copy: &Copy) -> Result<Copy, StoreError> {
     let book = book_of(ctx, copy).await?;
-    let (after, alerts) = ended_unheard(copy, &book);
+    let is_of_this_book = ctx.store.is_of_current_book(&ctx.user, copy).await?;
+    let (after, alerts) = ended_unheard(copy, (&book, is_of_this_book));
     let change = CopyChange {
         alerts: Some(&alerts),
         ..CopyChange::new(copy, &after)
