@@ -2,13 +2,14 @@
 //! empty. The order may rest at the broker and sell what the user buys next.
 
 use tradinx::alerts::AlertKind;
-use tradinx_core::{Copy, CopyState, Side, SkipReason};
-use tradinx_fake_cirrus::Behaviour;
+use tradinx_core::{Copy, CopyState, Setup, SetupState, Side, SkipReason};
+use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::found_gone::told_as_unclear;
 use crate::lost::FORGOTTEN;
 use crate::room::*;
-use crate::still_open::{heard, old_order, refuse_cancels, sold_by_hand};
+use crate::still_open::{found_empty, heard, old_order, refuse_cancels, resting, sold_by_hand};
+use crate::world::USER;
 
 /// F1 holds 150. Nobody answers the exit of 75, and its order rests. The user
 /// sells the 150, and the next exit finds the account empty.
@@ -134,4 +135,45 @@ async fn an_unseen_order_of_yesterday_is_over_when_nothing_is_held() {
     room.desk.pass(14 * 3600).await;
     room.follow().await;
     assert_eq!(room.alert_kinds().await, []);
+}
+
+/// An entry is on its way when the setup is turned off and deleted. Then its units
+/// are held, and no exit will ever come for them.
+async fn held_without_a_setup(room: &Room) {
+    let gate = Gate::new();
+    let bought = room.desk.lead("9", Side::Buy, 75).await;
+    room.fake().script(Behaviour::HoldRequest(gate.clone()));
+    tokio::join!(room.run(&bought), async {
+        gate.reached().await;
+        let off = |setup: &mut Setup| setup.state = SetupState::Off;
+        room.desk.change_setup(off).await;
+        let setup = room.desk.setup().await;
+        let delete = room.desk.world.db.delete_setup(USER, &setup, true);
+        delete.await.unwrap();
+        gate.open();
+    });
+    room.tell().await;
+    assert_eq!(room.desk.held("F1").await, 75);
+}
+
+#[tokio::test]
+async fn no_next_exit_is_named_for_units_that_nobody_will_exit() {
+    let (unseen, _) = unseen("unseen_deleted").await;
+    let (heard, _) = resting("unheard_deleted").await;
+    sold_by_hand(&heard, 150).await;
+    found_empty(&heard).await;
+    for room in [unseen, heard] {
+        room.desk.pass(10).await;
+        held_without_a_setup(&room).await;
+        room.desk.pass(14 * 3600).await;
+
+        room.follow().await;
+
+        let text = room.text_of(AlertKind::ExitedTooMuch).await;
+        assert!(
+            text.contains(" 75 units of I1 in account F1 may have"),
+            "{text}"
+        );
+        assert!(!text.contains("next exit"), "{text}");
+    }
 }

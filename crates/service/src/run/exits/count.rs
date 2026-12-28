@@ -17,7 +17,7 @@ use super::resting::{is_freed, others_with_old_orders};
 use super::run::start_exit;
 use super::still_open::{
     ended_unheard, filled_since, in_steps, is_looked_after, is_up_to_date, maybe_too_many,
-    still_open, told, unheard,
+    still_open, told, unheard, BookNow,
 };
 use super::told::over;
 use crate::alerts::{AlertChanges, AlertKind, Cause};
@@ -90,9 +90,7 @@ async fn count_once(
 
 /// All that is known of its orders is counted, and their day is over.
 async fn end_unheard(ctx: &Ctx, copy: &Copy) -> Result<Copy, StoreError> {
-    let book = book_of(ctx, copy).await?;
-    let is_of_this_book = ctx.store.is_of_current_book(&ctx.user, copy).await?;
-    let (after, alerts) = ended_unheard(copy, (&book, is_of_this_book));
+    let (after, alerts) = ended_unheard(copy, &BookNow::read(ctx, copy).await?);
     let change = CopyChange {
         alerts: Some(&alerts),
         ..CopyChange::new(copy, &after)

@@ -3,11 +3,10 @@
 //! may have closed what the account holds since.
 
 use chrono::{DateTime, Utc};
-use tradinx_core::{AccountId, Book, Copy};
+use tradinx_core::{AccountId, Copy};
 
-use super::super::entries::count::book_of;
 use super::super::Ctx;
-use super::still_open::{is_of_an_earlier_day, is_unseen, maybe_too_many, units_open};
+use super::still_open::{is_of_an_earlier_day, is_unseen, maybe_too_many, units_open, BookNow};
 use crate::alerts::{AlertChanges, AlertKind, Solved};
 use crate::open::{copied_against, too_much, TooMany};
 use crate::store::StoreError;
@@ -26,9 +25,7 @@ pub async fn end_unseen(ctx: &Ctx, account: &AccountId) -> Result<(), StoreError
         let Some(copy) = copy.filter(|copy| is_over(copy, now)) else {
             continue;
         };
-        let is_of_this_book = ctx.store.is_of_current_book(&ctx.user, &copy).await?;
-        let book = book_of(ctx, &copy).await?;
-        let changes = over(&copy, (&book, is_of_this_book));
+        let changes = over(&copy, &BookNow::read(ctx, &copy).await?);
         ctx.store.change_alerts(&ctx.user, &changes).await?;
         changes.raised.iter().for_each(|alert| ctx.tell(alert));
     }
@@ -41,16 +38,15 @@ fn is_over(copy: &Copy, now: DateTime<Utc>) -> bool {
 }
 
 /// The units are saved nowhere, as with an order whose end nobody heard.
-fn over(copy: &Copy, (book, is_of_this_book): (&Book, bool)) -> AlertChanges {
-    let held = copied_against(book, &copy.follower, &copy.key, copy.side);
+fn over(copy: &Copy, now: &BookNow) -> AlertChanges {
+    let held = copied_against(&now.book, &copy.follower, &copy.key, copy.side);
     let asked = copy.tries.last().map_or(0, |last| last.units);
     let units = asked.min(held);
     let too_many = TooMany {
         certain: copy.closed_too_many,
         maybe: maybe_too_many(copy, units, held),
-        are_uncounted: !is_of_this_book,
-        // Units are held, so it is there: the book of a deleted one is empty.
-        has_setup: true,
+        are_uncounted: !now.is_current,
+        has_setup: now.has_setup,
     };
     let solved = Solved {
         kinds: vec![AlertKind::UnknownResult],
@@ -68,7 +64,7 @@ fn over(copy: &Copy, (book, is_of_this_book): (&Book, bool)) -> AlertChanges {
 
 #[cfg(test)]
 mod tests {
-    use tradinx_core::{CopyState, ExitTry, StillOpen};
+    use tradinx_core::{Book, CopyState, ExitTry, StillOpen};
 
     use super::super::samples::exit;
     use super::*;
@@ -122,6 +118,14 @@ mod tests {
         assert!(!is_over(&known, today()));
     }
 
+    fn now(book: &Book, is_current: bool) -> BookNow {
+        BookNow {
+            book: book.clone(),
+            is_current,
+            has_setup: true,
+        }
+    }
+
     /// 50 are held, 30 of them go only by hand.
     #[test]
     fn it_is_told_for_no_more_than_was_asked_and_is_held() {
@@ -143,15 +147,18 @@ mod tests {
                 are_uncounted: false,
                 has_setup: true,
             };
-            assert_eq!(over(&copy, (&book, true)).raised, [too_much(&copy, all)]);
+            assert_eq!(
+                over(&copy, &now(&book, true)).raised,
+                [too_much(&copy, all)]
+            );
             let of_an_earlier_book = TooMany {
                 are_uncounted: true,
                 ..all
             };
-            let told = over(&copy, (&book, false)).raised;
+            let told = over(&copy, &now(&book, false)).raised;
             assert_eq!(told, [too_much(&copy, of_an_earlier_book)]);
         }
         let flat = Book::begin("S1", &[], &[]);
-        assert_eq!(over(&lost(75), (&flat, true)).raised, []);
+        assert_eq!(over(&lost(75), &now(&flat, true)).raised, []);
     }
 }

@@ -14,6 +14,7 @@ use chrono::{DateTime, Utc};
 use tradinx_cirrus::OrderData;
 use tradinx_core::{AccountId, Book, Copy, CopyKind, CopyState, StillOpen};
 
+use super::super::entries::count::book_of;
 use super::super::entries::follow::{cancel_wait, read_when_due};
 use super::super::entries::matching::{filled_of, is_over, newest_rows};
 use super::super::Ctx;
@@ -67,18 +68,36 @@ pub fn unheard(before: &Copy, orders: &[OrderData], now: DateTime<Utc>) -> Optio
         .then_some(last)
 }
 
+/// The book of an exit as it is saved now.
+pub struct BookNow {
+    pub book: Book,
+    /// False when it began after the exit.
+    pub is_current: bool,
+    /// False once the setup is deleted. The book can still get units after that,
+    /// and no exit follows for them.
+    pub has_setup: bool,
+}
+
+impl BookNow {
+    pub async fn read(ctx: &Ctx, copy: &Copy) -> Result<BookNow, StoreError> {
+        let (store, user) = (&ctx.store, &ctx.user);
+        Ok(BookNow {
+            is_current: store.is_of_current_book(user, copy).await?,
+            book: book_of(ctx, copy).await?,
+            has_setup: store.is_there(user, &copy.setup_id).await?,
+        })
+    }
+}
+
 /// The day of these orders is over, and nobody has heard how they ended. They
 /// may have closed what `book` holds, which stays as it is. What is known to
 /// have closed too much still counts as held when the exit is of an earlier book.
-pub fn ended_unheard(
-    before: &Copy,
-    (book, is_of_this_book): (&Book, bool),
-) -> (Copy, AlertChanges) {
+pub fn ended_unheard(before: &Copy, now: &BookNow) -> (Copy, AlertChanges) {
     let after = Copy {
         still_open: over(&before.still_open),
         ..before.clone()
     };
-    let held = copied_against(book, &before.follower, &before.key, before.side);
+    let held = copied_against(&now.book, &before.follower, &before.key, before.side);
     let units = units_open(before).min(held);
     let alerts = told(before, &after);
     // The units are saved nowhere: when the order is heard of after all, it says
@@ -86,9 +105,8 @@ pub fn ended_unheard(
     let too_many = TooMany {
         certain: before.closed_too_many,
         maybe: maybe_too_many(before, units, held),
-        are_uncounted: !is_of_this_book,
-        // Units are held, so it is there: the book of a deleted one is empty.
-        has_setup: true,
+        are_uncounted: !now.is_current,
+        has_setup: now.has_setup,
     };
     let maybe = (units > 0).then(|| too_much(&after, too_many));
     let raised = alerts.raised.into_iter().chain(maybe).collect();
@@ -466,7 +484,12 @@ mod tests {
             tries: vec![answered],
             ..with(10, (10, 65))
         };
-        let (after, alerts) = ended_unheard(&exit, (&book, true));
+        let now = BookNow {
+            book,
+            is_current: true,
+            has_setup: true,
+        };
+        let (after, alerts) = ended_unheard(&exit, &now);
         let maybe = TooMany {
             certain: 0,
             maybe: 50,

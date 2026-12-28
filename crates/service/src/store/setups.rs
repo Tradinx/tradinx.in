@@ -131,7 +131,14 @@ impl Store {
         Ok(())
     }
 
-    /// Also true for one that cannot be read.
+    /// False once it is deleted. Also true for one that cannot be read.
+    pub async fn is_there(&self, user: &str, setup_id: &str) -> Result<bool, StoreError> {
+        let setups = self.setup_rows().clone_with_type::<Document>();
+        let find = setups.find_one(by_id(user, setup_id));
+        Ok(limited(async { find.await }).await?.is_some())
+    }
+
+    /// The same within a transaction.
     pub(super) async fn has_setup(
         &self,
         user: &str,
