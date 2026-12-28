@@ -13,7 +13,7 @@ use crate::world::{DAY, HOUR, MINUTE};
 
 /// Friday, 23:50: F1 has bought 75 at 100, and the last price of the day is 101.
 /// The rows have this close of Thursday.
-async fn on_friday(name: &str, thursday: Decimal) -> (House, Service) {
+pub async fn on_friday(name: &str, thursday: Decimal) -> (House, Service) {
     let (house, service) = House::at_night(name, &["F1"]).await;
     house.change_setup(limited).await;
     house

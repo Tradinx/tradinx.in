@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{Days as Later, NaiveDate};
 use rust_decimal::Decimal;
 use tradinx_core::{
-    day_pnls, kept_today, prune, resume, stop_for_loss, AccountId, Book, FollowerState, Held,
-    Setup, SetupState, Step,
+    day_pnls, kept_today, prune, resume, stop_for_loss, AccountId, Book, Follower, FollowerState,
+    Held, Setup, SetupState, Step,
 };
 
 use super::super::quotes::Prices;
@@ -296,7 +296,9 @@ impl UserLoop {
         !is_off || holds_copied(book)
     }
 
-    /// Remembers who has reached the daily loss. The rest follows from that.
+    /// Remembers who has reached the daily loss, also of those that the user has
+    /// paused: turned on again today, they are paused again. The rest follows from
+    /// that.
     async fn look_at_losses(
         &mut self,
         setup: &Setup,
@@ -305,8 +307,9 @@ impl UserLoop {
     ) -> Result<(), StoreError> {
         let days = self.days_of(today).await?;
         let results = self.day_results(setup, book, (today, &days));
-        let (_, stopped) = stop_for_loss(setup, &results, today);
-        if stopped.is_empty() {
+        let (_, stopped) = stop_for_loss(&all_on(setup), &results, today);
+        let known = days.stopped();
+        if stopped.iter().all(|account| known.contains(account)) {
             return Ok(());
         }
         let days = stopped
@@ -348,6 +351,18 @@ fn without_price(book: &Book, prices: &Prices) -> Vec<AccountId> {
     let rows = rows.filter(|row| row.units != 0 && !prices.contains_key(&row.key.instrument));
     let accounts: BTreeSet<_> = rows.map(|row| row.account.clone()).collect();
     accounts.into_iter().collect()
+}
+
+/// The setup as if the user had paused nobody.
+fn all_on(setup: &Setup) -> Setup {
+    let followers = setup.followers.iter().map(|follower| Follower {
+        state: FollowerState::On,
+        ..follower.clone()
+    });
+    Setup {
+        followers: followers.collect(),
+        ..setup.clone()
+    }
 }
 
 /// The setup with those paused that were stopped today, in whatever setup that
