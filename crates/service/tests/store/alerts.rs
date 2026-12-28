@@ -18,6 +18,7 @@ fn alert(kind: AlertKind) -> Alert {
         text: "The first text.".into(),
         units: None,
         cause: None,
+        unsaved: Vec::new(),
     }
 }
 

@@ -317,6 +317,7 @@ async fn users_with_something_open_are_known_without_a_setup() {
         text: "x".to_string(),
         units: None,
         cause: None,
+        unsaved: Vec::new(),
     };
     db.store.raise_alert("U2", &alert).await.unwrap();
     let setups = db.raw.collection::<Document>("setups");

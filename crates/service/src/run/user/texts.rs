@@ -28,6 +28,7 @@ fn of_the_user(kind: AlertKind, text: String) -> Alert {
         text,
         units: None,
         cause: None,
+        unsaved: Vec::new(),
     }
 }
 
@@ -55,6 +56,22 @@ pub fn copying_failed(setup: &Setup) -> Alert {
          and that includes exits. Check the positions of the followers in your broker's app.",
         setup.lead.0
     );
+    of_the_lead(setup, text)
+}
+
+/// Copying goes on, but a trade from before was never saved.
+pub fn exit_may_be_missing(setup: &Setup) -> Alert {
+    let text = format!(
+        "A trade of account {} could not be copied, so an exit may be missing in its followers. \
+         New trades are copied again. Compare the positions of the followers with those of this \
+         lead in your broker's app, close what should not be open any more, and then mark this as \
+         done.",
+        setup.lead.0
+    );
+    of_the_lead(setup, text)
+}
+
+fn of_the_lead(setup: &Setup, text: String) -> Alert {
     Alert {
         setup_id: Some(setup.id.clone()),
         account: Some(setup.lead.clone()),

@@ -28,6 +28,7 @@ mod sweep;
 mod texts;
 mod tick;
 mod turning;
+mod unsaved;
 
 pub use begin::NotReady;
 pub(super) use state::{Source, UserLoop};

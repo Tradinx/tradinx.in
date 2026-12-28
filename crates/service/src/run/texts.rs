@@ -20,6 +20,7 @@ pub fn alert(copy: &Copy, kind: AlertKind, text: String) -> Alert {
         text,
         units: None,
         cause: None,
+        unsaved: Vec::new(),
     }
 }
 

@@ -115,12 +115,11 @@ impl UserLoop {
     /// The setup and its book as they are saved. One that is off and holds copied
     /// units still counts what its lead does: it sends nothing, but the user is
     /// told when the lead is out.
-    async fn view(&self, setup_id: &str) -> Result<Option<(Setup, Book)>, StoreError> {
+    pub(super) async fn view(&self, setup_id: &str) -> Result<Option<(Setup, Book)>, StoreError> {
         let (store, user) = (&self.ctx.store, &self.ctx.user);
         let setup = store.setup(user, setup_id).await?;
         let book = store.book(user, setup_id).await?;
         let both = setup.zip(book);
-        let both = both.filter(|_| !self.not_off.contains(setup_id));
         Ok(both.filter(|(setup, book)| setup.state != SetupState::Off || holds_copied(book)))
     }
 

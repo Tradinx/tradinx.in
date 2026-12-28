@@ -21,6 +21,8 @@ struct Part {
     text: String,
     units: Option<i64>,
     cause: Option<Cause>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsaved: Vec<(String, i64)>,
     /// The call that raised it.
     write: ObjectId,
 }
@@ -299,6 +301,7 @@ impl Part {
             text: alert.text.clone(),
             units: alert.units,
             cause: alert.cause.clone(),
+            unsaved: alert.unsaved.clone(),
             write,
         }
     }
@@ -313,6 +316,7 @@ impl Part {
             text: self.text.clone(),
             units: self.units,
             cause: self.cause.clone(),
+            unsaved: self.unsaved.clone(),
         }
     }
 }
@@ -355,6 +359,7 @@ fn saved(row: AlertRow) -> SavedAlert {
             text: texts.join("\n"),
             units: row.parts.iter().map(|part| part.units).sum(),
             cause: newest.and_then(|part| part.cause.clone()),
+            unsaved: newest.map_or_else(Vec::new, |part| part.unsaved.clone()),
             account: row.account,
             key: row.key,
         },

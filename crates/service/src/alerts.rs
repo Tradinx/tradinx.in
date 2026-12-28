@@ -97,6 +97,11 @@ pub struct Alert {
     pub units: Option<i64>,
     /// Why nothing closes them.
     pub cause: Option<Cause>,
+    /// Orders of the lead that could not be saved, by ID, with their filled
+    /// units. Only for `CopyingFailed`, which is open until each of them is
+    /// saved or the user marks it as done.
+    #[serde(default)]
+    pub unsaved: Vec<(String, i64)>,
 }
 
 impl Alert {

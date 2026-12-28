@@ -58,6 +58,7 @@ impl Place<'_> {
             },
             units,
             cause: None,
+            unsaved: Vec::new(),
         }
     }
 
@@ -201,6 +202,7 @@ fn exited_too_much(exit: &Copy, text: String) -> Alert {
         text,
         units: None,
         cause: None,
+        unsaved: Vec::new(),
     }
 }
 

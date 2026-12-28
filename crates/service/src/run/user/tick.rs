@@ -50,7 +50,7 @@ impl UserLoop {
         let open = copies.iter().filter(|copy| is_exit(copy));
         let open = open.map(|copy| (copy.follower.clone(), copy.key.clone()));
         let told: Vec<_> = alerts.iter().map(|row| &row.alert).collect();
-        self.remember_failing(&told);
+        self.remember_failing(&told, &setups);
         let failed = told
             .into_iter()
             .filter(|alert| alert.kind == AlertKind::ExitNeeded);
