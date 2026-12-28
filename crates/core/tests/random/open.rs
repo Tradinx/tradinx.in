@@ -392,6 +392,12 @@ impl World {
         for row in &self.book.held {
             prop_assert!((0..=row.units.abs()).contains(&row.lot_due), "{row:?}");
         }
+        for (id, lead) in &self.leads {
+            let layers = self.book.lead_layers.iter();
+            let own = layers.filter(|layer| layer.key == key(id));
+            let units: i64 = own.map(|layer| layer.units).sum();
+            prop_assert_eq!(units, lead.net.abs(), "layers of {}", id);
+        }
         for (at, position) in &self.positions {
             let (follower, id) = *at;
             let account = account(follower);

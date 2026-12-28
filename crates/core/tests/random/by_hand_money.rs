@@ -206,14 +206,16 @@ impl Pair {
         let units = |book: &Book| held_by_f(book) + by_hand(book);
         prop_assert_eq!(units(&self.books[0]), units(&self.books[1]));
         for last in [70, 101, 130] {
-            let pnl = |book: &Book| day_pnl(book, &account("F"), &at(last), self.day).round_dp(9);
-            prop_assert_eq!(pnl(&self.books[0]), pnl(&self.books[1]), "at {}", last);
+            let pnl = |book: &Book| day_pnl(book, &account("F"), &at(last), self.day);
+            let [one, other] = self.books.each_ref().map(pnl);
+            prop_assert!(is_about(one, other), "{} and {} at {}", one, other, last);
             let kept = |book: &Book| {
                 let kept = kept_today(&BTreeMap::new(), book, &at(last), self.day);
-                kept[&account("F")].round_dp(9)
+                kept[&account("F")]
             };
             if !self.has_sold {
-                prop_assert_eq!(kept(&self.books[0]), kept(&self.books[1]));
+                let [one, other] = self.books.each_ref().map(kept);
+                prop_assert!(is_about(one, other), "kept {} and {}", one, other);
             }
         }
         Ok(())

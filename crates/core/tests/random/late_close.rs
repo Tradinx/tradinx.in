@@ -45,7 +45,8 @@ fn after(book: &Book, happens: &Happens) -> Book {
     }
 }
 
-fn rounded(book: &Book) -> Vec<(i64, Decimal, Decimal, Decimal)> {
+/// Each row's units, and its base price, booked money and result.
+fn rows(book: &Book) -> Vec<(i64, [Decimal; 3])> {
     let last = BTreeMap::from([(key("I1").instrument, Decimal::ONE_HUNDRED)]);
     let day = today() + Days::new(1);
     let rows = book.held.iter().map(|row| {
@@ -60,14 +61,21 @@ fn rounded(book: &Book) -> Vec<(i64, Decimal, Decimal, Decimal)> {
         } else {
             row.day_base_price
         };
-        (
-            row.units,
-            open.round_dp(9),
-            row.realised_today.round_dp(9),
-            pnl.round_dp(9),
-        )
+        (row.units, [open, row.realised_today, pnl])
     });
     rows.collect()
+}
+
+fn check(one: &Book, other: &Book) -> Checked {
+    let (one, other) = (rows(one), rows(other));
+    prop_assert_eq!(one.len(), other.len());
+    for ((units, money), (other_units, other_money)) in one.iter().zip(&other) {
+        prop_assert_eq!(units, other_units);
+        let mut both = money.iter().zip(other_money);
+        let is_same = both.all(|(one, other)| is_about(*one, *other));
+        prop_assert!(is_same, "{:?} and {:?}", money, other_money);
+    }
+    Ok(())
 }
 
 proptest! {
@@ -93,6 +101,6 @@ proptest! {
         let book = early.iter().fold(started(&BTreeMap::new()), |book, event| after(&book, event));
         let book = late.iter().fold(comes(book), |book, event| after(&book, event));
 
-        prop_assert_eq!(rounded(&book), rounded(&whole));
+        check(&book, &whole)?;
     }
 }

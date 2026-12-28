@@ -58,6 +58,12 @@ fn round_trip(world: &mut World, trip: usize, lots: i64, lot: i64) -> Checked {
     Ok(())
 }
 
+/// The same but for the last digits of an average. Rounding both first is not
+/// enough: a difference of the 28th digit can round a half up or down.
+fn is_about(one: Decimal, other: Decimal) -> bool {
+    (one - other).abs() < Decimal::new(1, 9)
+}
+
 /// Held units minus the shares: below 0 when the follower is ahead.
 fn owed(row: &Held) -> Decimal {
     let shares: Decimal = row.shares.iter().map(|(_, units)| *units).sum();
