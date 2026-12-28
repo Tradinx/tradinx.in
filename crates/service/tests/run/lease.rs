@@ -72,6 +72,13 @@ async fn a_lease_that_was_not_renewed_in_time_counts_as_lost() {
 async fn a_renewal_that_comes_just_in_time_goes_on() {
     let (house, service) = House::on("just_in_time", &["F1"]).await;
     let term = house.term().await;
+    // So that the last renewal is not some seconds old already.
+    house.world.time.pass(3);
+    house
+        .until("the lease was not renewed", || async {
+            house.lease_left().await.is_some_and(|left| left >= 14)
+        })
+        .await;
     house.world.time.pass(8);
     house
         .until("the lease was not renewed", || async {

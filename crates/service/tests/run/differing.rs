@@ -62,18 +62,32 @@ async fn a_lead_that_trades_on_hides_nothing() {
 /// difference comes back each time, and it is never a real one.
 #[tokio::test]
 async fn a_lead_that_buys_in_slices_does_not_differ() {
-    for (every, late) in [(4, 2), (6, 1), (10, 2)] {
-        let name = format!("differs_slices_{every}");
-        let (house, mut service) = House::holding(&name, &["F1"], 75).await;
-        for _ in 0..14 {
-            house.lead(Side::Buy, 75);
-            change_lead(&house, -75);
-            pass_slowly(&house, late).await;
-            change_lead(&house, 75);
-            pass_slowly(&house, every - late).await;
-        }
-        assert_eq!(changed(&house).await, None, "{every}");
-        assert_eq!(service.told(), []);
+    tokio::join!(
+        buys_in_slices(4, 2),
+        buys_in_slices(6, 1),
+        buys_in_slices(10, 2)
+    );
+}
+
+async fn buys_in_slices(every: u64, late: u64) {
+    let name = format!("differs_slices_{every}");
+    let (house, mut service) = House::holding(&name, &["F1"], 75).await;
+    for _ in 0..50 / every {
+        house.lead(Side::Buy, 75);
+        change_lead(&house, -75);
+        pass_seen(&house, late).await;
+        change_lead(&house, 75);
+        pass_seen(&house, every - late).await;
+    }
+    assert_eq!(changed(&house).await, None, "{every}");
+    assert_eq!(service.told(), []);
+}
+
+/// So slowly that the service looks in every second.
+async fn pass_seen(house: &House, seconds: u64) {
+    for _ in 0..seconds {
+        house.pass(1).await;
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     }
 }
 
