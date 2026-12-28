@@ -168,7 +168,7 @@ async fn turning_on_again_needs_the_user_while_units_are_open() {
     let owed = house.until_alert(AlertKind::ExitNeeded).await;
     assert!(owed.alert.text.contains("150 units"), "{}", owed.alert.text);
     assert_eq!(house.position("F1"), 150);
-    house.world.time.pass(10);
+    house.pass(10).await;
     assert_eq!(service.refusal("S1").await, TurnOnError::HoldsCopied);
     assert_eq!(house.setup().await.state, SetupState::Off);
     let version = house.book().await.unwrap().version;
@@ -216,7 +216,7 @@ async fn a_fill_that_the_feed_has_not_told_is_waited_for() {
     assert_eq!(service.refusal("S9").await, TurnOnError::NotFound);
     house.fake().hold_updates(true);
     house.lead(Side::Buy, 75);
-    house.world.time.pass(10);
+    house.pass(10).await;
     let turning = service.begin(false);
     // The last answer is looked at before the next question.
     until_read(&house, || reads(&house) >= 4).await;
@@ -246,7 +246,7 @@ async fn a_close_that_the_feed_has_not_told_is_waited_for() {
     assert_eq!(service.refusal("S9").await, TurnOnError::NotFound);
     house.fake().hold_updates(true);
     house.lead(Side::Sell, 75);
-    house.world.time.pass(10);
+    house.pass(10).await;
     let turning = service.begin(false);
     until_read(&house, || reads(&house) >= 4).await;
     assert_eq!(house.setup().await.state, SetupState::Off);

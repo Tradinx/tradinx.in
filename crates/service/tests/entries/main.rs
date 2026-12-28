@@ -12,6 +12,7 @@ mod clock;
 mod desk;
 mod feed;
 mod gate;
+mod keeper;
 mod late;
 mod live;
 mod lookups;

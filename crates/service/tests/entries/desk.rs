@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Arc;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
@@ -11,7 +10,6 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tradinx::alerts::AlertKind;
-use tradinx::clock::Clock;
 use tradinx::run::entries::{follow_entries, send_entries, take_orders};
 use tradinx::run::{Ctx, Gate, Notice, Parts, Timings};
 use tradinx::store::Lease;
@@ -22,6 +20,7 @@ use tradinx_core::{
 };
 use tradinx_fake_cirrus::{FakeAccount, FakeCirrus, FakeInstrument, FakeOrder, Recorded};
 
+use crate::keeper::Keeper;
 use crate::world::{World, USER};
 
 pub const INSTRUMENT: &str = "I1";
@@ -35,8 +34,6 @@ pub const TICK: Decimal = dec!(0.05);
 pub const PRICE: Decimal = dec!(100);
 pub const LIMIT: Decimal = dec!(101);
 const HOLDER: &str = "A";
-/// Shorter than the lease lasts.
-const STEP_SECS: u64 = 10;
 
 pub struct Desk {
     pub world: World,
@@ -44,6 +41,7 @@ pub struct Desk {
     pub ctx: Ctx,
     pub notices: UnboundedReceiver<Notice>,
     pub lease: Lease,
+    pub keeper: Keeper,
 }
 
 pub fn account(name: &str) -> AccountId {
@@ -132,6 +130,7 @@ impl Desk {
         let first = Book::begin("S1", &[], &[(key(INSTRUMENT), lead_units)]);
         let begun = store.create_book(&lease, USER, &setup, None, &first);
         begun.await.unwrap();
+        let keeper = Keeper::new(&world, &lease).await;
         let (tell, notices) = unbounded_channel();
         let parts = Parts {
             store,
@@ -139,7 +138,7 @@ impl Desk {
             gate: Gate::default(),
             cirrus: client(fake),
             tokens: world.tokens.clone(),
-            clock: world.time.moving(),
+            clock: keeper.clock(&world.time, &world.time.moving(), || async {}),
             own_app: "client-1".into(),
             timings: Timings::default(),
             notices: tell,
@@ -149,6 +148,7 @@ impl Desk {
             parts,
             notices,
             lease,
+            keeper,
             world,
         }
     }
@@ -168,17 +168,8 @@ impl Desk {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let (now, steady) = (self.parts.clock.clone(), self.parts.clock.clone());
-        let time = self.world.time.clone();
-        let act = Arc::new(act);
-        self.parts.clock = Clock::new(
-            move || now.now(),
-            move || steady.steady(),
-            move |pause: Duration| {
-                time.pass_by(pause);
-                act()
-            },
-        );
+        let time = &self.world.time;
+        self.parts.clock = self.keeper.clock(time, &self.parts.clock, act);
         self.restart();
     }
 
@@ -280,11 +271,9 @@ impl Desk {
 
     /// Time passes, and nothing looks at the entries.
     pub async fn pass(&self, seconds: u64) {
-        let steps = std::iter::repeat_n(STEP_SECS, (seconds / STEP_SECS) as usize);
-        for part in steps.chain([seconds % STEP_SECS]) {
-            self.world.time.pass(part);
-            self.renew_lease().await;
-        }
+        let time = &self.world.time;
+        self.keeper.pass(time, Duration::from_secs(seconds)).await;
+        self.renew_lease().await;
     }
 
     /// The order book of an account, as the feed or a read gives it.

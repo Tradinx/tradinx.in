@@ -13,7 +13,6 @@ use tradinx::clock::Clock;
 use tradinx::run::entries::{forget_all_positions, forget_positions, take_orders, take_positions};
 use tradinx::run::exits::{follow_exits, run_copies};
 use tradinx::run::{Ctx, Parts};
-use tradinx::store::{Lease, Store};
 use tradinx_cirrus::ExitOrder;
 use tradinx_core::{Copy, CopyKind, CopyState, OrderState, Secret, Setup, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeCirrus, FakeOrder, Recorded};
@@ -23,7 +22,6 @@ use crate::world::USER;
 
 /// Far longer than any test works.
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
-const HOLDER: &str = "A";
 const EXIT_PATH: &str = "/v1/positions/exit";
 
 type Act = Box<dyn FnOnce(&FakeCirrus) + Send>;
@@ -32,16 +30,12 @@ type Act = Box<dyn FnOnce(&FakeCirrus) + Send>;
 struct Feed {
     ctx: Mutex<Option<Ctx>>,
     fake: Arc<FakeCirrus>,
-    store: Store,
     clock: crate::mongo::Clock,
     followers: Vec<String>,
     /// The feed brings nothing.
     is_silent: AtomicBool,
     /// Each with the time at which it happens.
     acts: Mutex<Vec<(chrono::DateTime<chrono::Utc>, Act)>>,
-    lease: Lease,
-    /// When another copy of the service takes over.
-    lease_ends_at: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
     /// Who waits first after so many requests to exit is held.
     hold: Mutex<Option<(usize, Held)>>,
 }
@@ -87,19 +81,7 @@ impl Feed {
             due.into_iter().map(|(_, act)| act).collect()
         };
         due.into_iter().for_each(|act| act(&self.fake));
-        self.renew_lease(now).await;
         self.tell().await;
-    }
-
-    async fn renew_lease(&self, now: chrono::DateTime<chrono::Utc>) {
-        let ends_at = *self.lease_ends_at.lock().unwrap();
-        if ends_at.is_none_or(|at| now < at) {
-            self.store.take_lease(HOLDER, now).await.unwrap();
-            return;
-        }
-        // Nothing happens when it was given up before.
-        self.store.release_lease(&self.lease).await.unwrap();
-        self.store.take_lease("B", now).await.unwrap();
     }
 
     fn lose(&self) {
@@ -170,10 +152,6 @@ impl Room {
         let feed = Arc::new(Feed {
             ctx: Mutex::default(),
             fake: desk.world.fake.clone(),
-            // The feed goes on when a test breaks the store of the service.
-            store: desk.world.db.connect_apart().await,
-            lease: desk.lease.clone(),
-            lease_ends_at: Mutex::default(),
             clock: desk.world.db.clock.clone(),
             followers,
             is_silent: AtomicBool::new(false),
@@ -246,7 +224,7 @@ impl Room {
     /// Another copy of the service takes over when so many seconds have passed.
     pub fn lose_lease_after(&self, seconds: i64) {
         let at = self.feed.clock.now() + chrono::TimeDelta::seconds(seconds);
-        *self.feed.lease_ends_at.lock().unwrap() = Some(at);
+        self.desk.keeper.lose_at(at);
     }
 
     /// Whoever waits from now on never goes on.

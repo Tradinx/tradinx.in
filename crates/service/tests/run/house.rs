@@ -336,7 +336,8 @@ impl House {
             self.world.time.pass(step);
             self.until("the lease was not renewed", || async {
                 let left = self.lease_left().await;
-                left.is_some_and(|left| left > 15 - 2 * STEP as i64)
+                // Whole seconds, and never a full 15 of them.
+                left.is_some_and(|left| left >= 15 - STEP as i64)
             })
             .await;
         }

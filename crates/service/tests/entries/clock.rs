@@ -87,13 +87,14 @@ async fn an_entry_that_gets_too_old_during_a_forced_refresh_is_not_sent_again() 
     assert_eq!((desk.requests().len(), desk.waiting().await), (2, 0));
 }
 
-/// The save takes long. F1 allows 10 seconds and the others a minute, so they
+/// The save takes long. F1 allows 5 seconds and the others a minute, so they
 /// go without it, and not under the key of all.
 #[tokio::test]
 async fn an_entry_that_gets_too_old_while_it_is_saved_is_not_sent() {
     let names = ["F1", "F2", "F3"];
     let desk = Desk::new("slow_save", &names).await;
     desk.change_setup(|setup| {
+        setup.followers[0].max_delay_secs = 5;
         for row in &mut setup.followers[1..] {
             row.max_delay_secs = 60;
         }
@@ -107,7 +108,7 @@ async fn an_entry_that_gets_too_old_while_it_is_saved_is_not_sent() {
     let (sent, ()) = tokio::join!(desk.send(&copies), async {
         db.until_failed(&turn).await;
         // The lease is not taken again here.
-        desk.world.time.pass(11);
+        desk.world.time.pass(6);
     });
     db.stop_failing(turn).await;
 
