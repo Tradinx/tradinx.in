@@ -124,6 +124,7 @@ impl Store {
             "copy.fill_id",
             "copy.tries.order_tags",
             "copy.tries.order_ids",
+            "copy.still_open.open_units",
         ] {
             let by_field = index(doc! { "user": 1, field: 1 }, IndexOptions::default());
             self.copies().create_index(by_field).await?;

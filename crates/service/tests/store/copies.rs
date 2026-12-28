@@ -1,4 +1,4 @@
-use chrono::TimeDelta;
+use chrono::{DateTime, TimeDelta, Utc};
 use mongodb::bson::{doc, Document};
 use rust_decimal_macros::dec;
 use tradinx::store::{CopyChange, Lease, StoreError};
@@ -373,4 +373,40 @@ async fn a_late_fill_is_saved_with_its_exit_or_not_at_all() {
     );
     let open = store.open_copies(USER).await.unwrap();
     assert_eq!(open, [copies[0].clone(), exit.clone()]);
+}
+
+/// Every second this is asked for each account, and copies are kept for years.
+#[tokio::test]
+async fn exits_that_are_written_off_are_found_without_reading_old_copies() {
+    let (db, _, _, copies) = with_copies("written_off_plan").await;
+    let rows = db.raw.collection::<Document>("copies");
+    let row = rows.find_one(doc! {}).await.unwrap().unwrap();
+    let bson_date = |at: DateTime<Utc>| mongodb::bson::DateTime::from_millis(at.timestamp_millis());
+    let day = |days: i64| bson_date(now() - TimeDelta::days(days));
+    let old = (0..3000).map(|number| {
+        let mut old = row.clone();
+        old.insert("_id", doc! { "user": USER, "id": format!("old{number}") });
+        old.insert("created_at", day(2 + number % 300));
+        let copy = old.get_document_mut("copy").unwrap();
+        copy.insert("is_written_off", true);
+        if number == 7 {
+            let open = doc! { "order_tag": "T1", "filled_units": 0_i64, "open_units": 75_i64 };
+            copy.insert("still_open", [open].to_vec());
+        }
+        old
+    });
+    rows.insert_many(old).await.unwrap();
+    db.raw.run_command(doc! { "profile": 2 }).await.unwrap();
+
+    let found = db.store.exits_written_off(USER, &copies[0].follower, now());
+
+    assert_eq!(found.await.unwrap().len(), 1);
+    db.raw.run_command(doc! { "profile": 0 }).await.unwrap();
+    let looks = db.raw.collection::<Document>("system.profile");
+    let filter = doc! { "op": "query", "command.find": "copies" };
+    let look = looks.find_one(filter).await.unwrap().unwrap();
+    let plan = look.get_str("planSummary").unwrap();
+    assert!(!plan.contains("COLLSCAN"), "{plan}");
+    let read = look.get_i32("docsExamined").unwrap();
+    assert!(read <= 1 + copies.len() as i32, "{read} read: {plan}");
 }
