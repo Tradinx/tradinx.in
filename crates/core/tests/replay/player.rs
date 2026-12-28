@@ -130,6 +130,9 @@ pub fn play(
         for order in &arrival.orders {
             player.hear(order, arrival.seen)?;
         }
+        if arrival.seen == Seen::AfterReconnect {
+            player.ask_for_the_rest();
+        }
     }
     player.end()?;
     let held = player.held.into_iter().filter(|(_, units)| *units != 0);
@@ -197,7 +200,9 @@ impl Player<'_> {
         }
         self.fill_late(is_last);
         self.end_doubt(is_last);
-        self.ask_for_the_rest();
+        if is_last {
+            self.ask_for_the_rest();
+        }
         self.check_rough()
     }
 
@@ -351,7 +356,7 @@ impl Player<'_> {
     }
 
     /// Looks for what is owed wherever nothing is on its way, like the service
-    /// does after each reconnect.
+    /// does after a reconnect and when a market opens.
     fn ask_for_the_rest(&mut self) {
         let ids: Vec<Id> = self.held.keys().cloned().collect();
         for id in ids {
@@ -383,11 +388,14 @@ impl Player<'_> {
         }
     }
 
-    /// Everything that is open comes to an end.
+    /// Everything that is open comes to an end, and it is asked for the rest.
     fn end(&mut self) -> Checked {
         let mut rounds = 0;
-        while !(self.queue.is_empty() && self.given_up.is_empty() && self.in_doubt.is_empty()) {
+        loop {
             self.go_on(true)?;
+            if self.queue.is_empty() && self.given_up.is_empty() && self.in_doubt.is_empty() {
+                break;
+            }
             rounds += 1;
             check(rounds < MOST_ROUNDS, "it never ends", String::new)?;
         }
