@@ -180,7 +180,7 @@ pub async fn others_that_can_fill(ctx: &Ctx, exit: &Copy, is_write_off: bool) ->
 
 async fn others_unseen(ctx: &Ctx, exit: &Copy) -> Others {
     let (store, now) = (&ctx.store, ctx.clock.now());
-    let watched = store.watched_copies(&ctx.user, &exit.follower, now);
+    let watched = store.all_watched_copies(&ctx.user, &exit.follower, now);
     let others = watched.await?.into_iter();
     let others = others.filter(|copy| is_other_of(copy, exit));
     let marked = others.map(|copy| {

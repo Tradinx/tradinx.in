@@ -13,7 +13,7 @@ use crate::house::*;
 use crate::world::{DAY, USER};
 
 /// S1 with F1 behind L1, and S2 with F2 behind L2. Both hold 75.
-async fn two_setups(name: &str) -> (House, Service) {
+pub async fn two_setups(name: &str) -> (House, Service) {
     let house = House::new(name, &["F1"]).await;
     house.add(&setup("S2", "L2", &["F2"])).await;
     let service = house.start().await;
@@ -31,14 +31,14 @@ async fn two_setups(name: &str) -> (House, Service) {
     (house, service)
 }
 
-async fn holds(house: &House, follower: &str, units: i64) {
+pub async fn holds(house: &House, follower: &str, units: i64) {
     let what = format!("{follower} does not hold {units}");
     house
         .pass_until(&what, || async { house.position(follower) == units })
         .await;
 }
 
-async fn until_told(house: &House, is_open: bool) {
+pub async fn until_told(house: &House, is_open: bool) {
     let what = format!("the alert is not open: {is_open}");
     house
         .pass_until(&what, || async {
@@ -266,7 +266,7 @@ async fn turning_on_again_ends_a_failure() {
 }
 
 /// The order book of a new day, as it is without the sale of the day before.
-async fn without_the_last_order(house: &House) {
+pub async fn without_the_last_order(house: &House) {
     let tag = house.orders_of("L1").last().unwrap().order_tag.clone();
     house.fake().leave_out_order(&tag);
 }

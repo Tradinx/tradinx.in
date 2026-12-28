@@ -13,9 +13,21 @@ impl UserLoop {
     /// all. An exit that fails is not asked for again until the next call. What
     /// cannot be read now is asked again, and holds up nothing else.
     pub(super) async fn ask_what_is_owed(&mut self, account: Option<&AccountId>) {
-        match self.ctx.store.setups(&self.ctx.user).await {
+        match self.ctx.store.found_setups(&self.ctx.user).await {
             Ok(setups) => {
-                for setup in setups.iter().filter(|setup| setup.state != SetupState::Off) {
+                // Each of them is asked for until it can be read.
+                for setup_id in setups
+                    .unreadable
+                    .iter()
+                    .filter_map(|row| row.setup_id.as_ref())
+                {
+                    self.ask_in(setup_id, account).await;
+                }
+                for setup in setups
+                    .rows
+                    .iter()
+                    .filter(|setup| setup.state != SetupState::Off)
+                {
                     self.ask_in(&setup.id, account).await;
                 }
             }

@@ -9,8 +9,10 @@ use crate::clock::Clock;
 
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
-/// What ran for this long starts again without a long wait.
-const LONG_RUN: Duration = Duration::from_secs(5 * 60);
+/// What ran for this long has worked, and starts again without a long wait. It
+/// is no shorter than the longest wait, so what breaks off now and then still
+/// runs most of the time.
+pub const LONG_RUN: Duration = LONGEST_WAIT;
 
 pub struct Restarts {
     clock: Clock,
@@ -33,6 +35,8 @@ impl Restarts {
             self.wait = FIRST_WAIT;
         }
         tokio::select! {
+            // A stop comes first, also when the wait is over too.
+            biased;
             () = stop.cancelled() => return false,
             () = self.clock.pause(self.wait) => {}
         }
@@ -89,7 +93,7 @@ mod tests {
         );
         let (mut restarts, stop) = (Restarts::new(&clock), CancellationToken::new());
         let mut waited = Vec::new();
-        for ran in [0, 0, 0, 0, 0, 0, 299, 300, 0] {
+        for ran in [0, 0, 0, 0, 0, 0, 59, 60, 0] {
             let ended = time.fetch_add(ran, Ordering::SeqCst) + ran;
             assert!(restarts.wait(&stop).await);
             waited.push(time.load(Ordering::SeqCst) - ended);

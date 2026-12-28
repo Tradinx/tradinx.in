@@ -24,6 +24,11 @@ pub enum AlertKind {
     /// What the lead does cannot be saved for this setup, so nothing of it is
     /// copied, exits included. The account is the lead.
     CopyingFailed,
+    /// The task that copies fails again and again, so nothing is copied in any
+    /// setup, exits included.
+    CopyingStopped,
+    /// An order that was copied cannot be read, so nobody follows it.
+    CopyUnreadable,
     DailyLoss,
     /// The position of the lead changed without an order.
     PositionChanged,
@@ -66,12 +71,14 @@ impl AlertKind {
             | AlertKind::ProtectionLeft
             | AlertKind::ExitedTooMuch
             | AlertKind::LeftBehind => About::Copy,
-            AlertKind::LoginNeeded | AlertKind::AccessRemoved | AlertKind::FeedLost => {
-                About::Account
-            }
+            AlertKind::LoginNeeded
+            | AlertKind::AccessRemoved
+            | AlertKind::FeedLost
+            | AlertKind::CopyingStopped => About::Account,
             AlertKind::ExitNeeded
             | AlertKind::PositionTurned
             | AlertKind::CopyingFailed
+            | AlertKind::CopyUnreadable
             | AlertKind::DailyLoss
             | AlertKind::PositionChanged
             | AlertKind::HoldsLess

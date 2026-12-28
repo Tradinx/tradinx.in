@@ -7,6 +7,7 @@ mod books;
 mod connections;
 mod copies;
 mod error;
+mod found;
 mod lease;
 mod logins;
 mod open;
@@ -33,11 +34,13 @@ pub use books::Begun;
 pub(crate) use connections::{Connection, Marks, SealedTokens};
 pub use copies::CopyChange;
 pub use error::StoreError;
+pub use found::{Found, Unreadable};
 pub use lease::{Lease, LEASE_RENEW_EVERY};
 pub(crate) use logins::LoginRow;
 pub use steps::Saved;
 
 use alerts::AlertRow;
+use found::Logged;
 use rows::{AccountRow, BookRow, CopyRow, FillRow, SetupRow};
 
 /// How long a single call may take, and how long MongoDB is looked for.
@@ -51,6 +54,7 @@ pub struct Store {
     client: Client,
     db: Database,
     clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    logged: Logged,
 }
 
 impl Store {
@@ -70,6 +74,7 @@ impl Store {
             db: client.database(db),
             client,
             clock: Arc::new(Utc::now),
+            logged: Logged::default(),
         };
         store.make_collections().await?;
         store.make_indexes().await?;

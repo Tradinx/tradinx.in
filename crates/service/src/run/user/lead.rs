@@ -12,7 +12,7 @@ use super::super::market::{tick_now, until_answered};
 use super::super::orders::lead_order;
 use super::state::{Report, UserLoop};
 use crate::open::holds_copied;
-use crate::store::StoreError;
+use crate::store::{Found, StoreError};
 
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
@@ -54,7 +54,13 @@ impl UserLoop {
             return Ok(());
         }
         let orders = usable(account, rows);
-        for setup in self.setups_patiently().await? {
+        let setups = self.setups_patiently().await?;
+        for setup in &setups.unreadable {
+            if setup.account.as_ref() == Some(account) {
+                self.cannot_read(setup, &orders).await;
+            }
+        }
+        for setup in setups.rows {
             if setup.lead == *account {
                 self.count_in(&setup, &orders, seen).await?;
             }
@@ -62,10 +68,10 @@ impl UserLoop {
         Ok(())
     }
 
-    async fn setups_patiently(&self) -> Result<Vec<Setup>, StoreError> {
+    async fn setups_patiently(&self) -> Result<Found<Setup>, StoreError> {
         let mut waits = Waits::default();
         loop {
-            match self.ctx.store.setups(&self.ctx.user).await {
+            match self.ctx.store.found_setups(&self.ctx.user).await {
                 Err(StoreError::Unavailable) => self.wait(&mut waits).await?,
                 result => return result,
             }

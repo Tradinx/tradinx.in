@@ -18,9 +18,12 @@ impl UserLoop {
             self.open_feed();
         }
         if let Err(error) = self.look_at_setups().await {
-            // The next look comes soon.
             tracing::error!(%error, "the setups were not read");
-            return Ok(());
+            return match error {
+                // The next look comes soon.
+                StoreError::Unavailable => Ok(()),
+                error => Err(error),
+            };
         }
         self.look_at_accounts_when_due();
         self.tell_who_must_log_in().await;
@@ -42,29 +45,35 @@ impl UserLoop {
     /// followed too, although its setup may be gone.
     pub(super) async fn look_at_setups(&mut self) -> Result<(), StoreError> {
         let (store, user) = (&self.ctx.store, &self.ctx.user);
-        let setups = store.setups(user).await?;
-        let copies = store.open_copies(user).await?;
+        let found = store.found_setups(user).await?;
+        let copies = store.found_copies(user, self.ctx.clock.now()).await?;
         let alerts = store.open_alerts(user).await?;
-        let of_setups = setups.iter().flat_map(|setup| &setup.followers);
+        let of_setups = found.rows.iter().flat_map(|setup| &setup.followers);
         let of_setups = of_setups.map(|row| row.account.clone());
-        let open = copies.iter().filter(|copy| is_exit(copy));
+        let open = copies.rows.iter().filter(|copy| is_exit(copy));
         let open = open.map(|copy| (copy.follower.clone(), copy.key.clone()));
         let told: Vec<_> = alerts.iter().map(|row| &row.alert).collect();
-        self.remember_failing(&told, &setups);
+        self.remember_failing(&told, &found);
+        self.tell_unreadable_setups(&found).await;
+        self.tell_unreadable_copies(&copies.unreadable, &told).await;
         let failed = told
             .into_iter()
             .filter(|alert| alert.kind == AlertKind::ExitNeeded);
         let failed = failed.filter_map(|alert| alert.account.clone().zip(alert.key.clone()));
         self.exits_due = open.chain(failed).collect();
-        let of_copies = copies.into_iter().map(|copy| copy.follower);
+        let of_copies = copies.rows.iter().map(|copy| copy.follower.clone());
         let is_of_a_follower = |alert: &Alert| alert.kind != AlertKind::CopyingFailed;
         let of_alerts = alerts.into_iter().map(|row| row.alert);
         let of_alerts = of_alerts.filter(is_of_a_follower);
         let of_alerts = of_alerts.filter_map(|alert| alert.account);
         let accounts: BTreeSet<AccountId> = of_setups.chain(of_copies).chain(of_alerts).collect();
         let is_on = |setup: &Setup| setup.state != SetupState::Off;
-        self.is_copying = setups.iter().any(is_on);
-        self.leads = setups.into_iter().map(|setup| setup.lead).collect();
+        self.is_copying = found.rows.iter().any(is_on) || !found.unreadable.is_empty();
+        let leads = found.rows.into_iter().map(|setup| setup.lead);
+        let unreadable = found.unreadable.into_iter();
+        self.leads = leads
+            .chain(unreadable.filter_map(|setup| setup.account))
+            .collect();
         self.follow(accounts);
         Ok(())
     }

@@ -15,7 +15,7 @@ use super::state::UserLoop;
 use super::texts;
 use super::unsaved::{not_in, with_new, Unsaved};
 use crate::alerts::{Alert, AlertKind, Solved};
-use crate::store::StoreError;
+use crate::store::{Found, StoreError};
 
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
@@ -53,7 +53,12 @@ impl UserLoop {
         }
         if self.not_off.contains(&setup.id) {
             // It must not copy, and is saved as on. So it has to wait.
-            if self.is_failing(&setup.id) || !self.unsaved_of(setup, orders).await.is_empty() {
+            if self.is_failing(&setup.id)
+                || !self
+                    .unsaved_of(&setup.id, &setup.lead, orders)
+                    .await
+                    .is_empty()
+            {
                 self.has_failed(setup, orders).await;
             }
             return Ok(());
@@ -82,7 +87,7 @@ impl UserLoop {
             next_at: self.ctx.clock.steady() + wait,
         };
         let alert = Alert {
-            unsaved: self.unsaved_of(setup, orders).await,
+            unsaved: self.unsaved_of(&setup.id, &setup.lead, orders).await,
             ..texts::copying_failed(setup)
         };
         self.tell_failing(&setup.id, alert, Some(tries)).await;
@@ -91,7 +96,7 @@ impl UserLoop {
     /// These orders are not tried before the one that failed. When they are not
     /// given again, only the alert knows them.
     async fn keep_for_later(&mut self, setup: &Setup, orders: &[LeadOrder]) {
-        let unsaved = self.unsaved_of(setup, orders).await;
+        let unsaved = self.unsaved_of(&setup.id, &setup.lead, orders).await;
         let Some(row) = self.failing.get(&setup.id) else {
             return;
         };
@@ -99,24 +104,43 @@ impl UserLoop {
             unsaved,
             ..row.alert.clone()
         };
-        let tries = row.tries;
-        self.tell_failing(&setup.id, alert, tries).await;
+        self.keep_failing(&setup.id, alert).await;
+    }
+
+    /// The next try comes when it was to come before, or at once.
+    pub(super) async fn keep_failing(&mut self, setup_id: &str, alert: Alert) {
+        let tries = self.failing.get(setup_id).and_then(|row| row.tries);
+        let tries = tries.unwrap_or_else(|| self.ctx.clock.steady().into());
+        self.tell_failing(setup_id, alert, Some(tries)).await;
     }
 
     /// With those that were not saved before. A book that cannot be read may
     /// have none of them.
-    async fn unsaved_of(&self, setup: &Setup, orders: &[LeadOrder]) -> Unsaved {
-        let before = self.failing.get(&setup.id);
+    pub(super) async fn unsaved_of(
+        &self,
+        setup_id: &str,
+        lead: &AccountId,
+        orders: &[LeadOrder],
+    ) -> Unsaved {
+        let before = self.failing.get(setup_id);
         let before = before.map_or_else(Vec::new, |row| row.alert.unsaved.clone());
-        let book = self.ctx.store.book(&self.ctx.user, &setup.id).await;
+        let book = self.ctx.store.book(&self.ctx.user, setup_id).await;
         let book = book.ok().flatten();
-        let of = (&setup.lead, self.ctx.own_app.as_str());
+        let of = (lead, self.ctx.own_app.as_str());
         with_new(&before, orders, book.as_ref(), of, self.ctx.clock.now())
     }
 
     /// The user is told when the text is new. Other changes are only saved.
     async fn tell_failing(&mut self, setup_id: &str, alert: Alert, tries: Option<Tries>) {
-        let is_saved = match self.failing.get(setup_id) {
+        let before = self.failing.get(setup_id);
+        // The account belongs to what makes it one alert. It can be unknown at
+        // first, when the setup cannot be read.
+        let account = before.map_or(&alert.account, |row| &row.alert.account);
+        let alert = Alert {
+            account: account.clone(),
+            ..alert.clone()
+        };
+        let is_saved = match before {
             Some(row) if row.is_saved && row.alert == alert => true,
             Some(row) if row.alert.text == alert.text => {
                 let raise = self.ctx.store.raise_alert(&self.ctx.user, &alert);
@@ -189,7 +213,7 @@ impl UserLoop {
 
     /// The open alerts say which setups failed before a restart. One that the
     /// user has closed is over, unless saving still fails: then it comes back.
-    pub(super) fn remember_failing(&mut self, open: &[&Alert], setups: &[Setup]) {
+    pub(super) fn remember_failing(&mut self, open: &[&Alert], setups: &Found<Setup>) {
         let now = self.ctx.clock.steady();
         let failed = open
             .iter()
@@ -204,8 +228,13 @@ impl UserLoop {
         for row in self.failing.values_mut() {
             row.is_saved = row.is_saved && !is_closed(row);
         }
+        let is_there = |id: &String| {
+            let mut unreadable = setups.unreadable.iter();
+            setups.rows.iter().any(|setup| setup.id == *id)
+                || unreadable.any(|row| row.setup_id.as_ref() == Some(id))
+        };
         for (id, row) in &mut self.failing {
-            if row.tries.is_none() && !setups.iter().any(|setup| setup.id == *id) {
+            if row.tries.is_none() && !is_there(id) {
                 // It was deleted.
                 row.tries = Some(now.into());
             }

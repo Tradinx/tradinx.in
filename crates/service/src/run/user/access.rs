@@ -10,7 +10,7 @@ use super::state::UserLoop;
 use super::texts;
 use crate::alerts::{Alert, AlertKind};
 use crate::open::units_at;
-use crate::store::StoreError;
+use crate::store::{Found, StoreError};
 
 impl UserLoop {
     pub(super) async fn on_access_removed(&mut self) -> Result<(), StoreError> {
@@ -42,7 +42,15 @@ impl UserLoop {
         conflicts: u32,
     ) -> Result<Vec<String>, StoreError> {
         let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
-        let setups = store.setups(&user).await?;
+        let Found {
+            rows: setups,
+            unreadable,
+        } = store.found_setups(&user).await?;
+        let unreadable = unreadable.into_iter().filter_map(|row| row.setup_id);
+        let unreadable: Vec<String> = unreadable.collect();
+        // They are turned off as soon as they can be read.
+        *was_on |= !unreadable.is_empty();
+        self.not_off.extend(unreadable.iter().cloned());
         for setup in setups.iter().filter(|setup| setup.state != SetupState::Off) {
             let off = Setup {
                 state: SetupState::Off,
@@ -70,10 +78,10 @@ impl UserLoop {
         let exits: Vec<_> = exits.into_iter().cloned().collect();
         self.hand_on(&exits);
         let mut held = Vec::new();
-        for setup in &setups {
-            let book = match store.book(&user, &setup.id).await {
+        for setup_id in setups.iter().map(|setup| &setup.id).chain(&unreadable) {
+            let book = match store.book(&user, setup_id).await {
                 Err(error) if !is_passing(&error, conflicts) => {
-                    tracing::error!(setup = setup.id, %error, "a book was not read");
+                    tracing::error!(setup_id, %error, "a book was not read");
                     continue;
                 }
                 book => book?,

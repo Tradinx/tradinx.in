@@ -1,6 +1,8 @@
 use chrono::{DateTime, Utc};
 use mongodb::bson::oid::ObjectId;
-use mongodb::bson::{doc, serialize_to_bson, Bson, DateTime as BsonDateTime, Document};
+use mongodb::bson::{
+    deserialize_from_bson, doc, serialize_to_bson, Bson, DateTime as BsonDateTime, Document,
+};
 use mongodb::ClientSession;
 use serde::{Deserialize, Serialize};
 use tradinx_core::{AccountId, PositionKey};
@@ -11,7 +13,7 @@ use crate::open::{is_about_the_same, KINDS};
 use super::error::DUPLICATE_KEY;
 use super::rows::{bson_date, date};
 use super::transaction::{Failure, Work};
-use super::{all, error, limited, names, Store, StoreError};
+use super::{error, limited, names, Store, StoreError};
 
 /// One of the texts of an alert.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -79,13 +81,16 @@ impl Store {
         names(limited(async { users.await }).await?)
     }
 
-    /// The oldest first.
+    /// The oldest first, without those that cannot be read.
     pub async fn open_alerts(&self, user: &str) -> Result<Vec<SavedAlert>, StoreError> {
         let alerts = self.alerts();
         let filter = doc! { "user": user, "is_open": true };
         let order = doc! { "first_at": 1, "_id": 1 };
-        let rows = limited(async { all(alerts.find(filter).sort(order).await?).await });
-        Ok(rows.await?.into_iter().map(saved).collect())
+        let found = limited(async {
+            let cursor = alerts.find(filter).sort(order).await?;
+            self.found(("alerts", &["account"]), cursor).await
+        });
+        Ok(found.await?.rows.into_iter().map(saved).collect())
     }
 
     /// Closes first, so that a problem that is over and one that begins can be
@@ -160,12 +165,8 @@ impl Store {
         session: &mut ClientSession,
     ) -> Result<Vec<AlertRow>, Failure> {
         let alerts = self.alerts();
-        let mut cursor = alerts.find(filter).session(&mut *session).await?;
-        let mut rows = Vec::new();
-        while let Some(row) = cursor.next(&mut *session).await {
-            rows.push(row?);
-        }
-        Ok(rows)
+        let cursor = alerts.find(filter).session(&mut *session).await?;
+        Ok(self.readable("alerts", cursor, session).await?)
     }
 
     async fn solve(
@@ -223,8 +224,9 @@ impl Store {
             "key": to_bson(&alert.key)?,
         };
         let alerts = self.alerts();
-        let open = alerts.find_one(same.clone());
-        let open = open.session(&mut *session).await?;
+        let open = alerts.clone_with_type::<Document>();
+        let open = open.find_one(same.clone()).session(&mut *session).await?;
+        let open = open.and_then(|row| AlertRow::mended(row, user, alert, now));
         let others = open
             .as_ref()
             .map_or_else(Vec::new, |row| others(row, alert));
@@ -238,14 +240,18 @@ impl Store {
             .into_iter()
             .chain([Part::new(alert, write)])
             .collect();
+        let (first_at, count) = match &open {
+            Some(row) => (row.first_at, row.count.saturating_add(1)),
+            None => (bson_date(now), 1),
+        };
         let new = doc! {
             "$set": {
                 "parts": to_bson(&parts)?,
                 "at": bson_date(now),
+                "first_at": first_at,
+                "count": count,
                 "write": write,
             },
-            "$setOnInsert": { "first_at": bson_date(now) },
-            "$inc": { "count": 1_i64 },
         };
         let update = alerts.update_one(same, new).upsert(true);
         match update.session(session).await {
@@ -270,7 +276,8 @@ impl Work for SaveAlerts<'_> {
         store: &Store,
         session: &mut ClientSession,
     ) -> Result<Option<()>, Failure> {
-        let alerts = store.alerts();
+        // Whether it can be read makes no difference here.
+        let alerts = store.alerts().clone_with_type::<Document>();
         let own = alerts.find_one(doc! { "user": self.user, "write": self.write });
         Ok(own.session(session).await?.map(|_| ()))
     }
@@ -284,6 +291,34 @@ impl Work for SaveAlerts<'_> {
         store
             .write_alerts(self.user, self.changes, self.write, now, session)
             .await
+    }
+}
+
+impl AlertRow {
+    /// The open row that an alert belongs to. Of one that cannot be read it keeps
+    /// each part that can be, so that the user can still be told the new one.
+    fn mended(row: Document, user: &str, alert: &Alert, now: DateTime<Utc>) -> Option<AlertRow> {
+        let id = row.get_object_id("_id").ok()?;
+        let parts = row.get_array("parts").cloned().unwrap_or_default();
+        let parts = parts
+            .into_iter()
+            .filter_map(|part| deserialize_from_bson(part).ok());
+        let (parts, date) = (parts.collect(), |name| row.get_datetime(name).ok().copied());
+        let at = date("at").unwrap_or(bson_date(now));
+        Some(AlertRow {
+            id,
+            user: user.to_string(),
+            kind: alert.kind,
+            account: alert.account.clone(),
+            key: alert.key.clone(),
+            parts,
+            count: row.get_i64("count").unwrap_or_default(),
+            first_at: date("first_at").unwrap_or(at),
+            at,
+            is_open: true,
+            closed_at: None,
+            write: row.get_object_id("write").unwrap_or(id),
+        })
     }
 }
 

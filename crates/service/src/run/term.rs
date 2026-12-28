@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::again::Restarts;
+use super::failures::{has_failed, Failures};
 use super::user::{Request, Source, UserLoop};
 use super::{Ctx, Parts};
 
@@ -20,6 +21,8 @@ pub struct Term {
     pub stop: CancellationToken,
     /// The way to the task of each user that runs now.
     users: Mutex<BTreeMap<String, mpsc::Sender<Request>>>,
+    /// Of each user whose task was started.
+    failures: Mutex<Vec<Failures>>,
     tasks: TaskTracker,
 }
 
@@ -30,6 +33,7 @@ impl Term {
             source,
             stop: CancellationToken::new(),
             users: Mutex::default(),
+            failures: Mutex::default(),
             tasks: TaskTracker::new(),
         })
     }
@@ -58,11 +62,21 @@ impl Term {
         self.users().get(user).cloned()
     }
 
+    fn failures(&self) -> MutexGuard<'_, Vec<Failures>> {
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn failing_users(&self) -> usize {
+        let failures = self.failures();
+        failures.iter().filter(|user| user.is_failing()).count()
+    }
+
     /// However the task of a user ends, it starts again, and nobody else notices
     /// it. What the user's feed has said and what is under way is kept: there is
     /// one context for the whole term.
     async fn keep_running(&self, user: &str, requests: mpsc::Receiver<Request>) {
         let ctx = Ctx::for_user(&self.parts, user);
+        self.failures().push(ctx.failures.clone());
         let (mut restarts, mut requests) = (Restarts::new(&ctx.clock), requests);
         while !self.stop.is_cancelled() {
             let work = UserLoop::new(&ctx, &self.source, &self.stop);
@@ -78,6 +92,7 @@ impl Term {
             let (sender, next) = mpsc::channel(REQUESTS);
             self.users().insert(user.to_string(), sender);
             requests = next;
+            has_failed(&ctx).await;
             if !restarts.wait(&self.stop).await {
                 return;
             }

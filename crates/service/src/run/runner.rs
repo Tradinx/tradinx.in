@@ -52,6 +52,9 @@ pub struct Health {
     pub is_in_charge: bool,
     /// Since when the database does not answer.
     pub database_away_since: Option<DateTime<Utc>>,
+    /// Users for whom nothing is copied now, because their task fails again and
+    /// again.
+    pub failing_users: usize,
 }
 
 pub struct Runner {
@@ -285,7 +288,11 @@ impl Runner {
     }
 
     pub fn health(&self) -> Health {
-        *self.health.lock().unwrap_or_else(PoisonError::into_inner)
+        let failing_users = self.term().map_or(0, |term| term.failing_users());
+        Health {
+            failing_users,
+            ..*self.health.lock().unwrap_or_else(PoisonError::into_inner)
+        }
     }
 }
 

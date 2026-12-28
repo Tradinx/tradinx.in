@@ -18,6 +18,7 @@ mod lease;
 #[path = "../store/mongo.rs"]
 mod mongo;
 mod turning;
+mod unreadable;
 #[allow(dead_code)]
 #[path = "../login/world.rs"]
 mod world;

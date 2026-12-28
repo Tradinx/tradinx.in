@@ -1,5 +1,7 @@
 //! What alerts say about the login and the feed.
 
+use std::collections::BTreeSet;
+
 use tradinx_core::{AccountId, PositionKey, Setup};
 
 use crate::alerts::{Alert, AlertKind};
@@ -69,6 +71,50 @@ pub fn exit_may_be_missing(setup: &Setup) -> Alert {
         setup.lead.0
     );
     of_the_lead(setup, text)
+}
+
+/// `lead` is None when that cannot be read either.
+pub fn setup_unreadable(setup_id: &str, lead: Option<&AccountId>) -> Alert {
+    let what = match lead {
+        Some(lead) => format!("The setup of lead account {}", lead.0),
+        None => format!("The setup {setup_id}"),
+    };
+    let text = format!(
+        "{what} cannot be read in the database of this service, so nothing that its lead does is \
+         copied, and that includes exits. It is tried again by itself. Check the positions of its \
+         followers in your broker's app, and tell whoever runs this service."
+    );
+    Alert {
+        setup_id: Some(setup_id.to_string()),
+        account: lead.cloned(),
+        ..of_the_user(AlertKind::CopyingFailed, text)
+    }
+}
+
+pub fn copy_unreadable(setup_id: Option<&str>, followers: &BTreeSet<&AccountId>) -> Alert {
+    let names: Vec<&str> = followers.iter().map(|name| name.0.as_str()).collect();
+    let of = match names.is_empty() {
+        true => String::new(),
+        false => format!(" in {}", names.join(", ")),
+    };
+    let text = format!(
+        "A copied order{of} cannot be read in the database of this service, so nobody follows it: \
+         it can still fill, and an exit may be missing. Compare your positions in your broker's app \
+         with those of the lead, and tell whoever runs this service."
+    );
+    Alert {
+        setup_id: setup_id.map(String::from),
+        ..of_the_user(AlertKind::CopyUnreadable, text)
+    }
+}
+
+pub fn copying_stopped() -> Alert {
+    let text = "Copying has stopped working for all of your setups, because this service fails \
+                again and again. Until it works, nothing that a lead does is copied, and that \
+                includes exits. It is tried again by itself. Check the positions of your followers \
+                in your broker's app."
+        .to_string();
+    of_the_user(AlertKind::CopyingStopped, text)
 }
 
 fn of_the_lead(setup: &Setup, text: String) -> Alert {

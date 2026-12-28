@@ -11,7 +11,7 @@ use crate::open::holds_copied;
 use super::error::{code, DUPLICATE_KEY};
 use super::rows::{by_id, AccountRow, BookRow, RowId, SetupRow};
 use super::transaction::{Failure, Work};
-use super::{all, limited, names, Store, StoreError};
+use super::{all, limited, names, Found, Store, StoreError, Unreadable};
 
 impl Store {
     /// Checks a new setup against the user's other ones and saves it together
@@ -59,6 +59,26 @@ impl Store {
         let find = setups.find(doc! { "user": user }).sort(doc! { "_id": 1 });
         let rows = limited(async { all(find.await?).await }).await?;
         Ok(rows.into_iter().map(|row| row.setup).collect())
+    }
+
+    /// The same with what is known of those that cannot be read.
+    pub async fn found_setups(&self, user: &str) -> Result<Found<Setup>, StoreError> {
+        let setups = self.setup_rows();
+        let find = setups.find(doc! { "user": user }).sort(doc! { "_id": 1 });
+        let what = ("setups", ["setup", "lead"]);
+        let found = limited(async { self.found((what.0, &what.1), find.await?).await }).await?;
+        let mut unreadable = Vec::new();
+        for row in found.unreadable {
+            let account = match (&row.account, &row.setup_id) {
+                (None, Some(id)) => self.lead_of_book(user, id).await?,
+                _ => row.account,
+            };
+            unreadable.push(Unreadable { account, ..row });
+        }
+        Ok(Found {
+            rows: found.rows.into_iter().map(|row| row.setup).collect(),
+            unreadable,
+        })
     }
 
     /// Those who have a setup.
@@ -190,11 +210,11 @@ impl SaveSetup<'_> {
     ) -> Result<(), Failure> {
         let setups = store.setup_rows();
         let find = setups.find(doc! { "user": self.user });
-        let mut cursor = find.session(&mut *session).await?;
-        let mut others = Vec::new();
-        while let Some(row) = cursor.next(session).await {
-            others.push(row?.setup);
-        }
+        let cursor = find.session(&mut *session).await?;
+        // The accounts of one that cannot be read stay taken: each has a row of
+        // its own.
+        let others = store.readable("setups", cursor, session).await?;
+        let others: Vec<Setup> = others.into_iter().map(|row| row.setup).collect();
         Ok(validate(self.after, &others).map_err(StoreError::Invalid)?)
     }
 

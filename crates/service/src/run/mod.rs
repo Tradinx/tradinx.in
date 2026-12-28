@@ -4,6 +4,7 @@ mod again;
 mod ctx;
 pub mod entries;
 pub mod exits;
+mod failures;
 mod gate;
 pub mod hours;
 pub mod ids;

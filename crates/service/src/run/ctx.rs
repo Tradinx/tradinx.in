@@ -10,6 +10,7 @@ use tradinx_core::{Book, Setup, Step};
 
 use super::entries::save::Tries;
 use super::exits::Lanes;
+use super::failures::Failures;
 use super::gate::Gate;
 use super::known::Known;
 use super::market::Markets;
@@ -108,6 +109,7 @@ pub struct Ctx {
     pub(super) known: Arc<Known>,
     pub(super) markets: Arc<Markets>,
     pub(super) lanes: Arc<Lanes>,
+    pub(super) failures: Failures,
     /// Held while it is decided which request of a fill is the first.
     pub(super) first_request: Arc<Mutex<()>>,
 }
@@ -120,6 +122,7 @@ impl Ctx {
             known: Arc::default(),
             markets: Arc::default(),
             lanes: Arc::default(),
+            failures: Failures::default(),
             first_request: Arc::default(),
         }
     }
