@@ -1,13 +1,15 @@
 //! Orders that show up when their units have left the book already: the account
 //! was seen without them, or an exit of an earlier book had them.
 
+use chrono::Days;
 use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
 use tradinx::run::exits::run_copies;
 use tradinx_cirrus::OrderData;
-use tradinx_core::{Copy, CopyState, Side, SkipReason};
+use tradinx_core::{with_expired, with_expiry, Copy, CopyState, Side, SkipReason};
 use tradinx_fake_cirrus::{Behaviour, Gate};
 
+use crate::aside;
 use crate::desk::*;
 use crate::endings::{begun_again, turned_on_again};
 use crate::lost::{never_placed, FORGOTTEN};
@@ -60,6 +62,23 @@ async fn an_order_that_explains_an_empty_account_was_not_too_much() {
 
     assert!(room.alerts().await.is_empty());
     assert_eq!(room.desk.held("F1").await, 0);
+}
+
+/// The contract was over before anybody heard that the order had filled. Nobody
+/// holds it any more, so nothing was closed that should have stayed.
+#[tokio::test]
+async fn an_order_of_a_contract_that_is_over_was_not_too_much() {
+    let (room, lost) = filled_unseen("gone_expired", 0).await;
+    let book = room.desk.book().await;
+    let today = book.held[0].day;
+    let known = with_expiry(&book, &key(INSTRUMENT).instrument, today);
+    let over = with_expired(&known, today + Days::new(1));
+    assert_eq!(over.lead_net, []);
+    aside::save(&room, book.version, over, Vec::new()).await;
+
+    shows_up(&room, &lost).await;
+
+    assert_eq!(room.alert_kinds().await, []);
 }
 
 /// The user is told of units that the order may have closed only now.

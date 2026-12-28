@@ -3,8 +3,8 @@
 use rust_decimal::Decimal;
 use tradinx_cirrus::OrderData;
 use tradinx_core::{
-    on_average_changed, on_copy_filled, units_too_many, AccountId, Book, Copy, CopyKind, CopyState,
-    Held, Setup,
+    is_over, on_average_changed, on_copy_filled, units_too_many, AccountId, Book, Copy, CopyKind,
+    CopyState, Held, Setup,
 };
 
 use super::super::entries::count::{book_of, count as count_entry};
@@ -235,7 +235,11 @@ fn news(ctx: &Ctx, before: &Copy, copy: Copy, book: &Book, setup: Option<&Setup>
         true => Vec::new(),
         false => over(&copy, left),
     };
-    let too_many = units_too_many(book, before, copy.filled_units);
+    let too_many = match is_over(book, &copy.key.instrument) {
+        // Nobody holds the contract any more, so none of them should have stayed.
+        true => 0,
+        false => units_too_many(book, before, copy.filled_units),
+    };
     let copy = Copy {
         closed_too_many: before.closed_too_many + too_many,
         ..copy

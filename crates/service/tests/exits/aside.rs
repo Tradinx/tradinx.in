@@ -15,7 +15,7 @@ use crate::room::*;
 use crate::still_open::*;
 use crate::world::USER;
 
-async fn save(room: &Room, version: u64, book: Book, copies: Vec<Copy>) {
+pub async fn save(room: &Room, version: u64, book: Book, copies: Vec<Copy>) {
     let desk = &room.desk;
     desk.renew_lease().await;
     let (setup, store) = (desk.setup().await, &desk.ctx.store);
