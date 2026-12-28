@@ -265,6 +265,26 @@ async fn nobody_is_stopped_for_an_old_close_that_comes_with_a_new_price() {
     }
 }
 
+/// The service has never seen this close before, and it comes first with a price from
+/// before the opening.
+#[tokio::test]
+async fn an_old_close_is_known_from_a_price_before_the_opening() {
+    let (house, service) = on_friday("kept_early", dec!(101)).await;
+    service.stop().await;
+    house.world.time.pass(2 * DAY + 8 * HOUR + 40 * MINUTE);
+    house.fake().first_price(INSTRUMENT, dec!(101), dec!(120));
+    let service = house.start().await;
+    in_charge(&service).await;
+    house.looked_at().await;
+    at_ten(&house).await;
+
+    house.price(dec!(101));
+
+    house.looked_at().await;
+    assert_eq!(state(&house).await, FollowerState::On);
+    assert_ne!(base(&house).await, dec!(120));
+}
+
 #[tokio::test]
 async fn a_loss_is_seen_although_an_old_close_comes_with_a_new_price() {
     for down in ALL {
