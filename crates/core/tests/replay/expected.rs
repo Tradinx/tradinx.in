@@ -74,7 +74,8 @@ pub fn is_limit_right(
         Side::Buy => lead + gap - limit,
         Side::Sell => limit - (lead - gap),
     };
-    let is_lowest = side == Side::Sell && limit == TICK;
+    // A sale is never offered below one step, however low the lead's price is.
+    let is_lowest = side == Side::Sell && limit == TICK && lead - gap < TICK;
     let is_near = unused >= Decimal::ZERO && unused < TICK || is_lowest;
     is_near && (limit % TICK).is_zero()
 }

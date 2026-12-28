@@ -436,6 +436,21 @@ fn an_order_of_yesterday_goes_on_filling() {
     assert_eq!(trades(&end, "same"), [2, 1, -3]);
 }
 
+/// One lot goes at the end of a closing order only when it has closed units that
+/// the follower has a share in.
+#[test]
+fn an_order_closes_only_what_the_follower_never_had() {
+    let end = outcome([
+        row(1, Sell).heard(0, Filled, 50),
+        row(2, Buy).heard(10, Filled, 11),
+        row(3, Sell).late(100, 40, Filled, 41),
+        row(4, Buy).heard(200, Filled, 20),
+    ]);
+    // Half a lot is still owed for the second order, and stays owed.
+    assert_eq!(trades(&end, "half"), [-25, 5]);
+    assert_eq!(skipped(&end), [SkipReason::TooLate]);
+}
+
 #[test]
 fn a_position_in_real_lots_is_closed_in_steps() {
     let end = outcome(in_lots([

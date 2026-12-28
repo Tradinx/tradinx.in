@@ -114,8 +114,9 @@ fn live(update: &Update) -> Arrival {
     }
 }
 
-/// Sorted like in the service, which gets the newest row first. Rows of one
-/// moment stay as they are listed, so a close can come before its open.
+/// Sorted like in the service, by the broker's time and then the creation. Rows
+/// with the same of both stay as they are listed, and no list promises an order
+/// for them. Here the newest comes first, so a close can come before its open.
 fn whole_book(rows: &BTreeMap<u32, &Update>, now: DateTime<Utc>) -> Arrival {
     let mut rows: Vec<&&Update> = rows.values().rev().collect();
     rows.sort_by_key(|row| {
