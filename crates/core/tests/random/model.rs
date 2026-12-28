@@ -61,7 +61,7 @@ struct Close {
     is_full: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Row {
     /// Below 0 for short.
     lots: i64,
@@ -122,6 +122,7 @@ impl Row {
     }
 }
 
+#[derive(Clone)]
 pub struct Model {
     lot: i64,
     leads: BTreeMap<PositionKey, Lead>,
@@ -137,6 +138,7 @@ pub struct Model {
 }
 
 /// One entry on its own, with nothing else held.
+#[derive(Clone)]
 struct Entry {
     id: Id,
     order: String,
@@ -423,6 +425,11 @@ impl Model {
         row.lots += copy.side.sign() * lots;
         let share = row.shares.entry(copy.lead_order_id.clone()).or_default();
         *share += Decimal::from(lots);
+    }
+
+    /// The day is over, and every order with it.
+    pub fn end_orders(&mut self) {
+        self.done.extend(self.seen.keys().cloned());
     }
 
     /// The stack, the held units and the shares are the same in the book.

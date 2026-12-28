@@ -10,6 +10,7 @@ mod late;
 mod model;
 mod open;
 mod position;
+mod prune;
 mod world;
 
 use std::collections::BTreeMap;

@@ -14,6 +14,7 @@ use crate::events::{Event, Tenths, FULL, INSTRUMENTS};
 use crate::model::Model;
 
 /// The book and the copies that are not finished, like in the service.
+#[derive(Clone)]
 pub struct World {
     pub setup: Setup,
     pub book: Book,
@@ -281,6 +282,13 @@ impl World {
             }
         }
         Ok(())
+    }
+
+    /// The next morning, with this book. No order of the day before fills any
+    /// more.
+    pub fn wake_up(&mut self, book: Book) {
+        self.model.end_orders();
+        self.book = book;
     }
 
     fn catch_up(&mut self, id: (AccountId, PositionKey)) -> Checked {

@@ -1,0 +1,103 @@
+//! Takes out of a book what no later step needs, so that it does not grow with
+//! every day.
+
+use std::collections::BTreeSet;
+
+use chrono::{Days, NaiveDate};
+use rust_decimal::Decimal;
+
+use crate::book::{Book, Exiting, Held, LeadProgress, Planned};
+use crate::types::PositionKey;
+
+/// Until it opens again, a broker can go on showing the orders of its last day,
+/// also over a long weekend. One that the book has forgotten would count as a
+/// new fill, so each is remembered for this long.
+const DAYS_REMEMBERED: Days = Days::new(7);
+
+/// The book at the start of `today`. Call `start_day` first. The same updates
+/// give the same steps and copies as before, as long as no order comes that is
+/// older than a week.
+///
+/// The day of a lead order is the one its ID starts with. One without a day
+/// stays.
+pub fn prune(book: &Book, today: NaiveDate) -> Book {
+    let named = named_orders(book);
+    let is_named = |id: &str| named.contains(id);
+    let is_of_before = |id: &str, day: NaiveDate| day_of(id).is_some_and(|of| of < day);
+    let first = today - DAYS_REMEMBERED;
+    let orders = book.lead_orders.iter();
+    let orders = orders.filter(|(id, _)| is_named(id) || !is_of_before(id, first));
+    // An order is only good for its day, also when nobody told its end.
+    let orders = orders.map(|(id, progress)| {
+        let progress = LeadProgress {
+            is_done: progress.is_done || is_of_before(id, first),
+            ..progress.clone()
+        };
+        (id.clone(), progress)
+    });
+    let is_done = |id: &str| book.progress(id).is_none_or(|order| order.is_done);
+    let is_needed = |row: &&Planned| {
+        let id = row.order_id.as_str();
+        let is_over = is_of_before(id, first) || is_of_before(id, today) && is_done(id);
+        is_named(id) || !is_over
+    };
+    Book {
+        lead_orders: orders.collect(),
+        lead_net: with_units(book),
+        planned: book.planned.iter().filter(is_needed).cloned().collect(),
+        held: rows_in_use(book, today),
+        ..book.clone()
+    }
+}
+
+fn day_of(order_id: &str) -> Option<NaiveDate> {
+    let (day, _) = order_id.split_once('-')?;
+    NaiveDate::parse_from_str(day, "%Y%m%d").ok()
+}
+
+/// The lead orders that something in the book still belongs to.
+fn named_orders(book: &Book) -> BTreeSet<&str> {
+    let layers = book.lead_layers.iter().map(|layer| layer.order_id.as_str());
+    let waiting = book.waiting.iter().map(|row| row.lead_order_id.as_str());
+    let shares = book.held.iter().flat_map(|row| &row.shares);
+    let shares = shares.map(|(id, _)| id.as_str());
+    let exits = book.exiting.iter().filter_map(|exit| {
+        let share = exit.to_take.as_ref()?;
+        let parts = share.parts.iter().map(|part| part.order_id.as_str());
+        Some(parts.chain(lead_order_of(exit)))
+    });
+    let named = layers.chain(waiting).chain(shares);
+    named.chain(exits.flatten()).collect()
+}
+
+/// The order whose fill gave this exit, from the ID of the copy. An exit that
+/// was caught up has none.
+fn lead_order_of(exit: &Exiting) -> impl Iterator<Item = &str> {
+    let names = exit.copy_id.split(':');
+    names.filter(|name| day_of(name).is_some())
+}
+
+fn with_units(book: &Book) -> Vec<(PositionKey, i64)> {
+    let nets = book.lead_net.iter().filter(|(_, net)| *net != 0);
+    nets.cloned().collect()
+}
+
+/// The rows without those that hold nothing, once their money is of an earlier
+/// day.
+fn rows_in_use(book: &Book, today: NaiveDate) -> Vec<Held> {
+    let is_in_use = |row: &&Held| {
+        let is_empty = row.units == 0 && row.shares.is_empty();
+        let has_money = row.day >= today && row.realised_today != Decimal::ZERO;
+        !is_empty || has_money || is_worked_on(book, row)
+    };
+    book.held.iter().filter(is_in_use).cloned().collect()
+}
+
+/// A copy that is not finished compares what it saw with the row.
+fn is_worked_on(book: &Book, row: &Held) -> bool {
+    let waiting = book.waiting.iter().map(|row| (&row.account, &row.key));
+    let exiting = book.exiting.iter().map(|row| (&row.account, &row.key));
+    let in_doubt = book.in_doubt.iter().map(|row| (&row.account, &row.key));
+    let mut open = waiting.chain(exiting).chain(in_doubt);
+    open.any(|of| of == (&row.account, &row.key))
+}

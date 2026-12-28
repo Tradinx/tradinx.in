@@ -18,6 +18,7 @@ mod layers;
 mod lot_due;
 mod open;
 mod pnl;
+mod prune;
 mod secret;
 mod setup;
 mod step;
@@ -44,6 +45,7 @@ pub use held::{
 pub use layers::{Layer, Part};
 pub use open::{open_units, units_due, units_too_many, OpenUnits};
 pub use pnl::{day_pnl, start_day};
+pub use prune::prune;
 pub use secret::Secret;
 pub use setup::{validate, Follower, FollowerState, Setup, SetupError, SetupState, Size};
 pub use step::{on_lead_order, Step};
