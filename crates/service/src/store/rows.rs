@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tradinx_core::{AccountId, Book, Copy, CopyState, Fill, Setup, SetupState};
 
 use super::StoreError;
+use crate::days::Day;
 
 /// MongoDB takes 16 MiB per document. The rest is room for the other fields.
 const MOST_BYTES: usize = 15 * 1024 * 1024;
@@ -141,4 +142,17 @@ pub(super) struct AccountRow {
     pub account: AccountId,
     pub setup_id: String,
     pub write: ObjectId,
+}
+
+/// One day of an account.
+#[derive(Serialize, Deserialize)]
+pub(super) struct DayRow {
+    #[serde(rename = "_id")]
+    pub id: RowId,
+    pub user: String,
+    /// In India, as "2027-01-15".
+    pub date: String,
+    pub created_at: BsonDateTime,
+    pub write: ObjectId,
+    pub day: Day,
 }

@@ -6,6 +6,7 @@ mod alerts;
 mod books;
 mod connections;
 mod copies;
+mod days;
 mod error;
 mod lease;
 mod logins;
@@ -29,7 +30,7 @@ use mongodb::{Client, Collection, Cursor, Database, IndexModel};
 use serde::de::DeserializeOwned;
 use tradinx_core::Secret;
 
-pub use books::Begun;
+pub use books::{Begun, UserBook};
 pub(crate) use connections::{Connection, Marks, SealedTokens};
 pub use copies::CopyChange;
 pub use error::StoreError;
@@ -38,11 +39,13 @@ pub(crate) use logins::LoginRow;
 pub use steps::Saved;
 
 use alerts::AlertRow;
-use rows::{AccountRow, BookRow, CopyRow, FillRow, SetupRow};
+use rows::{AccountRow, BookRow, CopyRow, DayRow, FillRow, SetupRow};
 
 /// How long a single call may take, and how long MongoDB is looked for.
 const CALL_LIMIT: Duration = Duration::from_secs(3);
 const KEEP_FOR: Duration = Duration::from_secs(2 * 365 * 24 * 60 * 60);
+/// For the results of a day. Nobody asks for them after it.
+const KEEP_DAYS_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// For alerts, once they are closed.
 const KEEP_ALERTS_FOR: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 
@@ -91,6 +94,7 @@ impl Store {
             "alerts",
             "books",
             "copies",
+            "days",
             "fills",
             "setups",
             "setup_accounts",
@@ -137,6 +141,9 @@ impl Store {
         self.copies().create_index(expiring.clone()).await?;
         self.fills().create_index(expiring).await?;
         self.make_alert_indexes().await?;
+        let expiring = IndexOptions::builder().expire_after(KEEP_DAYS_FOR).build();
+        let expiring = index(doc! { "created_at": 1 }, expiring);
+        self.days_rows().create_index(expiring).await?;
         let at_once = IndexOptions::builder().expire_after(Duration::ZERO).build();
         let at_its_time = index(doc! { "expires_at": 1 }, at_once);
         for name in [logins::LOGINS, logins::SESSIONS] {
@@ -174,6 +181,10 @@ impl Store {
 
     fn copies(&self) -> Collection<CopyRow> {
         self.db.collection("copies")
+    }
+
+    fn days_rows(&self) -> Collection<DayRow> {
+        self.db.collection("days")
     }
 
     fn fills(&self) -> Collection<FillRow> {

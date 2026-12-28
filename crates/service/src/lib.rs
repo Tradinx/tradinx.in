@@ -5,6 +5,7 @@ pub mod alerts;
 pub mod clock;
 pub mod config;
 pub mod crypto;
+pub mod days;
 mod india;
 pub mod login;
 mod open;

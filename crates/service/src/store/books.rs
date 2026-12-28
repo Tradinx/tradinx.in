@@ -13,7 +13,7 @@ use crate::india;
 use super::open::{Units, Writer};
 use super::rows::{bson_date, by_id, check_size, BookRow, RowId};
 use super::transaction::{Failure, Work};
-use super::{limited, Lease, Store, StoreError};
+use super::{all, limited, Lease, Store, StoreError};
 
 impl Store {
     /// Saves the first book when a setup is turned on. `setup` is what the
@@ -49,6 +49,32 @@ impl Store {
         let find = books.find_one(by_id(user, setup_id));
         let row = limited(async { find.await }).await?;
         Ok(row.map(|row| row.book))
+    }
+
+    /// Every book of the user, also of setups that were deleted, except those
+    /// that still have the version that is given for their setup.
+    pub async fn newer_books(
+        &self,
+        user: &str,
+        known: BTreeMap<String, u64>,
+    ) -> Result<Vec<UserBook>, StoreError> {
+        let same = known.into_iter().map(|(setup_id, version)| {
+            // MongoDB has no numbers without a sign.
+            let version = i64::try_from(version).unwrap_or(i64::MAX);
+            doc! { "setup_id": setup_id, "version": version }
+        });
+        let same: Vec<_> = same.collect();
+        let filter = match same.is_empty() {
+            true => doc! { "user": user },
+            false => doc! { "user": user, "$nor": same },
+        };
+        let books = self.books();
+        let rows = limited(async { all(books.find(filter).await?).await }).await?;
+        let books = rows.into_iter().map(|row| UserBook {
+            began_at: row.began_at,
+            book: row.book,
+        });
+        Ok(books.collect())
     }
 
     pub(super) async fn book_row(
@@ -158,6 +184,13 @@ pub(super) fn check_book(setup: &Setup, book: &Book) -> Result<(), StoreError> {
         return Err(StoreError::Conflict);
     }
     check_size(book)
+}
+
+/// A book, and the version of the first one since its setup was turned on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UserBook {
+    pub began_at: u64,
+    pub book: Book,
 }
 
 /// The book of a setup that was turned on.
