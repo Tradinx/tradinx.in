@@ -1,7 +1,7 @@
 //! Exits that are owed without a new fill of the lead: after a stop, after a
 //! login, and when a market opens.
 
-use tradinx_core::{catch_up, plan_exit, AccountId, CatchUp, SetupState, Step};
+use tradinx_core::{catch_up, plan_exit, AccountId, CatchUp, Exiting, SetupState, Step};
 
 use super::super::hours::{is_open, Purpose};
 use super::super::market::market_now;
@@ -67,6 +67,11 @@ impl UserLoop {
         let Some((setup, book)) = setup.zip(store.book(user, setup_id).await?) else {
             return Ok(true);
         };
+        // Until it is worked out, nobody knows what it leaves for the next one.
+        let is_own = |exit: &Exiting| exit.account == *account && exit.key == *key;
+        if book.exiting.iter().any(is_own) {
+            return Ok(false);
+        }
         // Never the same twice: the version changes with every save, and the time
         // when a deleted setup comes back under its old name.
         let id = format!(

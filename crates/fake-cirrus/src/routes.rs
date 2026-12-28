@@ -338,6 +338,10 @@ async fn once(
     body: Bytes,
     action: Action,
 ) -> Outcome {
+    let arrival = take(&mut lock(&world).script, Kind::Arrival);
+    if let Some(Behaviour::HoldRequest(gate)) = arrival {
+        gate.hold().await;
+    }
     let fingerprint = format!("{route}\n{}", canonical(&String::from_utf8_lossy(&body)));
     let (key, mut outcome) = {
         let mut guard = lock(&world);

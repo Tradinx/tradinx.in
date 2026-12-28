@@ -35,12 +35,15 @@ async fn losing_the_lease_stops_sending() {
         })
         .await;
     let sends = house.sends();
+    // Not even the feed is opened again.
+    house.fake().script(Behaviour::DropStream);
+    let streams = house.streams();
     house.lead_of("L1", OTHER, Side::Buy, 75);
     for _ in 0..20 {
         house.world.time.pass(5);
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(house.sends(), sends);
+    assert_eq!((house.sends(), house.streams()), (sends, streams));
     assert_eq!(house.held("F1").await, 75);
 
     // It gets the lease again when the other one is gone.
@@ -62,6 +65,19 @@ async fn a_lease_that_was_not_renewed_in_time_counts_as_lost() {
     in_charge(&service).await;
     assert!(house.term().await > term);
     assert_eq!(house.orders_of("F1").len(), 1);
+}
+
+/// The database would still renew it, but its writes would come too late.
+#[tokio::test]
+async fn a_renewal_that_comes_late_ends_the_term() {
+    let (house, _service) = House::on("late_renewal", &["F1"]).await;
+    assert_eq!(house.streams(), 1);
+    house.world.time.pass(25);
+    house
+        .until("no new term began", || async { house.streams() == 2 })
+        .await;
+    house.lead(Side::Buy, 75);
+    house.until_held("F1", 75).await;
 }
 
 #[tokio::test]

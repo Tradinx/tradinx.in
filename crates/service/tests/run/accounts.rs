@@ -42,6 +42,10 @@ async fn exit_with_a_lost_login_raises_an_alert() {
     let told = service.told();
     let logins = told.iter().filter(|kind| **kind == AlertKind::LoginNeeded);
     assert_eq!(logins.count(), 1, "{told:?}");
+    // A new set of snapshots asks for what is owed, and that waits too.
+    house.new_stream().await;
+    house.pass(10).await;
+    assert_eq!(house.exits("F1").await.len(), 1);
 
     house.change_account("F1", |_| {});
     house
@@ -52,7 +56,6 @@ async fn exit_with_a_lost_login_raises_an_alert() {
     assert_eq!(house.position("F1"), 0);
     let sold = house.orders_of("F1");
     assert_eq!(sold.iter().map(|order| order.filled).sum::<i64>(), 150);
-    assert_eq!(house.streams(), 1);
 }
 
 /// The units are from an order that the lead has closed. That it has bought again
@@ -124,6 +127,7 @@ async fn an_exit_that_waited_for_the_market_is_sent_when_it_opens() {
     house
         .pass_until("the exit has not failed", || async {
             house.alert(AlertKind::ExitNeeded).await.is_some()
+                && house.alert(AlertKind::LoginNeeded).await.is_some()
         })
         .await;
     service.kill();
@@ -144,6 +148,8 @@ async fn an_exit_that_waited_for_the_market_is_sent_when_it_opens() {
         })
         .await;
     assert_eq!((house.held("F1").await, house.sends()), (75, before));
+    // One that was made now would only fail or wait.
+    assert_eq!(house.exits("F1").await.len(), 1);
 
     house
         .pass_until("the exit was not sent", || async {

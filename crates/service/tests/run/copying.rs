@@ -63,9 +63,14 @@ async fn a_price_that_never_comes_is_skipped() {
     house.pass(5).await;
     assert_eq!(house.entries("F1").await[0].state, CopyState::Pending);
 
-    house.pass(5).await;
-
-    house.until_held("F1", 0).await;
+    house
+        .pass_until("the entry still waits", || async {
+            house.open_copies().await.is_empty()
+        })
+        .await;
+    let waited = house.world.db.clock.now() - house.entries("F1").await[0].created_at;
+    assert!((10..=20).contains(&waited.num_seconds()), "{waited}");
+    assert_eq!((house.held("F1").await, house.position("F1")), (0, 0));
     let entry = house.entries("F1").await.remove(0);
     let why = (entry.state, entry.reason);
     assert_eq!(why, (CopyState::Skipped, Some(SkipReason::NoPrice)));

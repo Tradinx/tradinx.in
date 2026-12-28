@@ -24,11 +24,11 @@ use tradinx::run::{Notice, Runner, RunnerParts, Timings, TurnOnError, TurnedOn};
 use tradinx::store::Store;
 use tradinx_cirrus::{http_client, Cirrus, FeedTimings, Timeouts};
 use tradinx_core::{
-    AccountId, Book, Copy, CopyKind, Follower, InstrumentId, PositionKey, Product, Setup,
-    SetupState, Side, Size,
+    AccountId, Book, Copy, CopyKind, CopyState, Follower, InstrumentId, PositionKey, Product,
+    Setup, SetupState, Side, Size,
 };
 use tradinx_fake_cirrus::{
-    Behaviour, FakeAccount, FakeCirrus, FakeInstrument, FakeOrder, Recorded,
+    Behaviour, FakeAccount, FakeCirrus, FakeInstrument, FakeOrder, Gate, Recorded,
 };
 
 use crate::world::{tokens, World, USER};
@@ -61,7 +61,7 @@ pub fn key(instrument: &str) -> PositionKey {
 
 pub fn setup(id: &str, lead: &str, followers: &[&str]) -> Setup {
     let follower = |name: &&str| Follower {
-        // A killed service takes over a while later.
+        // The next start gets the lease of a killed one only a while later.
         max_delay_secs: 60,
         ..Follower::with_starting_limits(account(name), Size::Multiplier(dec!(1)))
     };
@@ -285,6 +285,24 @@ impl House {
             self.fake().streams_opened_at().len() > before
         })
         .await;
+    }
+
+    /// The lead sells 75 two times. The first exit is on its way to Cirrus until
+    /// the gate is opened, and the second one is saved and waits for its turn.
+    pub async fn exit_behind_an_exit(&self) -> Gate {
+        let gate = Gate::new();
+        self.fake().script(Behaviour::HoldRequest(gate.clone()));
+        self.lead(Side::Sell, 75);
+        gate.reached().await;
+        self.lead(Side::Sell, 75);
+        self.until("the second exit is not saved", || async {
+            self.open_copies().await.len() == 2
+        })
+        .await;
+        let states = self.exits("F1").await.into_iter().map(|exit| exit.state);
+        let states: Vec<_> = states.collect();
+        assert_eq!(states, [CopyState::Sent, CopyState::Pending]);
+        gate
     }
 
     /// Everything that the feed brought until now is worked on: an order of the

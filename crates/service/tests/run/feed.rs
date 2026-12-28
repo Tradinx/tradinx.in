@@ -43,6 +43,56 @@ async fn fills_missed_while_disconnected() {
     assert_eq!(house.orders_of("F1").len(), 2);
 }
 
+/// The broker of the lead does not say when an order filled. Live that is now,
+/// and after a gap it can be long ago.
+#[tokio::test]
+async fn a_missed_fill_without_a_time_is_late() {
+    let (house, _service) = House::on("no_time", &["F1"]).await;
+    let without_time = |tag: &str| {
+        let row = house.fake().order_row(tag);
+        let mut row: serde_json::Value = serde_json::from_str(&row).unwrap();
+        row["broker_updated_at"] = serde_json::Value::Null;
+        row
+    };
+    house.fake().hold_updates(true);
+    house.lead(Side::Buy, 75);
+    let first = house.orders_of("L1")[0].order_tag.clone();
+    let row = without_time(&first).to_string();
+    house.fake().push_order("L1", &row);
+    house
+        .until("the live one is not copied", || async {
+            house.sends() == 1
+        })
+        .await;
+
+    house.lead_of("L1", OTHER, Side::Buy, 75);
+    let second = house.orders_of("L1")[1].order_tag.clone();
+    house.fake().script(Behaviour::NoSnapshotDone);
+    let rows = json!([without_time(&second), without_time(&first)]);
+    // The stream tells its own snapshots first.
+    house.new_stream().await;
+    let snapshot = json!({
+        "type": "snapshot", "account": "L1", "kind": "orders", "data": rows,
+    });
+    house
+        .until("the set has not begun", || async {
+            house.fake().stream_messages().len() >= 2
+        })
+        .await;
+    house.fake().send_message(USER, &snapshot.to_string());
+    let done = json!({ "type": "snapshot_done" }).to_string();
+    house.fake().send_message(USER, &done);
+
+    house
+        .until("the second one is not saved", || async {
+            house.entries("F1").await.len() == 2
+        })
+        .await;
+    let entry = house.entries("F1").await.remove(1);
+    let why = (entry.state, entry.reason);
+    assert_eq!(why, (CopyState::Skipped, Some(SkipReason::TooLate)));
+}
+
 /// Not known is not empty. The lead is not flat, and neither is the follower.
 #[tokio::test]
 async fn missing_orders_mean_unknown_not_none() {
@@ -83,6 +133,9 @@ async fn what_is_missing_changes_nothing() {
         }
     }
     house.caught_up().await;
+    // Nobody knows either whether anything can be sent into F2 now.
+    let entries = house.entries("F2").await;
+    assert_eq!(entries[1].reason, Some(SkipReason::LoginNeeded));
     for follower in ["F1", "F2"] {
         assert_eq!(house.held(follower).await, 75);
         let exits = house.exits(follower).await;

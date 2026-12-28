@@ -7,7 +7,6 @@ use tradinx_core::{Copy, CopyKind, CopyState, Seen, SkipReason};
 
 use super::super::entries::{price_entries, save::skip, saved_price};
 use super::super::exits::run_copies;
-use super::super::known::has_passed;
 use super::super::market::tick_now;
 use super::state::{Report, UserLoop};
 use crate::store::StoreError;
@@ -72,6 +71,8 @@ impl UserLoop {
         let (ready, held): (Vec<Copy>, Vec<Copy>) = open.into_iter().partition(is_known);
         self.end_entries(&held).await;
         self.start(&ready);
+        let is_open = |id: &String| ready.iter().any(|copy| copy.id == *id);
+        self.no_price_since.retain(|id, _| is_open(id));
         for copy in ready.iter().filter(|copy| waits_for_price(copy)) {
             self.look_for_price(copy).await?;
         }
@@ -109,8 +110,11 @@ impl UserLoop {
                     .await?;
             }
         }
-        let (wait, now) = (self.ctx.timings.price_wait, self.ctx.clock.now());
-        if has_passed(copy.created_at, wait, now) {
+        // The wait begins when this loop sees the entry. After a start the price
+        // and the tick must be asked for anew.
+        let now = self.ctx.clock.steady();
+        let since = *self.no_price_since.entry(copy.id.clone()).or_insert(now);
+        if now.saturating_sub(since) >= self.ctx.timings.price_wait {
             // Nothing changes when it got its price just now.
             skip(&self.ctx, copy, SkipReason::NoPrice).await;
         }

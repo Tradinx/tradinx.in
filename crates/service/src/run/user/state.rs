@@ -75,6 +75,8 @@ pub struct UserLoop {
     /// Copies that a task works on.
     pub(super) running: BTreeSet<String>,
     pub(super) ticks_asked: BTreeSet<InstrumentId>,
+    /// Since when each entry waits here for its price.
+    pub(super) no_price_since: BTreeMap<String, Duration>,
 
     pub(super) away: BTreeMap<AccountId, Away>,
     /// A position of each account with an exit that is open or has failed.
@@ -114,6 +116,7 @@ impl UserLoop {
             followed: BTreeSet::new(),
             running: BTreeSet::new(),
             ticks_asked: BTreeSet::new(),
+            no_price_since: BTreeMap::new(),
             away: BTreeMap::new(),
             exits_due: BTreeMap::new(),
             told_waiting: BTreeSet::new(),

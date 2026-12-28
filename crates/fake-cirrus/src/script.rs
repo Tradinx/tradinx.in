@@ -17,8 +17,8 @@ use crate::reply::{check_slice_reason, oauth_status_of, status_of};
 /// `AskToWait` fit a place, an exit or a cancel; `RefuseCancel` and
 /// `UnknownCancel` a cancel; `LoseTokens`, `HoldTokens`, `OddLife` and
 /// `RefuseTokens` a request for tokens; `LoseRefresh`, `RefuseRefresh` and
-/// `HoldRefresh` a refresh of the positions; `CloseStream` a new stream; `OddSnapshot`, `GapInSnapshot` and
-/// `NoSnapshotDone` a set of snapshots; the others a place or an exit. A code
+/// `HoldRefresh` a refresh of the positions; `CloseStream` a new stream;
+/// `OddSnapshot`, `GapInSnapshot` and `NoSnapshotDone` a set of snapshots; the others a place or an exit. A code
 /// or reason that the API does not have panics.
 #[derive(Clone, Debug)]
 pub enum Behaviour {
@@ -37,6 +37,9 @@ pub enum Behaviour {
     SlowAnswer(Duration),
     /// Do what is asked, and answer when the gate is opened.
     HoldAnswer(Gate),
+    /// The request is still on its way until the gate is opened. Until then
+    /// nothing is done, and its key is not known.
+    HoldRequest(Gate),
     /// Refuse this many requests with this error code. Nothing is done.
     RefuseTimes { code: &'static str, times: u32 },
     /// Refuse this many requests with `rate_limited` and this wait.
@@ -99,6 +102,8 @@ pub enum Behaviour {
 /// What a request asks for.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
+    /// The way of a place or an exit to Cirrus.
+    Arrival,
     /// A place or an exit.
     Order,
     Cancel,
@@ -123,6 +128,7 @@ impl Behaviour {
             Behaviour::RefuseCancel { .. } | Behaviour::UnknownCancel { .. } => {
                 kind == Kind::Cancel
             }
+            Behaviour::HoldRequest(_) => kind == Kind::Arrival,
             Behaviour::HoldRead(_) | Behaviour::RefuseReads { .. } => kind == Kind::Read,
             Behaviour::LoseRefresh { .. }
             | Behaviour::RefuseRefresh { .. }
