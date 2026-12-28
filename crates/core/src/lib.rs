@@ -7,6 +7,7 @@ mod book;
 mod catch_up;
 mod contract;
 mod copy;
+mod daily_loss;
 mod doubt;
 mod due;
 mod entry;
@@ -31,6 +32,7 @@ pub use book::{Book, Exiting, Held, LeadOrder, LeadProgress, Planned, Waiting};
 pub use catch_up::{catch_up, CatchUp};
 pub use contract::{on_expired, with_multiplier};
 pub use copy::{Copy, CopyKind, CopyState, ExitTry, Refused, StillOpen};
+pub use daily_loss::{resume, stop_for_loss};
 pub use doubt::{closable, on_exit_dropped, on_exit_failed, on_exit_unknown, owed_units, InDoubt};
 pub use entry::{
     check_delay, check_entry, check_state, entry_lots, limit_price, Conditions, Exposure,
@@ -46,7 +48,7 @@ pub use held::{
 };
 pub use layers::{Layer, Part};
 pub use open::{open_units, units_due, units_too_many, OpenUnits};
-pub use pnl::{day_pnl, start_day};
+pub use pnl::{day_pnl, day_pnls, start_day, with_prices};
 pub use prune::prune;
 pub use secret::Secret;
 pub use setup::{validate, Follower, FollowerState, Setup, SetupError, SetupState, Size};

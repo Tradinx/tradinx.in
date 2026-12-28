@@ -184,7 +184,7 @@ fn check_limits(
         return Err(SkipReason::MaxLots);
     }
     let pnl = conditions.day_pnl.get(&follower.account);
-    if pnl.copied().unwrap_or(Decimal::ZERO) <= -follower.daily_loss {
+    if follower.has_lost_its_limit(pnl.copied().unwrap_or(Decimal::ZERO)) {
         return Err(SkipReason::DailyLoss);
     }
     Ok(())
