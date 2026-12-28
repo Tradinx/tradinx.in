@@ -66,7 +66,7 @@ fn is_for_the_loss(reason: Option<SkipReason>) -> bool {
     reason.is_some_and(|reason| reasons.contains(&reason))
 }
 
-async fn turn_on_again(house: &House, service: &Service) {
+pub async fn turn_on_again(house: &House, service: &Service) {
     let asked = service.begin(true);
     house.answered(asked).await.unwrap();
 }
@@ -347,14 +347,19 @@ async fn the_first_order_of_a_day_sees_no_loss_of_the_day_before() {
 }
 
 /// 600 were lost with the old book, and 450 with the new one. The look that would
-/// read the new book has not come yet.
+/// read the new book does not come, because no time passes.
 #[tokio::test]
 async fn an_entry_right_after_a_new_start_sees_what_was_lost_before() {
     let (house, service) = holding("loss_new_book", &["F1"]).await;
     house.price(dec!(92));
     house.looked_at().await;
     turn_off(&house).await;
-    turn_on_again(&house, &service).await;
+    house.looked_at().await;
+    let asked = service.begin(true);
+    house
+        .until("it is not turned on", || async { asked.is_finished() })
+        .await;
+    asked.await.unwrap().unwrap();
     house.lead_of("L1", OTHER, Side::Buy, 75);
     house
         .until("the new units are not held", || async {

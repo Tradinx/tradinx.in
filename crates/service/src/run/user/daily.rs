@@ -21,7 +21,7 @@ use super::state::UserLoop;
 use super::texts;
 use super::today::{book_of_today, contracts_of, prices_that_count};
 use crate::alerts::{AlertKind, SavedAlert, Solved};
-use crate::days::{BookId, Days};
+use crate::days::{BookId, Day, Days};
 use crate::india;
 use crate::open::holds_copied;
 use crate::store::{StoreError, UserBook};
@@ -45,8 +45,9 @@ pub struct LastDay {
     /// Of the book that this was worked out from, None when there is none.
     pub book_version: Option<u64>,
     pub date: NaiveDate,
-    /// Those of all accounts.
+    /// Those of all accounts, and the ones that must be saved.
     pub days: Days,
+    pub changed: Vec<Day>,
     pub without_price: Vec<AccountId>,
 }
 
@@ -62,11 +63,6 @@ impl Daily {
     pub fn book(&self, setup_id: &str) -> Option<&Book> {
         self.books.get(setup_id).map(|row| &row.book)
     }
-
-    pub fn days(&self, today: NaiveDate) -> Days {
-        let of_today = self.days.as_ref().filter(|(date, _)| *date == today);
-        of_today.map(|(_, days)| days.clone()).unwrap_or_default()
-    }
 }
 
 impl UserLoop {
@@ -80,7 +76,11 @@ impl UserLoop {
         self.unless_lost("the day", looked)
     }
 
-    fn unless_lost(&self, what: &str, looked: Result<(), StoreError>) -> Result<(), StoreError> {
+    pub(super) fn unless_lost(
+        &self,
+        what: &str,
+        looked: Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         match looked {
             Err(error @ StoreError::LeaseLost) => Err(error),
             // Something was changed at the same moment.
@@ -110,7 +110,6 @@ impl UserLoop {
         }
         let setups = store.found_setups(&user).await?;
         self.read_books(&setups.rows).await?;
-        self.read_days(today).await?;
         self.keep_results(&setups.rows, today).await?;
         for setup in &setups.rows {
             let looked = self.look_at_book(setup, &alerts, today).await;
@@ -156,22 +155,21 @@ impl UserLoop {
         Ok(())
     }
 
-    /// Nobody else changes them, so they are read once a day.
-    pub(super) async fn read_days(&mut self, today: NaiveDate) -> Result<(), StoreError> {
-        if !self
-            .daily
-            .days
-            .as_ref()
-            .is_some_and(|(date, _)| *date == today)
-        {
-            let days = self.ctx.store.days(&self.ctx.user, today).await?;
-            self.daily.days = Some((today, days));
+    /// What is kept of today. Nobody else changes it, so it is read once a day,
+    /// and again after a save that may have failed. Without it nothing can be
+    /// said about an account, so there is no other way to it.
+    pub(super) async fn days_of(&mut self, today: NaiveDate) -> Result<Days, StoreError> {
+        let known = self.daily.days.as_ref();
+        if let Some((_, days)) = known.filter(|(date, _)| *date == today) {
+            return Ok(days.clone());
         }
-        Ok(())
+        let days = self.ctx.store.days(&self.ctx.user, today).await?;
+        self.daily.days = Some((today, days.clone()));
+        Ok(days)
     }
 
     async fn save_days(&mut self, today: NaiveDate, after: Days) -> Result<(), StoreError> {
-        let changed = after.changed(&self.daily.days(today));
+        let changed = after.changed(&self.days_of(today).await?);
         // It may be saved, whatever the error says.
         self.daily.days = None;
         self.ctx.save_days(today, &changed).await?;
@@ -182,7 +180,7 @@ impl UserLoop {
     /// Keeps the results of books that have ended for an account, and forgets
     /// those of a book that an account follows again.
     async fn keep_results(&mut self, setups: &[Setup], today: NaiveDate) -> Result<(), StoreError> {
-        let mut days = self.daily.days(today);
+        let mut days = self.days_of(today).await?;
         for (setup_id, row) in &self.daily.books {
             let Some(id) = self.daily.id_of(setup_id) else {
                 continue;
@@ -208,13 +206,14 @@ impl UserLoop {
     /// What is kept when the book of this setup ends now.
     pub(super) async fn last_day(&mut self, setup: &Setup) -> Result<LastDay, StoreError> {
         let today = self.today();
-        self.read_days(today).await?;
+        let before = self.days_of(today).await?;
         let (store, user) = (&self.ctx.store, &self.ctx.user);
         let Some(row) = store.user_book(user, &setup.id).await? else {
             return Ok(LastDay {
                 book_version: None,
                 date: today,
-                days: self.daily.days(today),
+                changed: Vec::new(),
+                days: before,
                 without_price: Vec::new(),
             });
         };
@@ -225,11 +224,13 @@ impl UserLoop {
         let book = book_of_today(&row.book, &contracts_of(&self.ctx, &row.book), today);
         let results = results(&book, &prices_that_count(&self.ctx, &book), today);
         // An account that has left the setup before keeps what it had by then.
-        let days = kept_of(self.daily.days(today), &id, results.clone(), Some(setup));
+        let days = kept_of(before.clone(), &id, results.clone(), Some(setup));
+        let days = kept_of(days, &id, results, None);
         Ok(LastDay {
             book_version: Some(row.book.version),
             date: today,
-            days: kept_of(days, &id, results, None),
+            changed: days.changed(&before),
+            days,
             without_price: without_price(&book, &self.ctx.quotes.last()),
         })
     }
@@ -240,14 +241,12 @@ impl UserLoop {
     }
 
     /// What every follower has made today, with other books that have ended.
-    /// Call `read_days` before.
     pub(super) fn day_results(
         &self,
         setup: &Setup,
         book: &Book,
-        today: NaiveDate,
+        (today, days): (NaiveDate, &Days),
     ) -> BTreeMap<AccountId, Decimal> {
-        let days = self.daily.days(today);
         let id = self.daily.id_of(&setup.id).unwrap_or(BookId {
             // Of a book that was not read yet nothing can be kept.
             setup_id: setup.id.clone(),
@@ -255,12 +254,6 @@ impl UserLoop {
         });
         let prices = prices_that_count(&self.ctx, book);
         day_pnls(book, setup, &days.kept(&id), &prices, today)
-    }
-
-    /// The setup with those paused that were stopped today, in whatever setup
-    /// that was. Call `read_days` before.
-    pub(super) fn with_stops(&self, setup: &Setup, today: NaiveDate) -> Setup {
-        paused(setup, &self.daily.days(today).stopped(), today)
     }
 
     async fn look_at_book(
@@ -310,12 +303,12 @@ impl UserLoop {
         book: &Book,
         today: NaiveDate,
     ) -> Result<(), StoreError> {
-        let results = self.day_results(setup, book, today);
+        let days = self.days_of(today).await?;
+        let results = self.day_results(setup, book, (today, &days));
         let (_, stopped) = stop_for_loss(setup, &results, today);
         if stopped.is_empty() {
             return Ok(());
         }
-        let days = self.daily.days(today);
         let days = stopped
             .iter()
             .fold(days, |days, account| days.with_stop(account));
@@ -325,12 +318,12 @@ impl UserLoop {
     /// The alert comes first: when the pause is not saved, both are looked at
     /// again.
     async fn pause_stopped(
-        &self,
+        &mut self,
         setup: &Setup,
         alerts: &[SavedAlert],
         today: NaiveDate,
     ) -> Result<(), StoreError> {
-        let after = self.with_stops(setup, today);
+        let after = with_stops(setup, &self.days_of(today).await?, today);
         if after == *setup {
             return Ok(());
         }
@@ -355,6 +348,12 @@ fn without_price(book: &Book, prices: &Prices) -> Vec<AccountId> {
     let rows = rows.filter(|row| row.units != 0 && !prices.contains_key(&row.key.instrument));
     let accounts: BTreeSet<_> = rows.map(|row| row.account.clone()).collect();
     accounts.into_iter().collect()
+}
+
+/// The setup with those paused that were stopped today, in whatever setup that
+/// was.
+pub(super) fn with_stops(setup: &Setup, days: &Days, today: NaiveDate) -> Setup {
+    paused(setup, &days.stopped(), today)
 }
 
 /// Keeps the results of one book for the accounts that do not follow `setup` any

@@ -106,9 +106,9 @@ impl UserLoop {
             book_version,
             date,
             days,
+            changed,
             without_price,
         } = last;
-        let changed = days.changed(&self.daily.days(date));
         let last = LastDays {
             book_version,
             date,

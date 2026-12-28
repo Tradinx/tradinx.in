@@ -25,6 +25,7 @@ mod logs;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;
+mod stops;
 mod turning;
 mod unreadable;
 mod waiting;

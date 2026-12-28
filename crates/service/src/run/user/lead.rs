@@ -12,8 +12,10 @@ use tradinx_core::{
 use super::super::market::{tick_now, until_answered};
 use super::super::orders::lead_order;
 use super::conflicts::Conflicts;
+use super::daily::with_stops;
 use super::state::{Report, UserLoop};
 use super::today::{book_of_today, contracts_of};
+use crate::days::Days;
 use crate::india;
 use crate::open::holds_copied;
 use crate::store::{Found, StoreError};
@@ -139,13 +141,13 @@ impl UserLoop {
     ) -> Result<Option<(Setup, Book)>, StoreError> {
         let (setup, saved) = &view;
         let today = self.today();
-        self.read_days(today).await?;
+        let days = &self.days_of(today).await?;
         // What an earlier day has left is counted on that day.
         let book = &match is_of_an_earlier_day(order, today) {
             true => saved.clone(),
             false => book_of_today(saved, &contracts_of(&self.ctx, saved), today),
         };
-        let as_today = &self.with_stops(setup, today);
+        let as_today = &with_stops(setup, days, today);
         let tick = self.tick_of(order);
         // An exit needs no price, so nothing waits for the tick. The order is
         // given again when it is known, and then its entries get their limit.
@@ -155,7 +157,7 @@ impl UserLoop {
         };
         let (tick, conditions) = (
             tick.unwrap_or_default(),
-            self.conditions(setup, book, today),
+            self.conditions(setup, book, (today, days)),
         );
         let own_app = &self.ctx.own_app;
         let step = on_lead_order(book, as_today, &given, tick, own_app, seen, &conditions);
@@ -185,7 +187,7 @@ impl UserLoop {
         tick
     }
 
-    fn conditions(&self, setup: &Setup, book: &Book, today: NaiveDate) -> Conditions {
+    fn conditions(&self, setup: &Setup, book: &Book, day: (NaiveDate, &Days)) -> Conditions {
         let accounts = setup.followers.iter().map(|row| &row.account);
         let logged_in: BTreeSet<AccountId> = accounts
             .filter(|account| self.is_logged_in(account))
@@ -194,7 +196,7 @@ impl UserLoop {
         Conditions {
             now: self.ctx.clock.now(),
             logged_in,
-            day_pnl: self.day_results(setup, book, today),
+            day_pnl: self.day_results(setup, book, day),
         }
     }
 }
