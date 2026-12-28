@@ -15,7 +15,7 @@ pub fn exit_waits(account: &AccountId, key: &PositionKey) -> Alert {
          broker's app. But {}",
         account.0,
         key.instrument.0,
-        off_first("all setups that copy to this account are")
+        off_first("the setup that copies to this account is")
     );
     Alert {
         account: Some(account.clone()),
