@@ -147,6 +147,10 @@ async fn portfolio(
 ) -> Reply {
     let query = query_pairs(query);
     scripted_read(&world, &headers, |w, user| {
+        let refused = (kind == "orders").then(|| take(&mut w.script, Kind::OrderBook));
+        if let Some(Behaviour::RefuseOrderBooks { code, .. }) = refused.flatten() {
+            return Err(failure(code, "refused by the script", None));
+        }
         orders::books(w, user, &kind, &query)
     })
     .await

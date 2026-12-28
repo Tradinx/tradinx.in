@@ -49,6 +49,8 @@ pub enum Behaviour {
     HoldRead(Gate),
     /// Refuse this many of those reads with this error code.
     RefuseReads { code: &'static str, times: u32 },
+    /// The same only for order books.
+    RefuseOrderBooks { code: &'static str, times: u32 },
     /// This many refreshes are taken, and then nothing is read.
     LoseRefresh { times: u32 },
     /// Refuse this many refreshes with this error code. Nothing is read.
@@ -109,6 +111,7 @@ pub enum Kind {
     Cancel,
     /// Of the accounts, an instrument, an order book or positions.
     Read,
+    OrderBook,
     /// Of the positions.
     Refresh,
     Tokens,
@@ -130,6 +133,7 @@ impl Behaviour {
             }
             Behaviour::HoldRequest(_) => kind == Kind::Arrival,
             Behaviour::HoldRead(_) | Behaviour::RefuseReads { .. } => kind == Kind::Read,
+            Behaviour::RefuseOrderBooks { .. } => kind == Kind::OrderBook,
             Behaviour::LoseRefresh { .. }
             | Behaviour::RefuseRefresh { .. }
             | Behaviour::HoldRefresh(_) => kind == Kind::Refresh,
@@ -150,6 +154,7 @@ impl Behaviour {
         match self {
             Behaviour::RefuseTimes { code, .. }
             | Behaviour::RefuseReads { code, .. }
+            | Behaviour::RefuseOrderBooks { code, .. }
             | Behaviour::RefuseRefresh { code, .. } => {
                 status_of(code);
             }
@@ -174,6 +179,7 @@ fn times_left(behaviour: &mut Behaviour) -> Option<&mut u32> {
         Behaviour::RefuseTimes { times, .. }
         | Behaviour::AskToWait { times, .. }
         | Behaviour::RefuseReads { times, .. }
+        | Behaviour::RefuseOrderBooks { times, .. }
         | Behaviour::LoseRefresh { times }
         | Behaviour::RefuseRefresh { times, .. }
         | Behaviour::RefuseTokens { times, .. }

@@ -40,11 +40,15 @@ async fn starting_again_changes_nothing() {
     let before = (house.book().await, house.sends(), house.copies("F1").await);
     for _ in 0..3 {
         service.stop().await;
+        let sets = house.fake().snapshot_sets();
         service = house.start().await;
         in_charge(&service).await;
-        let streams = house.streams();
+        house
+            .until("there is no stream", || async {
+                house.fake().snapshot_sets() > sets
+            })
+            .await;
         house.new_stream().await;
-        assert!(house.streams() > streams);
         house.pass(5).await;
     }
     let after = (house.book().await, house.sends(), house.copies("F1").await);
@@ -157,7 +161,7 @@ async fn no_exit_runs_before_the_orders_of_its_account_are_known() {
     service.kill();
     house.fake().fill(&sold, 75);
     house.change_account("F1", |row| row.stale_kind = Some("orders"));
-    let refuse = Behaviour::RefuseReads {
+    let refuse = Behaviour::RefuseOrderBooks {
         code: "service_unavailable",
         times: u32::MAX,
     };
@@ -165,14 +169,14 @@ async fn no_exit_runs_before_the_orders_of_its_account_are_known() {
     let before = house.sends();
     let _next = house.start().await;
     house.world.time.pass(LEASE);
-    for _ in 0..4 {
-        house
-            .pass_until("the feed is not ready", || async {
-                house.fake().snapshot_sets() >= 2
-            })
-            .await;
-        house.pass(5).await;
-    }
+    // Cirrus knows nothing of them, however often it is asked.
+    let asked = || house.requests_to("GET", "/v1/portfolio/orders").len();
+    let first = asked();
+    house
+        .pass_until("the orders are not asked for", || async {
+            asked() >= first + 4
+        })
+        .await;
     assert_eq!(house.sends(), before);
     assert_eq!(house.held("F1").await, 150);
 
