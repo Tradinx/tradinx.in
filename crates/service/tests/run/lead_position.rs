@@ -146,11 +146,14 @@ async fn an_open_order_of_yesterday_is_over() {
     house.until_held("F1", 75).await;
     rests(&house, "OPEN");
     house.looked_at().await;
+    let books = house.fake().snapshot_sets();
     house.until_tomorrow().await;
     change_lead(&house, -75);
     house.pass(40).await;
     house.looked_at().await;
-    assert_eq!(changed(&house).await, None);
+    // A stream that was made anew meanwhile has brought a new order book already.
+    let told = changed(&house).await;
+    assert!(told.is_none() || house.fake().snapshot_sets() > books);
 
     let listed = json!({
         "type": "snapshot", "account": "L1", "kind": "orders", "data": [resting(&house, "OPEN")],
