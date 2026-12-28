@@ -11,8 +11,8 @@ use crate::open::{off_first, UNSEEN};
 pub fn exit_waits(account: &AccountId, key: &PositionKey) -> Alert {
     let text = format!(
         "The broker needs a new login for account {}. An exit of {} waits for it. Log in to the \
-         broker in Cirrus, then it is sent by itself. If you cannot, exit the copied units in your \
-         broker's app. But {}",
+         broker in Cirrus. After that it is sent by itself while the setup that copies to this \
+         account is on. If you cannot log in, exit the copied units in your broker's app. But {}",
         account.0,
         key.instrument.0,
         off_first("the setup that copies to this account is")
@@ -181,6 +181,18 @@ mod tests {
     use tradinx_core::{InstrumentId, Product, SetupState};
 
     use super::*;
+
+    /// The alert stays until the login, also when the setup is turned off.
+    #[test]
+    fn an_exit_that_waits_is_sent_by_itself_only_while_the_setup_is_on() {
+        let key = PositionKey {
+            instrument: InstrumentId("I1".into()),
+            product: Product::Mis,
+        };
+        let text = exit_waits(&AccountId("F".into()), &key).text;
+        let when = "sent by itself while the setup that copies to this account is on.";
+        assert!(text.contains(when), "{text}");
+    }
 
     /// See the same test of the alerts about open units.
     #[test]

@@ -4,6 +4,7 @@ use tradinx_core::{
     Product, Share, Side,
 };
 
+use super::texts::ONLY_BY_HAND;
 use super::*;
 use crate::alerts::AlertKind::{
     ExitNeeded, ExitedTooMuch, LateFillNotExited, LeftBehind, LeftBehindClosed,
@@ -542,6 +543,7 @@ fn whoever_is_told_to_exit_units_is_told_to_turn_the_setup_off_first() {
         setup_id: "S1",
         account: &exit.follower,
         key: &exit.key,
+        is_copying: true,
     };
     let left = |cause| place.left(cause, 75, None).text;
     let rule = format!("But {}", off_first("the setup is"));
@@ -557,6 +559,17 @@ fn whoever_is_told_to_exit_units_is_told_to_turn_the_setup_off_first() {
     }
     let text = place.in_doubt("C1", 75).text;
     assert!(text.ends_with(&rule), "{text}");
+    // Nothing is said to happen by itself once the account gets no exits.
+    let stopped = Place {
+        is_copying: false,
+        ..place
+    };
+    let failed = stopped.left(Cause::Failed("Why.".into()), 75, None);
+    for told in [failed, stopped.in_doubt("C1", 75)] {
+        assert!(told.text.contains(ONLY_BY_HAND), "{}", told.text);
+        assert!(told.text.ends_with(&rule), "{}", told.text);
+        assert!(!told.text.contains("by themselves"), "{}", told.text);
+    }
     // These must not be exited by hand at all.
     let text = left(Cause::HeldBack);
     assert!(!text.contains("turned off"), "{text}");

@@ -19,6 +19,12 @@ pub fn off_first(which: &str) -> String {
     format!("make sure first that {which} turned off: {UNSEEN}")
 }
 
+/// For units that nothing exits any more. An order from before can still be open
+/// at the broker, and it would exit as many again.
+pub(super) const ONLY_BY_HAND: &str =
+    "If you do not want them, first cancel every open order for them in \
+                            your broker's app, and then exit them there.";
+
 /// `units` of the instrument in the account.
 pub fn units_at(account: &AccountId, key: &PositionKey, units: i64) -> String {
     let name = match units {
@@ -37,6 +43,8 @@ pub struct Place<'a> {
     pub setup_id: &'a str,
     pub account: &'a AccountId,
     pub key: &'a PositionKey,
+    /// False when the account gets no exits any more.
+    pub is_copying: bool,
 }
 
 impl Place<'_> {
@@ -80,7 +88,8 @@ impl Place<'_> {
     pub(super) fn left(&self, cause: Cause, units: i64, copy_id: Option<String>) -> Alert {
         let open = self.units(units);
         let (kind, text) = match &cause {
-            Cause::Failed(why) => (AlertKind::ExitNeeded, failed(&open, why)),
+            Cause::Failed(why) if self.is_copying => (AlertKind::ExitNeeded, failed(&open, why)),
+            Cause::Failed(why) => (AlertKind::ExitNeeded, failed_at_last(&open, why)),
             Cause::HeldBack => (AlertKind::ExitNeeded, held_back(&open)),
             Cause::Stopped => (AlertKind::ExitNeeded, stopped(&open)),
             Cause::NoExit | Cause::StillHeld(_) => (AlertKind::ExitNeeded, no_exit(&open)),
@@ -94,12 +103,21 @@ impl Place<'_> {
 
     /// Nobody knows whether the exit has closed these.
     pub(super) fn in_doubt(&self, copy_id: &str, units: i64) -> Alert {
+        let next = match self.is_copying {
+            true => {
+                "They may still have to be exited. The orders are looked for until the end of the \
+                 day, and once it is clear that there were none, the units are exited by \
+                 themselves. If you do not want to wait for that, check the position and the open \
+                 orders in your broker's app before you exit anything there."
+                    .to_string()
+            }
+            false => format!(
+                "They may still be open, and nothing exits them now, because copying was stopped. \
+                 Check the position in your broker's app. {ONLY_BY_HAND}"
+            ),
+        };
         let text = format!(
-            "Nobody answered what became of the exit of {}. They may still have to be exited. The \
-             orders are looked for until the end of the day, and once it is clear that there were \
-             none, the units are exited by themselves. If you do not want to wait for that, check \
-             the position and the open orders in your broker's app before you exit anything there. \
-             But {}",
+            "Nobody answered what became of the exit of {}. {next} But {}",
             self.units(units),
             off_first("the setup is")
         );
@@ -267,6 +285,16 @@ fn failed(open: &str, why: &str) -> String {
     )
 }
 
+/// The same once nothing tries it again.
+fn failed_at_last(open: &str, why: &str) -> String {
+    format!(
+        "The exit did not go through: {} {open} are still to be exited, and nothing exits them \
+         now, because copying was stopped. {ONLY_BY_HAND} But {}",
+        sentence(why),
+        off_first("the setup is")
+    )
+}
+
 fn held_back(open: &str) -> String {
     format!(
         "{open} are still to be exited, and an order of an earlier exit that is still open at the \
@@ -278,7 +306,7 @@ fn held_back(open: &str) -> String {
 fn stopped(open: &str) -> String {
     format!(
         "Copying was stopped before everything was exited. {open} are still to be exited, and \
-         nothing exits them now. Exit them in your broker's app if you do not want them. But {}",
+         nothing exits them now. {ONLY_BY_HAND} But {}",
         off_first("the setup is")
     )
 }

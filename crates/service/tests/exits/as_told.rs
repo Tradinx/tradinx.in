@@ -2,10 +2,12 @@
 //! own must still be there afterwards.
 
 use tradinx::alerts::AlertKind;
+use tradinx::run::exits::run_copies;
 use tradinx_core::{Setup, SetupState, Side};
-use tradinx_fake_cirrus::Behaviour;
+use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::by_hand::{fills, is_marked_as_done, names, only_the_sale_is_told};
+use crate::desk::account;
 use crate::endings::begun_again;
 use crate::lost::FORGOTTEN;
 use crate::open_after_all::{goes_on, lose, settled, shows_up, REFUSED};
@@ -190,4 +192,97 @@ async fn an_order_that_sells_them_is_told_when_no_alert_names_them_any_more() {
     room.sell("4", 75).await;
     assert_eq!((room.position("F1"), room.desk.held("F1").await), (0, 0));
     only_the_sale_is_told(&room, 75).await;
+}
+
+type Change = fn(&mut Setup);
+
+fn turn_off(setup: &mut Setup) {
+    setup.state = SetupState::Off;
+}
+
+fn remove(setup: &mut Setup) {
+    setup.followers[0].account = account("F9");
+}
+
+/// 75 units whose exit was refused, whose exit waits for another order, and whose
+/// exit nobody has answered.
+async fn left_open(name: &str) -> (Room, AlertKind) {
+    match name.split_once(':').unwrap().0 {
+        "failed" => {
+            let room = Room::holding(name, &["F1"], 150).await;
+            room.fake().script(REFUSED);
+            room.sell("2", 75).await;
+            (room, AlertKind::ExitNeeded)
+        }
+        "held_back" => (held_back(name).await, AlertKind::ExitNeeded),
+        _ => {
+            let room = Room::holding(name, &["F1"], 150).await;
+            lose(&room, "2", 75).await;
+            (room, AlertKind::UnknownResult)
+        }
+    }
+}
+
+/// Nothing is tried again by then, and nobody saves the book any more.
+#[tokio::test]
+async fn what_was_told_changes_as_soon_as_the_follower_gets_no_exits() {
+    let changes: [(&str, Change); 3] = [
+        ("off", turn_off),
+        ("stop", crate::owed::stop),
+        ("gone", remove),
+    ];
+    for (what, change) in changes {
+        for left in ["failed", "held_back", "in_doubt"] {
+            let (room, kind) = left_open(&format!("{left}:{what}")).await;
+            let (before, kinds) = (room.text_of(kind).await, room.alert_kinds().await);
+            assert!(before.contains("by themselves"), "{before}");
+
+            room.desk.change_setup(change).await;
+
+            let after = names(&room, kind, 75).await;
+            assert!(after.contains("nothing exits them now"), "{after}");
+            for word in ["by themselves", "by itself"] {
+                assert!(!after.contains(word), "{after}");
+            }
+            assert!(after.contains(OFF_FIRST), "{after}");
+            assert_eq!(room.alert_kinds().await, kinds, "none is new");
+        }
+    }
+}
+
+/// Cirrus has the request already when the setup is turned off.
+#[tokio::test]
+async fn an_exit_that_fails_after_a_stop_is_not_said_to_be_tried_again() {
+    let room = Room::holding("as_told_fails", &["F1"], 75).await;
+    let gate = Gate::new();
+    room.fake().script(Behaviour::HoldRequest(gate.clone()));
+    room.fake().script(REFUSED);
+    let copies = room.desk.lead("2", Side::Sell, 75).await;
+    room.desk.renew_lease().await;
+    let running = run_copies(&room.desk.ctx, &copies);
+    gate.reached().await;
+    room.desk.change_setup(turn_off).await;
+    gate.open();
+    in_time(running).await;
+
+    let text = names(&room, AlertKind::ExitNeeded, 75).await;
+    assert!(text.contains("nothing exits them now"), "{text}");
+    assert!(!text.contains("by themselves"), "{text}");
+}
+
+/// The setup is off, and the order that held the units back is still open. Both
+/// would sell 75, so the user is told to cancel it first.
+#[tokio::test]
+async fn units_that_were_held_back_are_exited_by_hand_after_a_stop() {
+    let room = held_back("as_told_by_hand").await;
+    room.desk.change_setup(turn_off).await;
+    let text = names(&room, AlertKind::ExitNeeded, 75).await;
+    assert!(text.contains("cancel every open order"), "{text}");
+
+    room.fake().reject(&old_order(&room).order_tag);
+    goes_on(&room, 10).await;
+    sold_by_hand(&room, 75).await;
+    goes_on(&room, 10).await;
+
+    assert_eq!(room.position("F1"), 75);
 }

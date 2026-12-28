@@ -67,6 +67,7 @@ async fn nothing_was_sold_twice(house: &House, sends: usize, told: AlertKind) {
     assert_eq!(the_exit(house).await.state, CopyState::Unknown);
     let text = house.until_alert(told).await.alert.text;
     assert!(text.contains("75 units of I1 in account F1"), "{text}");
+    assert!(!text.contains("by themselves"), "{text}");
 }
 
 #[tokio::test]
