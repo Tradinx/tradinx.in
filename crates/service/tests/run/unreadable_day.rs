@@ -2,7 +2,7 @@
 
 use mongodb::bson::{doc, DateTime, Document};
 use rust_decimal_macros::dec;
-use tradinx::alerts::AlertKind;
+use tradinx::alerts::{AlertKind, Solved};
 use tradinx_core::{CopyState, Side, SkipReason};
 
 use crate::closes::on_friday;
@@ -84,9 +84,18 @@ async fn only_the_account_whose_day_cannot_be_read_gets_no_entries() {
     let entry = house.entries("F1").await.remove(1);
     let reason = Some(SkipReason::DayUnreadable);
     assert_eq!((entry.state, entry.reason), (CopyState::Skipped, reason));
-    for _ in 0..3 {
-        house.looked_at().await;
-    }
+    // It comes back when it is closed too early, and is not told again.
+    let done = Solved {
+        kinds: vec![AlertKind::CopyingFailed],
+        account: Some(account("F1")),
+        key: None,
+        setup_id: None,
+        copy_id: None,
+    };
+    house.store().solve_alerts(USER, &done).await.unwrap();
+    house.looked_at().await;
+    until_told(&house, true).await;
+    house.looked_at().await;
     let is_it = |kind: &AlertKind| *kind == AlertKind::CopyingFailed;
     assert_eq!(service.told().into_iter().filter(is_it).count(), 1);
     // The row is left as it is, so that somebody can look at it.
