@@ -117,11 +117,13 @@ pub fn copying_stopped() -> Alert {
     of_the_user(AlertKind::CopyingStopped, text)
 }
 
-/// `accounts` says which followers to compare with which lead.
-pub fn copying_works_again(accounts: &[String]) -> Alert {
+/// `accounts` says which followers to compare with which lead. With `is_out` the
+/// access is gone, so nothing is copied whatever works.
+pub fn copying_works_again(accounts: &[String], is_out: bool) -> Alert {
+    let what = if is_out { WORKS_WITHOUT } else { WORKS_AGAIN };
     let text = format!(
-        "{WORKS_AGAIN} But it had stopped on an earlier day, and nobody can see any more what the \
-         leads did until it worked again. So an exit may be missing. Compare the positions in \
+        "{what} Copying had stopped on an earlier day, and nobody can see any more what the \
+         leads did until then. So an exit may be missing. Compare the positions in \
          your broker's app: {}. Close what should not be open any more, and then mark this as \
          done.",
         accounts.join("; ")
@@ -130,9 +132,13 @@ pub fn copying_works_again(accounts: &[String]) -> Alert {
 }
 
 const WORKS_AGAIN: &str = "Copying works again.";
+/// Also true after the next login, when the alert is still open.
+const WORKS_WITHOUT: &str = "This service runs again, and all setups were turned off because \
+                             Cirrus did not accept the login any more.";
 
 pub fn is_told_as_working(alert: &Alert) -> bool {
-    alert.kind == AlertKind::CopyingStopped && alert.text.starts_with(WORKS_AGAIN)
+    let is_working = |text: &&str| alert.text.starts_with(text);
+    alert.kind == AlertKind::CopyingStopped && [WORKS_AGAIN, WORKS_WITHOUT].iter().any(is_working)
 }
 
 fn of_the_lead(setup: &Setup, text: String) -> Alert {

@@ -3,6 +3,7 @@
 
 use tradinx::alerts::AlertKind;
 use tradinx_core::SetupState;
+use tradinx_fake_cirrus::Behaviour;
 
 use crate::failing::{holds, two_setups, without_the_last_order};
 use crate::house::*;
@@ -114,4 +115,34 @@ async fn accounts_that_hold_copied_units_are_named_whoever_follows_now() {
     let alert = house.alert(AlertKind::CopyingStopped).await.unwrap().alert;
     let named = "F9, F1 with the lead L1";
     assert!(alert.text.contains(named), "{}", alert.text);
+}
+
+/// Nothing is copied by then, whatever the service does.
+#[tokio::test]
+async fn copying_is_not_said_to_work_while_the_access_is_gone() {
+    let (house, service) = sold_while_nothing_works("works_out").await;
+    service.stop().await;
+    house.world.time.break_nothing_off();
+    without_the_last_order(&house).await;
+    house.world.time.pass(DAY);
+    house.fake().script(Behaviour::RevokeAccess);
+
+    let mut service = house.start().await;
+
+    house.until_alert(AlertKind::AccessRemoved).await;
+    told_as_missed(&house).await;
+    let alert = house.alert(AlertKind::CopyingStopped).await.unwrap().alert;
+    assert!(!alert.text.contains("works again"), "{}", alert.text);
+    let told = service.told().into_iter();
+    let told = told.filter(|kind| *kind == AlertKind::CopyingStopped);
+    assert_eq!(told.count(), 1);
+
+    // The next start with a login says nothing new.
+    service.stop().await;
+    house.world.logged_in(crate::world::USER).await;
+    let mut service = house.start().await;
+    house.pass(180).await;
+    assert!(!service.told().contains(&AlertKind::CopyingStopped));
+    let after = house.alert(AlertKind::CopyingStopped).await.unwrap().alert;
+    assert_eq!(after, alert);
 }

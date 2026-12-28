@@ -71,7 +71,7 @@ impl UserLoop {
         if told.is_some_and(|row| texts::is_told_as_working(&row.alert)) {
             return Ok(true);
         }
-        let alert = texts::copying_works_again(&accounts);
+        let alert = texts::copying_works_again(&accounts, self.is_out);
         store.raise_alert(user, &alert).await?;
         self.ctx.tell(&alert);
         Ok(true)
