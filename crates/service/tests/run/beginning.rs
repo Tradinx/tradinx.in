@@ -6,7 +6,7 @@ use chrono::TimeDelta;
 use serde_json::{json, Value};
 use tradinx::run::{NotReady, TurnOnError};
 use tradinx_core::{SetupState, Side};
-use tradinx_fake_cirrus::FakeAccount;
+use tradinx_fake_cirrus::{Behaviour, FakeAccount, Gate};
 
 use crate::house::*;
 use crate::world::USER;
@@ -267,6 +267,37 @@ async fn a_lead_without_a_login_is_told_after_two_minutes() {
     let error = TurnOnError::NotReady(NotReady::LeadNotLoggedIn);
     assert_eq!(answer, Err(error));
     goes_flat(&house).await;
+}
+
+/// The setup gets another lead while the first one is read. That one holds 75
+/// from the day before, so neither of them has an order today.
+#[tokio::test]
+async fn positions_of_an_earlier_lead_are_not_used() {
+    let house = House::new("lead_of_yesterday", &["F1"]).await;
+    house.fake().add_account(USER, FakeAccount::ready("L2"));
+    house.lead(Side::Buy, 75);
+    let yesterday = house.orders_of("L1").remove(0);
+    house.fake().leave_out_order(&yesterday.order_tag);
+    house.world.time.pass(30);
+    let service = house.start().await;
+    in_charge(&service).await;
+    house.looked_at().await;
+    let gate = Gate::new();
+    house.fake().script(Behaviour::HoldRead(gate.clone()));
+    let before = requests(&house);
+    let turning = service.begin(false);
+    gate.reached().await;
+    assert_eq!(requests(&house), before + 1, "another read is held");
+    house.change_setup(|setup| setup.lead = account("L2")).await;
+    // The order book of the new lead is read long after these positions.
+    house.pass(10).await;
+    house.refresh("L2").await;
+    gate.open();
+
+    house.answered(turning).await.unwrap();
+
+    assert_eq!(house.position("L1"), 75);
+    assert_eq!(house.book().await.unwrap().lead_net, []);
 }
 
 /// Nobody would know that it is on.

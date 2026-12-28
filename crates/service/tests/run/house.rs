@@ -25,7 +25,7 @@ use tradinx::store::Store;
 use tradinx_cirrus::{http_client, Cirrus, FeedTimings, Timeouts};
 use tradinx_core::{
     AccountId, Book, Copy, CopyKind, CopyState, Follower, InstrumentId, PositionKey, Product,
-    Setup, SetupState, Side, Size,
+    Secret, Setup, SetupState, Side, Size,
 };
 use tradinx_fake_cirrus::{
     Behaviour, FakeAccount, FakeCirrus, FakeInstrument, FakeOrder, Gate, Recorded,
@@ -517,6 +517,13 @@ impl House {
     pub fn sends(&self) -> usize {
         let exits = self.requests_to("POST", "/v1/positions/exit");
         self.requests_to("POST", "/v1/orders").len() + exits.len()
+    }
+
+    /// The user has the account read from the broker.
+    pub async fn refresh(&self, name: &str) {
+        let token = Secret::new(self.world.newest_access());
+        let cirrus = Cirrus::new(self.fake().url(), http_client(timeouts()).unwrap());
+        cirrus.refresh(&token, &account(name)).await.unwrap();
     }
 
     /// Cirrus shows this account with another status or other updates.

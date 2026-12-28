@@ -63,3 +63,40 @@ pub fn keep_running<F>(
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    use chrono::Utc;
+
+    use super::*;
+
+    /// The waits get longer, up to a minute. After a long run the first one is
+    /// short again.
+    #[tokio::test]
+    async fn waits_grow_until_something_has_run_for_long() {
+        let time = Arc::new(AtomicU64::new(0));
+        let (steady, paused) = (time.clone(), time.clone());
+        let clock = Clock::new(
+            Utc::now,
+            move || Duration::from_secs(steady.load(Ordering::SeqCst)),
+            move |wait| {
+                paused.fetch_add(wait.as_secs(), Ordering::SeqCst);
+                std::future::ready(())
+            },
+        );
+        let (mut restarts, stop) = (Restarts::new(&clock), CancellationToken::new());
+        let mut waited = Vec::new();
+        for ran in [0, 0, 0, 0, 0, 0, 299, 300, 0] {
+            let ended = time.fetch_add(ran, Ordering::SeqCst) + ran;
+            assert!(restarts.wait(&stop).await);
+            waited.push(time.load(Ordering::SeqCst) - ended);
+        }
+        assert_eq!(waited, [1, 2, 4, 8, 16, 32, 60, 1, 2]);
+
+        stop.cancel();
+        assert!(!restarts.wait(&stop).await);
+    }
+}
