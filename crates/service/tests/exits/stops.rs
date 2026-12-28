@@ -47,15 +47,17 @@ async fn an_entry_is_not_repeated_without_the_lease() {
 #[tokio::test]
 async fn an_exit_goes_on_when_the_database_is_back() {
     let room = Room::holding("outage", &["F1"], 75).await;
+    let db = &room.desk.world.db;
+    let mut turn = db.turn_to_fail().await;
     let gate = Gate::new();
     room.fake().script(Behaviour::HoldAnswer(gate.clone()));
     let copies = room.desk.lead("2", Side::Sell, 150).await;
     room.desk.renew_lease().await;
     let running = run_copies(&room.desk.ctx, &copies);
     gate.reached().await;
-    let db = &room.desk.world.db;
     let began = db.clock.now();
-    let turn = db.fail("alwaysOn", "find", doc! { "errorCode": 96 }).await;
+    let away = doc! { "errorCode": 96 };
+    db.fail_now(&mut turn, "alwaysOn", "find", away).await;
     gate.open();
     let away = async {
         while db.clock.now() - began < chrono::TimeDelta::seconds(10) {

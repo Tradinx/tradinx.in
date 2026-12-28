@@ -199,13 +199,14 @@ async fn an_end_that_is_outdated_when_it_is_saved_is_dropped() {
     room.desk.pass(10).await;
     room.by_hand("F1", Side::Sell, 75);
     room.tell().await;
+    let db = &room.desk.world.db;
+    let mut turn = db.turn_to_fail().await;
     let gate = Gate::new();
     room.fake().script(Behaviour::HoldAnswer(gate.clone()));
     let copies = room.desk.lead("3", Side::Sell, 150).await;
     room.desk.renew_lease().await;
     let running = run_copies(&room.desk.ctx, &copies);
     gate.reached().await;
-    let db = &room.desk.world.db;
     let slow = doc! {
         "errorCode": 112,
         "errorLabels": ["TransientTransactionError"],
@@ -213,7 +214,8 @@ async fn an_end_that_is_outdated_when_it_is_saved_is_dropped() {
         "blockTimeMS": 500,
     };
     let after_the_answer = doc! { "skip": UPDATES_OF_AN_ANSWER };
-    let turn = db.fail(after_the_answer, "update", slow).await;
+    db.fail_now(&mut turn, after_the_answer, "update", slow)
+        .await;
     gate.open();
     in_time(db.until_failed(&turn)).await;
     let exit = room.desk.copy(&copies[0].id).await;
