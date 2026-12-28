@@ -1,6 +1,7 @@
 //! What a new day changes in a book, and what it does not.
 
 use rust_decimal_macros::dec;
+use tradinx::alerts::AlertKind;
 use tradinx_core::{FollowerState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
@@ -152,6 +153,36 @@ async fn a_contract_is_not_over_while_orders_can_be_missing() {
             house.held("F1").await == 0
         })
         .await;
+
+    assert_eq!(house.book().await.unwrap().lead_net, []);
+    let sold = house.entries("F1").await;
+    let sold = sold.iter().filter(|copy| copy.side == Side::Sell);
+    assert_eq!(sold.count(), 0);
+}
+
+/// The same for a sale that could not be saved before midnight.
+#[tokio::test]
+async fn a_contract_is_not_over_while_a_sale_of_the_lead_is_not_saved() {
+    let (house, _service) = House::at_night("unsaved_expiry", &["F1"]).await;
+    house.fake().change_instrument(INSTRUMENT, |found| {
+        found.expiry = Some("2027-01-15".into());
+    });
+    house.lead(Side::Buy, 75);
+    house.until_held("F1", 75).await;
+    house.looked_at().await;
+    house.world.db.refuse_setup("books", Some("S1")).await;
+    house.lead(Side::Sell, 75);
+    house.until_tomorrow().await;
+    let failing = house.alert(AlertKind::CopyingFailed).await;
+    assert!(failing.is_some());
+
+    house.world.db.refuse_setup("books", None).await;
+    house
+        .pass_until("the contract is not over", || async {
+            house.alert(AlertKind::CopyingFailed).await.is_none() && house.held("F1").await == 0
+        })
+        .await;
+    house.looked_at().await;
 
     assert_eq!(house.book().await.unwrap().lead_net, []);
     let sold = house.entries("F1").await;

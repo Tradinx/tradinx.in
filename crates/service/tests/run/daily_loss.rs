@@ -60,6 +60,12 @@ async fn why_not_sent(house: &House, entries: usize) -> Option<SkipReason> {
     house.entries("F1").await.remove(entries - 1).reason
 }
 
+/// A look that comes right before the order pauses the follower for it.
+fn is_for_the_loss(reason: Option<SkipReason>) -> bool {
+    let reasons = [SkipReason::DailyLoss, SkipReason::FollowerPaused];
+    reason.is_some_and(|reason| reasons.contains(&reason))
+}
+
 async fn turn_on_again(house: &House, service: &Service) {
     let asked = service.begin(true);
     house.answered(asked).await.unwrap();
@@ -273,14 +279,13 @@ async fn a_stopped_follower_goes_on_the_next_day() {
     assert_eq!(house.held("F1").await, 75);
 }
 
-/// Time stands still, so nobody has looked at the loss since the price fell.
+/// Time stands still, so hardly any look comes between the price and the order.
 #[tokio::test]
 async fn an_entry_sees_the_loss_of_its_moment() {
     let (house, _service) = holding("loss_now", &["F1"]).await;
     house.price(dec!(80));
     house.lead_of("L1", OTHER, Side::Buy, 75);
-    let reason = why_not_sent(&house, 2).await;
-    assert_eq!(reason, Some(SkipReason::DailyLoss));
+    assert!(is_for_the_loss(why_not_sent(&house, 2).await));
 }
 
 /// The same for a follower that the user has just turned on again.
@@ -317,8 +322,7 @@ async fn an_entry_sees_what_was_kept_right_after_a_start() {
 
     let _service = house.start().await;
 
-    let reason = why_not_sent(&house, 2).await;
-    assert_eq!(reason, Some(SkipReason::DailyLoss));
+    assert!(is_for_the_loss(why_not_sent(&house, 2).await));
 }
 
 /// The price fell by 20 on Friday. On Monday that is no loss of the day, also

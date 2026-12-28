@@ -85,7 +85,7 @@ async fn a_short_difference_is_not_told() {
 async fn the_time_without_a_stream_does_not_count() {
     let (house, _service) = House::holding("changed_blind", &["F1"], 75).await;
     change_lead(&house, -75);
-    house.pass(15).await;
+    house.caught_up().await;
     house.fake().script(Behaviour::CloseStream {
         code: 4000,
         times: 10_000,
@@ -169,6 +169,7 @@ async fn nothing_is_said_while_the_orders_of_the_lead_are_not_known() {
     house.fake().send_message(USER, &missing.to_string());
     house.looked_at().await;
     change_lead(&house, -75);
+    house.looked_at().await;
     house.pass(40).await;
     house.looked_at().await;
     assert_eq!(changed(&house).await, None);
