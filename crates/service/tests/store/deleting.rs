@@ -79,4 +79,7 @@ async fn an_id_with_the_book_of_another_lead_is_not_used_again() {
     assert_eq!(refused, Err(StoreError::OtherLead));
     assert_eq!(db.store.setups(USER).await, Ok(Vec::new()));
     assert_eq!(db.store.create_setup(USER, &off()).await, Ok(()));
+    // The empty book does not know what the lead has done.
+    let turned_on = db.store.change_setup(USER, &off(), &running()).await;
+    assert_eq!(turned_on, Err(StoreError::NotBegun));
 }

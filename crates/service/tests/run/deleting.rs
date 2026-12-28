@@ -78,6 +78,39 @@ async fn an_exit_on_its_way_ends_well_after_its_setup() {
     until_named(&house, "75 units").await;
 }
 
+/// The broker refuses it, and nobody sends another one any more.
+#[tokio::test]
+async fn an_exit_that_fails_after_its_setup_was_deleted_is_named() {
+    let (house, _service) = House::holding("deleted_refused", &["F1"], 150).await;
+    house.fake().script(Behaviour::RestUnfilled);
+    house.lead(Side::Sell, 75);
+    let sell = || {
+        let orders = house.orders_of("F1").into_iter();
+        orders.rev().find(|order| order.side == Side::Sell)
+    };
+    house
+        .until("there is no exit", || async { sell().is_some() })
+        .await;
+    delete(&house).await;
+    // The empty book does not count what it does.
+    let exit = house.exits("F1").await.remove(0);
+    let is_counted = house.store().is_of_current_book(USER, &exit).await;
+    assert_eq!(is_counted, Ok(false));
+    house.fake().reject(&sell().unwrap().order_tag);
+    house
+        .pass_until("the exit is not over", || async {
+            house.open_copies().await.is_empty()
+        })
+        .await;
+    assert_eq!(house.position("F1"), 150);
+    let alerts = house.alerts().await;
+    assert!(alerts
+        .iter()
+        .all(|row| row.alert.kind == AlertKind::LeftBehind));
+    let units = alerts.iter().filter_map(|row| row.alert.units);
+    assert_eq!(units.sum::<i64>(), 150);
+}
+
 #[tokio::test]
 async fn an_entry_that_fills_after_its_setup_was_deleted_is_named() {
     let (house, _service) = House::on("deleted_entry", &["F1"]).await;

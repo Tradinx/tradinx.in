@@ -65,10 +65,13 @@ impl DeleteSetup<'_> {
         if !self.user_knows {
             return Err(StoreError::HoldsCopied.into());
         }
-        let version = next(row.version);
+        let began_at = next(row.version);
+        // A setup is only turned on with a book that has just begun. This one is
+        // older than whatever the lead does from now on.
+        let version = next(began_at);
         let empty = BookRow {
             version,
-            began_at: version,
+            began_at,
             write,
             book: Book {
                 version,
