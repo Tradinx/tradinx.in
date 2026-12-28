@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::checks::Failure;
-use crate::history::History;
+use crate::history::{History, Told};
 use crate::measures::{unlucky, Unlucky};
 use crate::player::Given;
 use crate::recording::Line;
@@ -97,7 +97,7 @@ fn play_all(days: &[Day]) -> (BTreeMap<String, Total>, Vec<Failed>) {
         let day = days.get(place)?;
         let (began, mut plain) = (Instant::now(), Vec::new());
         for (number, way) in ways(day.seed).into_iter().enumerate() {
-            match play_way(&day.history, way) {
+            match play_way(&day.history.told(way.0), way) {
                 Ok(outcome) if number == 0 => plain = outcome.given,
                 Ok(_) => {}
                 Err(failure) => failures.lock().unwrap().push((place, way, failure)),
@@ -131,14 +131,13 @@ fn say_failures(days: &[Day], failures: &[Failed]) {
         kinds.entry(failed.2.check).or_default().push(failed);
     }
     for (check, cases) in kinds {
+        say(&format!("FAILED {} times: {check}", cases.len()));
         let size = |failed: &&&Failed| days[failed.0].history.updates.len();
         let (place, way, _) = cases.iter().min_by_key(size).unwrap();
         let day = &days[*place];
-        let kind = |history: &History| play_way(history, *way).err().map(|f| f.check);
-        let small = smallest(&day.history, kind);
+        let kind = |told: &Told| play_way(told, *way).err().map(|f| f.check);
+        let small = smallest(&day.history.told(way.0), kind);
         let detail = play_way(&small, *way).unwrap_err().detail;
-        let count = cases.len();
-        say(&format!("FAILED {count} times: {check}"));
         say(&format!("  {}, {way:?}: {detail}\n{small}", day.name));
     }
 }

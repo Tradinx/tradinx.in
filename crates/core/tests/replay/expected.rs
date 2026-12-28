@@ -1,12 +1,11 @@
-//! What each follower should get for an update, and what it should hold, worked
-//! out from the lead alone.
-
-use std::collections::BTreeMap;
+//! The entries that each follower should get for an update, worked out from the
+//! lead alone.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
-use tradinx_core::{AccountId, Follower, LeadOrder, PositionKey, Product, Seen, Size, SkipReason};
+use rust_decimal_macros::dec;
+use tradinx_core::{Follower, LeadOrder, Product, Seen, Side, Size, SkipReason};
 
 use crate::lead::Heard;
 
@@ -14,8 +13,8 @@ use crate::lead::Heard;
 const LONGEST_DELAY: TimeDelta = TimeDelta::seconds(10);
 /// A broker's time that is further ahead says nothing.
 const FURTHEST_AHEAD: TimeDelta = TimeDelta::seconds(60);
-/// For the rounding of shares.
-const NEARLY_NOTHING: f64 = 1e-6;
+/// The smallest step of a price.
+pub const TICK: Decimal = dec!(0.05);
 
 /// Lots that a follower enters for an order that has opened so many units.
 pub fn lots_for(size: &Size, opened: i64, lot_size: i64) -> i64 {
@@ -59,42 +58,23 @@ fn is_late(filled_at: Option<DateTime<Utc>>, seen: Seen, now: DateTime<Utc>) -> 
     }
 }
 
-type Id = (AccountId, PositionKey);
-
-/// The units of each follower that the lead still holds its part of, per order,
-/// as if every entry had filled at once. Not in whole lots.
-#[derive(Default)]
-pub struct Shares(BTreeMap<Id, BTreeMap<String, f64>>);
-
-impl Shares {
-    pub fn close(&mut self, key: &PositionKey, heard: &Heard) {
-        let rows = self.0.iter_mut().filter(|((_, own), _)| own == key);
-        for (_, shares) in rows {
-            for (order, closed, before) in &heard.closed {
-                if let Some(share) = shares.get_mut(order) {
-                    *share *= (before - closed) as f64 / *before as f64;
-                }
-            }
-        }
-    }
-
-    pub fn enter(&mut self, id: Id, order: &str, units: i64) {
-        let share = self.0.entry(id).or_default();
-        *share.entry(order.to_string()).or_default() += units as f64;
-    }
-
-    fn of(&self, id: &Id) -> f64 {
-        self.0.get(id).map_or(0.0, |shares| shares.values().sum())
-    }
-
-    /// Only whole lots are traded, so less than one lot can be missing or too
-    /// many.
-    pub fn is_met(&self, id: &Id, held: i64, lot_size: i64) -> bool {
-        let difference = (held.abs() as f64 - self.of(id)).abs();
-        difference < lot_size as f64 - NEARLY_NOTHING
-    }
-
-    pub fn is_passed(&self, id: &Id, held: i64, lot_size: i64) -> bool {
-        held.abs() as f64 >= self.of(id) + lot_size as f64 - NEARLY_NOTHING
-    }
+/// Whether an entry may have this limit: in the whole steps of the price, as far
+/// from the lead's price as the follower allows, and not a step less or more.
+pub fn is_limit_right(
+    follower: &Follower,
+    side: Side,
+    lead: Option<Decimal>,
+    limit: Option<Decimal>,
+) -> bool {
+    let (Some(lead), Some(limit)) = (lead, limit) else {
+        return lead.is_none() && limit.is_none();
+    };
+    let gap = lead * follower.max_gap_pct / Decimal::ONE_HUNDRED;
+    let unused = match side {
+        Side::Buy => lead + gap - limit,
+        Side::Sell => limit - (lead - gap),
+    };
+    let is_lowest = side == Side::Sell && limit == TICK;
+    let is_near = unused >= Decimal::ZERO && unused < TICK || is_lowest;
+    is_near && (limit % TICK).is_zero()
 }

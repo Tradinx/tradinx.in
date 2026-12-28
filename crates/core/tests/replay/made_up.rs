@@ -1,13 +1,17 @@
 //! Made-up histories, one for each pattern that lead orders really have. Times,
-//! prices and units are invented. All trade one contract with lots of 1 unit.
+//! prices and units are invented. All trade one contract, with lots of 1 unit
+//! where nothing else is said.
 //!
 //! The trades of the followers are written out: above 0 bought, below 0 sold.
 
 use chrono::{DateTime, TimeDelta, Utc};
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
 use tradinx_core::{lead_differs, LeadOrder, OrderState, Side, SkipReason};
 
-use crate::common::{key, now, order};
-use crate::history::{Feed, History, Update};
+use crate::checks::OWN_TAG;
+use crate::common::{key, net, now, order, today, OWN_APP};
+use crate::history::{order_id, Feed, History, Update};
 use crate::player::{play, Fills, Outcome};
 use crate::ways::{followers, play_way, ways, MOST_FOLLOWERS};
 use OrderState::*;
@@ -16,6 +20,7 @@ use Side::{Buy, Sell};
 /// Each history is also played with breaks and bad fills, so many times.
 const SEEDS: u64 = 50;
 const HOUR: i64 = 3_600;
+const LOT: i64 = 75;
 const INDIA_AHEAD: i64 = 5 * HOUR + HOUR / 2;
 
 fn second(at: i64) -> DateTime<Utc> {
@@ -34,7 +39,7 @@ struct Row {
 fn row(number: u32, side: Side) -> Row {
     Row {
         tag: number,
-        id: format!("day:{number}"),
+        id: order_id(today(), number),
         side,
         created: 0,
     }
@@ -69,17 +74,40 @@ impl Row {
     }
 }
 
+/// The same in lots of `LOT` units.
+fn in_lots(updates: impl IntoIterator<Item = Update>) -> impl Iterator<Item = Update> {
+    let updates = updates.into_iter();
+    updates.map(|update| Update {
+        order: LeadOrder {
+            lot_size: LOT,
+            ..update.order
+        },
+        ..update
+    })
+}
+
+fn at_average(update: Update, average: Decimal) -> Update {
+    Update {
+        order: LeadOrder {
+            average_price: Some(average),
+            ..update.order
+        },
+        ..update
+    }
+}
+
 /// Plays it in every way, and gives the outcome of the plain one.
 fn played(history: &History) -> Outcome {
     for seed in 0..SEEDS {
         for way in ways(seed) {
-            if let Err(failure) = play_way(history, way) {
-                panic!("{way:?}: {failure:?}\n{history}");
+            let told = history.told(way.0);
+            if let Err(failure) = play_way(&told, way) {
+                panic!("{way:?}: {failure:?}\n{told}");
             }
         }
     }
     let setup = followers(MOST_FOLLOWERS);
-    play(history, &setup, Feed::Live, Fills::AtOnce).unwrap()
+    play(&history.told(Feed::Live), &setup, Fills::AtOnce).unwrap()
 }
 
 fn outcome(updates: impl IntoIterator<Item = Update>) -> Outcome {
@@ -256,13 +284,32 @@ fn one_order_has_two_rows() {
     assert_eq!(trades(&end, "same"), [2, -2]);
 }
 
+/// The first order of the new day closes it. So the book could forget it, and
+/// would count it again.
 #[test]
 fn an_order_of_yesterday_is_heard_all_night() {
-    let old = row(1, Sell);
-    let nightly = (0..35).map(|n| old.again(n).late(300 * i64::from(n), 9 * HOUR, Filled, 5));
-    let end = outcome(nightly);
-    assert_eq!(all_trades(&end), [NONE, NONE, NONE, NONE]);
-    assert_eq!(end.book.lead_net, [(key("I1"), -5)], "counted once");
+    let yesterday = today().pred_opt().unwrap();
+    let old = |tag| Row {
+        id: order_id(yesterday, 1),
+        created: -9 * HOUR,
+        ..row(tag, Sell)
+    };
+    let nights = (1..35).flat_map(|n| {
+        let at = 300 * i64::from(n);
+        let new = row(100 + n, if n % 2 == 1 { Buy } else { Sell });
+        [
+            old(n).late(at, 9 * HOUR, Filled, 5),
+            new.heard(at + 60, Filled, 1),
+        ]
+    });
+    let first = [
+        old(0).late(0, 9 * HOUR, Filled, 5),
+        row(100, Buy).heard(60, Filled, 5),
+    ];
+    let end = outcome(first.into_iter().chain(nights));
+    // Nobody has copied the five.
+    assert_eq!(trades(&end, "same"), [1, -1].repeat(17));
+    assert_eq!(net(&end.book, &key("I1")), 0);
 }
 
 #[test]
@@ -387,4 +434,88 @@ fn an_order_of_yesterday_goes_on_filling() {
         ],
     });
     assert_eq!(trades(&end, "same"), [2, 1, -3]);
+}
+
+#[test]
+fn a_position_in_real_lots_is_closed_in_steps() {
+    let end = outcome(in_lots([
+        row(1, Buy).heard(0, Filled, 4 * LOT),
+        row(2, Sell).heard(10, Filled, LOT),
+        row(3, Sell).heard(20, Filled, 5 * LOT),
+        row(4, Buy).heard(30, Filled, 2 * LOT),
+    ]));
+    let expected = [
+        vec![2, -1, -1, -1, 1],
+        vec![4, -1, -3, -2, 2],
+        vec![8, -2, -6, -4, 4],
+        // A quarter of three lots is under one, and the order is over.
+        vec![3, -1, -2, -3, 3],
+    ];
+    assert_eq!(all_trades(&end), expected.map(in_units));
+}
+
+fn in_units(lots: Vec<i64>) -> Vec<i64> {
+    lots.into_iter().map(|lots| lots * LOT).collect()
+}
+
+/// As long as it is open, only whole lots of what is owed go.
+#[test]
+fn an_order_has_closed_a_part_and_waits() {
+    let (a, b) = (row(1, Buy), row(2, Sell));
+    let end = outcome(in_lots([
+        a.heard(0, Filled, 8 * LOT),
+        b.heard(10, PartiallyFilled, LOT),
+        b.heard(20, PartiallyFilled, 3 * LOT),
+    ]));
+    // Half a lot is owed first, and then one and a half.
+    let expected = [vec![4, -1], vec![8, -1, -2], vec![16, -2, -4], vec![3, -1]];
+    assert_eq!(all_trades(&end), expected.map(in_units));
+}
+
+#[test]
+fn an_order_fills_in_parts_of_a_lot() {
+    let (a, b) = (row(1, Buy), row(2, Sell));
+    let end = outcome(in_lots([
+        a.heard(0, PartiallyFilled, 50),
+        a.heard(1, PartiallyFilled, 100),
+        a.heard(2, Filled, 2 * LOT),
+        b.heard(60, Filled, 2 * LOT),
+    ]));
+    let expected = [vec![1, -1], vec![1, 1, -2], vec![2, 2, -4], vec![3, -3]];
+    assert_eq!(all_trades(&end), expected.map(in_units));
+}
+
+#[test]
+fn the_limit_is_one_percent_from_what_the_new_units_cost() {
+    let (a, b) = (row(1, Buy), row(2, Sell));
+    let end = outcome([
+        at_average(a.heard(0, PartiallyFilled, 1), dec!(100)),
+        // Two for 220, so the second has cost 120.
+        at_average(a.heard(1, Filled, 2), dec!(110)),
+        at_average(b.heard(60, Filled, 4), dec!(200)),
+    ]);
+    let own = end.given.iter().filter(|copy| copy.follower.0 == "same");
+    let limits: Vec<_> = own.filter_map(|copy| copy.limit).collect();
+    assert_eq!(limits, [dec!(101), dec!(121.2), dec!(198)]);
+}
+
+/// The lead can be a follower too, of somebody else.
+#[test]
+fn orders_of_the_copier_itself_are_not_copied() {
+    let own = |update: Update, tag: Option<&str>, app: Option<&str>| Update {
+        order: LeadOrder {
+            client_tag: tag.map(str::to_string),
+            partner_client_id: app.map(str::to_string),
+            ..update.order
+        },
+        ..update
+    };
+    let end = outcome([
+        own(row(1, Buy).heard(0, Filled, 3), Some(OWN_TAG), None),
+        own(row(2, Buy).heard(1, Filled, 3), None, Some(OWN_APP)),
+        row(3, Buy).heard(2, Filled, 2),
+        own(row(4, Sell).heard(3, Filled, 1), Some(OWN_TAG), None),
+    ]);
+    assert_eq!(trades(&end, "same"), [2]);
+    assert_eq!(net(&end.book, &key("I1")), 2);
 }

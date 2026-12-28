@@ -7,7 +7,7 @@ use tradinx_core::{Follower, Setup, Size};
 
 use crate::checks::Failure;
 use crate::common::{follower, setup, times};
-use crate::history::{Feed, History};
+use crate::history::{Feed, Told};
 use crate::player::{play, Fills, Outcome};
 
 pub const MOST_FOLLOWERS: usize = 4;
@@ -40,18 +40,19 @@ pub fn ways(seed: u64) -> [Way; 4] {
     ]
 }
 
-/// Plays one way with all followers, and then once more: the plain way with
-/// fewer of them, the others the same again.
-pub fn play_way(history: &History, (feed, fills): Way) -> Result<Outcome, Failure> {
-    let all = play(history, &followers(MOST_FOLLOWERS), feed, fills)?;
+/// Plays what the feed of this way has told. Twice with all followers, and
+/// the plain way also with fewer of them.
+pub fn play_way(told: &Told, (feed, fills): Way) -> Result<Outcome, Failure> {
+    let all = play(told, &followers(MOST_FOLLOWERS), fills)?;
     let failed = |check, detail| Failure { check, detail };
+    if play(told, &followers(MOST_FOLLOWERS), fills)? != all {
+        return Err(failed("two runs differ", String::new()));
+    }
     if (feed, fills) != (Feed::Live, Fills::AtOnce) {
-        let is_same = play(history, &followers(MOST_FOLLOWERS), feed, fills)? == all;
-        let failure = || failed("two runs differ", String::new());
-        return is_same.then_some(all).ok_or_else(failure);
+        return Ok(all);
     }
     for count in 1..MOST_FOLLOWERS {
-        let few = play(history, &followers(count), feed, fills)?;
+        let few = play(told, &followers(count), fills)?;
         if !is_part_of(&few, &all, count) {
             let detail = format!("with {count} followers");
             return Err(failed("followers change each other", detail));
@@ -68,5 +69,7 @@ fn is_part_of(few: &Outcome, all: &Outcome, count: usize) -> bool {
     let given = given.filter(|copy| names.contains(&copy.follower));
     let held = all.held.iter();
     let held = held.filter(|((name, _), _)| names.contains(name));
-    given.eq(few.given.iter()) && held.eq(few.held.iter())
+    let trades = all.trades.iter();
+    let trades = trades.filter(|(name, _, _)| names.contains(name));
+    given.eq(few.given.iter()) && held.eq(few.held.iter()) && trades.eq(few.trades.iter())
 }

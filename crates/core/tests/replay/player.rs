@@ -18,17 +18,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use tradinx_core::{
     catch_up, check_delay, holds_other_side, is_within_maximum, on_copy_ended, on_copy_filled,
-    on_exit_failed, on_exit_unknown, on_late_fill, on_lead_order, plan_exit, AccountId, Book,
-    CatchUp, Conditions, Copy, CopyKind, CopyState, LeadOrder, PositionKey, Seen, Setup,
-    SkipReason,
+    on_exit_failed, on_exit_unknown, on_late_fill, on_lead_order, plan_exit, prune, start_day,
+    AccountId, Book, CatchUp, Conditions, Copy, CopyKind, CopyState, LeadOrder, PositionKey, Seen,
+    Setup, SkipReason, Step,
 };
 
 use crate::chance::Chance;
 use crate::checks::{check, Checked, Failure};
 use crate::common::{today, OWN_APP};
-use crate::expected::Shares;
-use crate::history::{arrivals, Feed, History};
+use crate::expected::TICK;
+use crate::history::{is_of, positions, Told};
 use crate::lead::Lead;
+use crate::positions::Positions;
+use rust_decimal::Decimal;
 
 /// More rounds than this at the end mean that it goes on for ever.
 const MOST_ROUNDS: usize = 1_000;
@@ -51,6 +53,7 @@ pub struct Given {
     pub is_entry: bool,
     pub units: i64,
     pub reason: Option<SkipReason>,
+    pub limit: Option<Decimal>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,7 +80,7 @@ pub struct Player<'a> {
     pub fills: Fills,
     pub chance: Chance,
     pub lead: Lead,
-    pub shares: Shares,
+    pub positions: Positions,
     pub book: Book,
     /// What the accounts hold, counted here and not by the rules.
     pub held: BTreeMap<Id, i64>,
@@ -92,40 +95,9 @@ pub struct Player<'a> {
     pub trades: Vec<(AccountId, PositionKey, i64)>,
 }
 
-pub fn play(
-    history: &History,
-    setup: &Setup,
-    feed: Feed,
-    fills: Fills,
-) -> Result<Outcome, Failure> {
-    let seed = match fills {
-        Fills::AtOnce => 0,
-        Fills::Rough(seed) => seed,
-    };
-    let followers = setup.followers.iter();
-    let mut player = Player {
-        setup,
-        conditions: Conditions {
-            now: DateTime::<Utc>::MIN_UTC,
-            logged_in: followers.map(|row| row.account.clone()).collect(),
-            day_pnl: BTreeMap::new(),
-        },
-        fills,
-        chance: Chance::new(seed),
-        lead: Lead::new(history),
-        shares: Shares::default(),
-        book: history.book(),
-        held: BTreeMap::new(),
-        entered: BTreeMap::new(),
-        queue: Vec::new(),
-        given_up: Vec::new(),
-        in_doubt: Vec::new(),
-        failed: BTreeSet::new(),
-        ids: BTreeSet::new(),
-        given: Vec::new(),
-        trades: Vec::new(),
-    };
-    for arrival in arrivals(history, feed) {
+pub fn play(told: &Told, setup: &Setup, fills: Fills) -> Result<Outcome, Failure> {
+    let mut player = Player::new(&told.earlier, setup, fills);
+    for arrival in &told.arrivals {
         player.conditions.now = arrival.now;
         for order in &arrival.orders {
             player.hear(order, arrival.seen)?;
@@ -144,20 +116,51 @@ pub fn play(
     })
 }
 
-impl Player<'_> {
+impl<'a> Player<'a> {
+    fn new(earlier: &[LeadOrder], setup: &'a Setup, fills: Fills) -> Player<'a> {
+        let seed = match fills {
+            Fills::AtOnce => 0,
+            Fills::Rough(seed) => seed,
+        };
+        let followers = setup.followers.iter();
+        Player {
+            setup,
+            conditions: Conditions {
+                now: DateTime::<Utc>::MIN_UTC,
+                logged_in: followers.map(|row| row.account.clone()).collect(),
+                day_pnl: BTreeMap::new(),
+            },
+            fills,
+            chance: Chance::new(seed),
+            lead: Lead::new(earlier),
+            positions: Positions::default(),
+            book: Book::begin("S1", earlier, &positions(earlier)),
+            held: BTreeMap::new(),
+            entered: BTreeMap::new(),
+            queue: Vec::new(),
+            given_up: Vec::new(),
+            in_doubt: Vec::new(),
+            failed: BTreeSet::new(),
+            ids: BTreeSet::new(),
+            given: Vec::new(),
+            trades: Vec::new(),
+        }
+    }
+
     fn hear(&mut self, order: &LeadOrder, seen: Seen) -> Checked {
+        self.begin_day(order);
         let step = self.step(order, seen);
         let filled_at = step.fill.as_ref().and_then(|fill| fill.at);
         let heard = self.lead.hear(order);
         self.book = step.book;
         self.check_lead(order, &heard, step.fill.map_or(0, |fill| fill.units))?;
-        let again = self.step(order, seen);
-        check(
-            again.copies.is_empty() && again.book == self.book,
-            "the same update again changes something",
-            || format!("{:?}", again.copies),
-        )?;
-        self.shares.close(&order.key, &heard);
+        self.check_ignored(order, seen, heard.units > 0)?;
+        let net = self.lead.net(&order.key);
+        self.positions.close(order, &heard, net);
+        if heard.units > 0 {
+            // This fill gives the exit for what an earlier one has left.
+            self.failed.retain(|(_, key)| *key != order.key);
+        }
         self.check_given(order, &heard, seen, &step.copies)?;
         for copy in step.copies {
             if copy.state == CopyState::Pending {
@@ -175,13 +178,21 @@ impl Player<'_> {
         }
     }
 
-    fn step(&self, order: &LeadOrder, seen: Seen) -> tradinx_core::Step {
-        let tick = rust_decimal::Decimal::new(5, 2);
+    /// The service does this before each order of today.
+    fn begin_day(&mut self, order: &LeadOrder) {
+        let id = order.order_id.as_ref();
+        if id.is_none_or(|id| is_of(id, today())) {
+            let started = start_day(&self.book, &BTreeMap::new(), &BTreeMap::new(), today());
+            self.book = prune(&started, today());
+        }
+    }
+
+    pub fn step(&self, order: &LeadOrder, seen: Seen) -> Step {
         on_lead_order(
             &self.book,
             self.setup,
             order,
-            tick,
+            TICK,
             OWN_APP,
             seen,
             &self.conditions,
@@ -262,6 +273,7 @@ impl Player<'_> {
     fn count(&mut self, copy: Copy, total: i64) -> Copy {
         let units = copy.side.sign() * (total - copy.filled_units);
         let id = (copy.follower.clone(), copy.key.clone());
+        self.positions.fill(&copy, total, self.held_by(&id));
         *self.held.entry(id.clone()).or_default() += units;
         if units != 0 {
             self.trades.push((id.0, id.1, units));
@@ -279,7 +291,8 @@ impl Player<'_> {
         self.book = book;
         let against = -self.held_by(&id) * copy.side.sign();
         let doubted = self.in_doubt.iter();
-        let doubted = doubted.filter(|exit| exit.follower == id.0 && exit.key == id.1);
+        let doubted = doubted
+            .filter(|exit| exit.follower == id.0 && exit.key == id.1 && exit.side == copy.side);
         let free = against - doubted.map(|exit| exit.units).sum::<i64>();
         check(
             units >= 0 && units <= free.max(0),
@@ -401,10 +414,8 @@ impl Player<'_> {
         }
         for (id, held) in &self.held {
             self.check_side(id)?;
-            let row = self.book.held_by(&id.0, &id.1);
-            let lot_size = row.map_or(1, |row| row.lot_size);
             check(
-                !self.shares.is_passed(id, *held, lot_size),
+                !self.positions.is_too_much(id, *held),
                 "a follower holds more than its share",
                 || format!("{} holds {held}", id.0 .0),
             )?;
@@ -413,10 +424,10 @@ impl Player<'_> {
     }
 }
 
-fn price() -> rust_decimal::Decimal {
-    rust_decimal::Decimal::ONE_HUNDRED
+fn price() -> Decimal {
+    Decimal::ONE_HUNDRED
 }
 
-fn one() -> rust_decimal::Decimal {
-    rust_decimal::Decimal::ONE
+fn one() -> Decimal {
+    Decimal::ONE
 }

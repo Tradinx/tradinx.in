@@ -21,7 +21,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use tradinx_core::{InstrumentId, LeadOrder, OrderState, PositionKey, Product, Segment, Side};
 
-use crate::history::{History, Update};
+use crate::history::{order_id, History, Update};
 
 const INDIA_OFFSET_MINUTES: i64 = 5 * 60 + 30;
 
@@ -87,21 +87,13 @@ impl Line {
         let orders: BTreeMap<u32, &Order> = self.orders.iter().map(|o| (o.order, o)).collect();
         let names = self.names(&orders)?;
         let lots = self.lots(&orders, &names)?;
-        let numbers: BTreeMap<u32, u32> = self
-            .events
-            .iter()
-            .filter_map(|event| Some((event.order, event.broker_order?)))
-            .collect();
         let row = |order: &Order, event: &Event| -> Result<LeadOrder, String> {
             let name = names[&order.symbol].as_str();
             lead_order(order, event, name, lots[name])
         };
-        let last: BTreeMap<u32, usize> = self
-            .events
-            .iter()
-            .enumerate()
-            .map(|(place, event)| (event.order, place))
-            .collect();
+        let places = self.events.iter().enumerate();
+        let last: BTreeMap<u32, usize> =
+            places.map(|(place, event)| (event.order, place)).collect();
         let updates = self.events.iter().enumerate().map(|(place, event)| {
             let order = find(&orders, event.order)?;
             let (at, row) = (moment(0, event.t), row(order, event)?);
@@ -120,21 +112,30 @@ impl Line {
             })
         });
         let earlier = self.orders.iter().filter_map(|order| {
-            let before = order.before.as_ref()?;
-            let event = Event {
-                t: NaiveTime::MIN,
-                order: order.order,
-                broker_order: numbers.get(&order.order).copied(),
-                state: before.state.clone(),
-                filled: before.filled,
-                quantity: before.filled,
-                average_price: None,
-            };
+            let event = self.before(order)?;
             Some(row(order, &event))
         });
         Ok(History {
             earlier: earlier.collect::<Result<_, _>>()?,
             updates: updates.collect::<Result<_, String>>()?,
+        })
+    }
+
+    /// How an earlier order stood when the day began.
+    fn before(&self, order: &Order) -> Option<Event> {
+        let before = order.before.as_ref()?;
+        let own = self
+            .events
+            .iter()
+            .filter(|event| event.order == order.order);
+        Some(Event {
+            t: NaiveTime::MIN,
+            order: order.order,
+            broker_order: own.filter_map(|event| event.broker_order).next_back(),
+            state: before.state.clone(),
+            filled: before.filled,
+            quantity: before.filled,
+            average_price: None,
         })
     }
 
@@ -207,7 +208,7 @@ fn lead_order(
     Ok(LeadOrder {
         order_id: event
             .broker_order
-            .map(|number| format!("{created_on}:{number}")),
+            .map(|number| order_id(created_on, number)),
         key: PositionKey {
             instrument: InstrumentId(name.to_string()),
             product: product(&order.product)?,

@@ -55,7 +55,7 @@ fn opened<'a>(
     history: &History,
     updates: impl Iterator<Item = &'a Update>,
 ) -> BTreeMap<String, i64> {
-    let mut lead = Lead::new(history);
+    let mut lead = Lead::new(&history.earlier);
     let mut opened = BTreeMap::new();
     for update in updates {
         let heard = lead.hear(&update.order);

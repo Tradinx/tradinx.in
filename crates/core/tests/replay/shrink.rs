@@ -2,47 +2,75 @@
 
 use std::collections::BTreeSet;
 
-use crate::history::History;
+use tradinx_core::LeadOrder;
 
-/// `fails` says how a history fails. Whole orders go first, then single updates.
-pub fn smallest<T: PartialEq>(history: &History, fails: impl Fn(&History) -> Option<T>) -> History {
-    let failure = fails(history);
-    let is_same = |smaller: &History| fails(smaller) == failure;
-    let mut history = history.clone();
+use crate::history::{Arrival, Told};
+
+/// `fails` says how a history fails. Whole orders go first, then what came at
+/// one moment, then single rows.
+pub fn smallest<T: PartialEq>(told: &Told, fails: impl Fn(&Told) -> Option<T>) -> Told {
+    let failure = fails(told);
+    let mut told = told.clone();
     loop {
-        let before = history.updates.len() + history.earlier.len();
-        let tags: BTreeSet<u32> = history.updates.iter().map(|update| update.tag).collect();
-        for tag in tags {
-            let smaller = without(&history, |_, update| update == tag);
-            if is_same(&smaller) {
-                history = smaller;
+        let before = size(&told);
+        for smaller_by in [without_an_order, without_an_arrival, without_a_row] {
+            let mut place = 0;
+            while let Some(smaller) = smaller_by(&told, place) {
+                // The next one moves to this place.
+                match size(&smaller) < size(&told) && fails(&smaller) == failure {
+                    true => told = smaller,
+                    false => place += 1,
+                }
             }
         }
-        for place in (0..history.updates.len()).rev() {
-            let smaller = without(&history, |own, _| own == place);
-            if is_same(&smaller) {
-                history = smaller;
-            }
-        }
-        for place in (0..history.earlier.len()).rev() {
-            let mut smaller = history.clone();
-            smaller.earlier.remove(place);
-            if is_same(&smaller) {
-                history = smaller;
-            }
-        }
-        if history.updates.len() + history.earlier.len() == before {
-            return history;
+        if size(&told) == before {
+            return told;
         }
     }
 }
 
-/// `is_out` gets the place and the tag of an update.
-fn without(history: &History, is_out: impl Fn(usize, u32) -> bool) -> History {
-    let updates = history.updates.iter().enumerate();
-    let kept = updates.filter(|(place, update)| !is_out(*place, update.tag));
-    History {
-        updates: kept.map(|(_, update)| update.clone()).collect(),
-        ..history.clone()
+fn size(told: &Told) -> usize {
+    let rows = told.arrivals.iter().map(|arrival| 1 + arrival.orders.len());
+    told.earlier.len() + rows.sum::<usize>()
+}
+
+fn without_an_order(told: &Told, place: usize) -> Option<Told> {
+    let rows = told.arrivals.iter().flat_map(|arrival| &arrival.orders);
+    let ids: BTreeSet<_> = rows.chain(&told.earlier).map(|row| &row.order_id).collect();
+    let id = ids.into_iter().nth(place)?;
+    Some(only(told, |_, order| order.order_id != *id))
+}
+
+fn without_an_arrival(told: &Told, place: usize) -> Option<Told> {
+    let mut smaller = told.clone();
+    (place < told.arrivals.len()).then(|| smaller.arrivals.remove(place))?;
+    Some(smaller)
+}
+
+fn without_a_row(told: &Told, place: usize) -> Option<Told> {
+    let rows = told.arrivals.iter().flat_map(|arrival| &arrival.orders);
+    let count = told.earlier.len() + rows.count();
+    (place < count).then(|| only(told, |row, _| row != place))
+}
+
+/// `is_kept` gets the place of a row among all of them.
+fn only(told: &Told, is_kept: impl Fn(usize, &LeadOrder) -> bool) -> Told {
+    let mut place = 0;
+    let mut kept = |orders: &[LeadOrder]| -> Vec<LeadOrder> {
+        let first = place;
+        place += orders.len();
+        let orders = (first..).zip(orders);
+        let orders = orders.filter(|(place, order)| is_kept(*place, order));
+        orders.map(|(_, order)| order.clone()).collect()
+    };
+    let earlier = kept(&told.earlier);
+    let arrivals = told.arrivals.iter().map(|arrival| Arrival {
+        orders: kept(&arrival.orders),
+        ..arrival.clone()
+    });
+    let arrivals = arrivals.filter(|arrival| !arrival.orders.is_empty());
+    Told {
+        arrivals: arrivals.collect(),
+        earlier,
     }
 }

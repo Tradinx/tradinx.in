@@ -4,10 +4,20 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use chrono::{DateTime, Utc};
-use tradinx_core::{Book, LeadOrder, PositionKey, Seen};
+use chrono::{DateTime, NaiveDate, Utc};
+use tradinx_core::{LeadOrder, PositionKey, Seen};
 
 use crate::chance::Chance;
+
+/// An ID like those of the service, which begin with the day of the order.
+pub fn order_id(day: NaiveDate, number: u32) -> String {
+    let day = day.to_string().replace('-', "");
+    format!("{day}-{number}")
+}
+
+pub fn is_of(id: &str, day: NaiveDate) -> bool {
+    id.starts_with(&day.to_string().replace('-', ""))
+}
 
 /// One update. The feed names a row by its tag, and two rows can be about the
 /// same order of the broker.
@@ -28,17 +38,27 @@ pub struct History {
 }
 
 impl History {
-    /// What the lead holds from the earlier orders.
-    pub fn positions(&self) -> Vec<(PositionKey, i64)> {
-        let orders = self.earlier.iter();
-        orders
-            .map(|order| (order.key.clone(), order.side.sign() * order.filled_units))
-            .collect()
+    pub fn told(&self, feed: Feed) -> Told {
+        Told {
+            earlier: self.earlier.clone(),
+            arrivals: arrivals(self, feed),
+        }
     }
+}
 
-    pub fn book(&self) -> Book {
-        Book::begin("S1", &self.earlier, &self.positions())
-    }
+/// A history the way that the feed brings it.
+#[derive(Clone, Debug)]
+pub struct Told {
+    pub earlier: Vec<LeadOrder>,
+    pub arrivals: Vec<Arrival>,
+}
+
+/// What the lead holds from its earlier orders.
+pub fn positions(earlier: &[LeadOrder]) -> Vec<(PositionKey, i64)> {
+    let orders = earlier.iter();
+    orders
+        .map(|order| (order.key.clone(), order.side.sign() * order.filled_units))
+        .collect()
 }
 
 /// What arrives at one moment, in the order in which it is counted.
@@ -62,7 +82,7 @@ pub enum Feed {
 const BREAK_EVERY: u64 = 10;
 const LONGEST_BREAK: u64 = 20;
 
-pub fn arrivals(history: &History, feed: Feed) -> Vec<Arrival> {
+fn arrivals(history: &History, feed: Feed) -> Vec<Arrival> {
     let Feed::WithBreaks(seed) = feed else {
         return history.updates.iter().map(live).collect();
     };
@@ -94,9 +114,10 @@ fn live(update: &Update) -> Arrival {
     }
 }
 
-/// The service sorts it like this too.
+/// Sorted like in the service, which gets the newest row first. Rows of one
+/// moment stay as they are listed, so a close can come before its open.
 fn whole_book(rows: &BTreeMap<u32, &Update>, now: DateTime<Utc>) -> Arrival {
-    let mut rows: Vec<&&Update> = rows.values().collect();
+    let mut rows: Vec<&&Update> = rows.values().rev().collect();
     rows.sort_by_key(|row| {
         let at = row.order.broker_updated_at.unwrap_or(row.created);
         (at, row.created)
@@ -108,32 +129,32 @@ fn whole_book(rows: &BTreeMap<u32, &Update>, now: DateTime<Utc>) -> Arrival {
     }
 }
 
-impl fmt::Display for History {
+impl fmt::Display for Told {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for order in &self.earlier {
-            let id = order.order_id.as_deref().unwrap_or("-");
-            writeln!(
-                f,
-                "  earlier: order {id} {:?} {}",
-                order.side, order.filled_units
-            )?;
+            writeln!(f, "  earlier: {}", described(order))?;
         }
-        for update in &self.updates {
-            let order = &update.order;
-            writeln!(
-                f,
-                "  {} row {} order {} {:?} {} {:?} {}, lots of {}, broker {:?}",
-                update.at.time(),
-                update.tag,
-                order.order_id.as_deref().unwrap_or("-"),
-                order.side,
-                order.key.instrument.0,
-                order.state,
-                order.filled_units,
-                order.lot_size,
-                order.broker_updated_at.map(|at| at.to_string()),
-            )?;
+        for arrival in &self.arrivals {
+            writeln!(f, "  {} {:?}", arrival.now.time(), arrival.seen)?;
+            for order in &arrival.orders {
+                writeln!(f, "    {}", described(order))?;
+            }
         }
         Ok(())
     }
+}
+
+fn described(order: &LeadOrder) -> String {
+    format!(
+        "order {} {:?} {} {:?} {}, lots of {}, broker {}",
+        order.order_id.as_deref().unwrap_or("-"),
+        order.side,
+        order.key.instrument.0,
+        order.state,
+        order.filled_units,
+        order.lot_size,
+        order
+            .broker_updated_at
+            .map_or("-".to_string(), |at| at.to_string()),
+    )
 }
