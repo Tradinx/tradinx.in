@@ -246,9 +246,7 @@ async fn a_failure_goes_on_after_a_restart_and_ends_with_the_setup() {
         .await;
     // No time passes, so nothing is tried again before it is gone.
     house.world.db.refuse_setup("books", None).await;
-    let off = house.setup().await;
-    let delete = house.store().delete_setup(USER, &off, true);
-    delete.await.unwrap();
+    house.delete(&service, "S1").await;
     until_told(&house, false).await;
 }
 
@@ -277,7 +275,7 @@ pub async fn without_the_last_order(house: &House) {
 }
 
 /// The one alert, and that it says that an exit may be missing.
-async fn told_as_missing(house: &House) -> SavedAlert {
+pub async fn told_as_missing(house: &House) -> SavedAlert {
     house
         .pass_until("the alert does not name a missing exit", || async {
             let alert = house.alert(AlertKind::CopyingFailed).await;
@@ -433,7 +431,7 @@ async fn an_alert_that_is_closed_too_early_comes_back() {
 
 #[tokio::test]
 async fn an_alert_about_a_missing_order_ends_with_the_setup() {
-    let (house, _service) = two_setups("gone_with_it").await;
+    let (house, service) = two_setups("gone_with_it").await;
     house.world.db.refuse_setup("books", Some("S1")).await;
     house.lead(Side::Sell, 75);
     until_told(&house, true).await;
@@ -444,9 +442,7 @@ async fn an_alert_about_a_missing_order_ends_with_the_setup() {
     house
         .change_setup(|setup| setup.state = SetupState::Off)
         .await;
-    let off = house.setup().await;
-    let delete = house.store().delete_setup(USER, &off, true);
-    delete.await.unwrap();
+    house.delete(&service, "S1").await;
     until_told(&house, false).await;
 }
 

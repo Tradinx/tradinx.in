@@ -74,12 +74,13 @@ impl UserLoop {
         Ok(())
     }
 
-    fn is_failing(&self, setup_id: &str) -> bool {
+    /// False when only its alert is left and copying works.
+    pub(super) fn is_failing(&self, setup_id: &str) -> bool {
         let row = self.failing.get(setup_id);
         row.is_some_and(|row| row.tries.is_some())
     }
 
-    async fn has_failed(&mut self, setup: &Setup, orders: &[LeadOrder]) {
+    pub(super) async fn has_failed(&mut self, setup: &Setup, orders: &[LeadOrder]) {
         let before = self.failing.get(&setup.id).and_then(|row| row.tries);
         let wait = before.map_or(FIRST_WAIT, |row| (row.wait * 2).min(LONGEST_WAIT));
         let tries = Tries {

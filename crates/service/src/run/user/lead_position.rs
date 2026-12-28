@@ -14,7 +14,7 @@ use super::state::UserLoop;
 use super::texts;
 use crate::alerts::{Alert, AlertKind, SavedAlert, Solved};
 use crate::india;
-use crate::store::StoreError;
+use crate::store::{Found, StoreError};
 
 /// A fill and the position that it leads to do not arrive together, so a
 /// difference must stay the same for this long.
@@ -28,7 +28,7 @@ impl UserLoop {
     /// after the books were looked at.
     pub(super) async fn look_at_leads(
         &mut self,
-        setups: &[Setup],
+        setups: &Found<Setup>,
         alerts: &[SavedAlert],
         today: NaiveDate,
     ) -> Result<(), StoreError> {
@@ -40,11 +40,13 @@ impl UserLoop {
         let is_of =
             |alert: &Alert, setup: &Setup| alert.setup_id.as_deref() == Some(setup.id.as_str());
         for alert in &told {
-            if !setups.iter().any(|setup| is_of(alert, setup)) {
+            let id = alert.setup_id.as_deref();
+            let is_unreadable = id.is_some_and(|id| setups.is_unreadable(id));
+            if !is_unreadable && !setups.rows.iter().any(|setup| is_of(alert, setup)) {
                 self.is_as_expected(alert).await?;
             }
         }
-        for setup in setups {
+        for setup in &setups.rows {
             let own = told.iter().filter(|alert| is_of(alert, setup));
             let own: Vec<&Alert> = own.copied().collect();
             self.look_at_lead(setup, &own, &before, today).await?;
@@ -100,7 +102,7 @@ impl UserLoop {
     fn nets_of_lead(&self, setup: &Setup) -> Option<Vec<(PositionKey, i64)>> {
         let lead = &setup.lead;
         // One whose orders were not heard is away too.
-        let is_known = !self.away.contains_key(lead) && !self.failing.contains_key(&setup.id);
+        let is_known = !self.away.contains_key(lead) && !self.is_failing(&setup.id);
         let nets = self.ctx.known.nets(lead).filter(|_| is_known)?;
         Some(nets.into_iter().collect())
     }

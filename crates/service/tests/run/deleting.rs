@@ -1,20 +1,18 @@
 //! A setup is deleted while it still has something to do with an account.
 
 use tradinx::alerts::{AlertKind, Solved};
-use tradinx::store::StoreError;
+use tradinx::run::DeleteError;
 use tradinx_core::{SetupState, Side};
 use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::house::*;
 use crate::world::USER;
 
-async fn delete(house: &House) {
+async fn delete(house: &House, service: &Service) {
     house
         .change_setup(|setup| setup.state = SetupState::Off)
         .await;
-    let off = house.setup().await;
-    let deleted = house.store().delete_setup(USER, &off, true).await;
-    deleted.unwrap();
+    house.delete(service, "S1").await;
 }
 
 async fn until_named(house: &House, units: &str) {
@@ -34,10 +32,9 @@ async fn units_of_a_deleted_setup_stay_named() {
     house
         .change_setup(|setup| setup.state = SetupState::Off)
         .await;
-    let off = house.setup().await;
-    let refused = house.store().delete_setup(USER, &off, false).await;
-    assert_eq!(refused, Err(StoreError::HoldsCopied));
-    delete(&house).await;
+    let refused = service.runner.delete_setup(USER, "S1", false).await;
+    assert_eq!(refused, Err(DeleteError::HoldsCopied));
+    delete(&house, &service).await;
     until_named(&house, "75 units").await;
 
     house.lead(Side::Sell, 75);
@@ -60,12 +57,12 @@ async fn units_of_a_deleted_setup_stay_named() {
 /// Cirrus has the request already.
 #[tokio::test]
 async fn an_exit_on_its_way_ends_well_after_its_setup() {
-    let (house, _service) = House::holding("deleted_exit", &["F1"], 150).await;
+    let (house, service) = House::holding("deleted_exit", &["F1"], 150).await;
     let gate = Gate::new();
     house.fake().script(Behaviour::HoldRequest(gate.clone()));
     house.lead(Side::Sell, 75);
     gate.reached().await;
-    delete(&house).await;
+    delete(&house, &service).await;
     // The exit takes care of the others.
     until_named(&house, "75 units").await;
     gate.open();
@@ -81,7 +78,7 @@ async fn an_exit_on_its_way_ends_well_after_its_setup() {
 /// The broker refuses it, and nobody sends another one any more.
 #[tokio::test]
 async fn an_exit_that_fails_after_its_setup_was_deleted_is_named() {
-    let (house, _service) = House::holding("deleted_refused", &["F1"], 150).await;
+    let (house, service) = House::holding("deleted_refused", &["F1"], 150).await;
     house.fake().script(Behaviour::RestUnfilled);
     house.lead(Side::Sell, 75);
     let sell = || {
@@ -91,7 +88,7 @@ async fn an_exit_that_fails_after_its_setup_was_deleted_is_named() {
     house
         .until("there is no exit", || async { sell().is_some() })
         .await;
-    delete(&house).await;
+    delete(&house, &service).await;
     // The empty book does not count what it does.
     let exit = house.exits("F1").await.remove(0);
     let is_counted = house.store().is_of_current_book(USER, &exit).await;
@@ -113,12 +110,12 @@ async fn an_exit_that_fails_after_its_setup_was_deleted_is_named() {
 
 #[tokio::test]
 async fn an_entry_that_fills_after_its_setup_was_deleted_is_named() {
-    let (house, _service) = House::on("deleted_entry", &["F1"]).await;
+    let (house, service) = House::on("deleted_entry", &["F1"]).await;
     let gate = Gate::new();
     house.fake().script(Behaviour::HoldRequest(gate.clone()));
     house.lead(Side::Buy, 75);
     gate.reached().await;
-    delete(&house).await;
+    delete(&house, &service).await;
     gate.open();
     house
         .pass_until("nothing is told", || async {
@@ -137,7 +134,7 @@ async fn an_entry_that_fills_after_its_setup_was_deleted_is_named() {
 async fn an_open_order_of_a_settled_exit_is_cancelled_without_its_setup() {
     for (name, is_deleted) in [("off", false), ("restarted", true)] {
         let name = format!("deleted_open_{name}");
-        let (house, service) = House::holding(&name, &["F1"], 150).await;
+        let (house, mut service) = House::holding(&name, &["F1"], 150).await;
         house.lead_of("F1", INSTRUMENT, Side::Buy, 75);
         house.fake().script(Behaviour::RestUnseen);
         house.fake().leave_out_orders();
@@ -153,7 +150,7 @@ async fn an_open_order_of_a_settled_exit_is_cancelled_without_its_setup() {
             .pass_until("the exit is not counted", is_counted)
             .await;
         match is_deleted {
-            true => delete(&house).await,
+            true => delete(&house, &service).await,
             false => {
                 house
                     .change_setup(|setup| setup.state = SetupState::Off)
@@ -180,7 +177,6 @@ async fn an_open_order_of_a_settled_exit_is_cancelled_without_its_setup() {
             old.unwrap()
         };
         assert!(!old().state.is_final(), "{name}");
-        let mut service = service;
         if is_deleted {
             service.stop().await;
             service = house.start().await;

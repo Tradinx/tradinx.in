@@ -19,7 +19,7 @@ use super::quotes::Quotes;
 use crate::alerts::Alert;
 use crate::clock::Clock;
 use crate::days::Day;
-use crate::store::{CopyChange, Lease, Saved, Store, StoreError};
+use crate::store::{CopyChange, LastDays, Lease, Saved, Store, StoreError};
 use crate::tokens::Tokens;
 
 /// The same for all users.
@@ -182,6 +182,21 @@ impl Ctx {
             .raised
             .iter()
             .for_each(|alert| self.tell(alert));
+        Ok(())
+    }
+
+    /// Deletes a setup, and tells the alerts about what it still held.
+    pub(super) async fn delete_setup(
+        &self,
+        setup: &Setup,
+        user_knows: bool,
+        last: &LastDays<'_>,
+    ) -> Result<(), StoreError> {
+        let _writing = self.gate.write().ok_or(StoreError::LeaseLost)?;
+        let delete = self
+            .store
+            .delete_setup(&self.lease, &self.user, setup, user_knows, last);
+        delete.await?.iter().for_each(|alert| self.tell(alert));
         Ok(())
     }
 

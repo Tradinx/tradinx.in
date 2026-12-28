@@ -12,7 +12,8 @@ use testcontainers::core::{IntoContainerPort, Mount, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{GenericImage, ImageExt};
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard, OnceCell};
-use tradinx::store::{Lease, Store};
+use tradinx::alerts::Alert;
+use tradinx::store::{LastDays, Lease, Store, StoreError};
 use tradinx_core::{Secret, Setup, SetupState};
 
 use crate::samples::now;
@@ -171,6 +172,25 @@ impl TestDb {
         let rows = self.raw.collection::<Document>("setups");
         let changed = rows.update_one(filter, change).await.unwrap();
         assert_eq!(changed.matched_count, 1);
+    }
+
+    /// Deletes a setup in which nobody has made anything today.
+    #[allow(dead_code)]
+    pub async fn delete_setup(
+        &self,
+        user: &str,
+        setup: &Setup,
+        user_knows: bool,
+    ) -> Result<Vec<Alert>, StoreError> {
+        let book = self.store.book(user, &setup.id).await?;
+        let last = LastDays {
+            book_version: book.map(|book| book.version),
+            date: self.clock.now().date_naive(),
+            days: &[],
+        };
+        let (store, lease) = (&self.store, self.lease().await);
+        let delete = store.delete_setup(&lease, user, setup, user_knows, &last);
+        delete.await
     }
 
     pub async fn count(&self, collection: &str) -> u64 {

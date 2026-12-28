@@ -119,7 +119,7 @@ impl Work for SaveStep<'_> {
         store.hold_setup(user, setup, self.write, session).await?;
         store.check_lead(user, setup, session).await?;
         store
-            .replace_book(user, &self.book, self.write, session)
+            .replace_book(user, &self.book, (self.write, now), session)
             .await?;
         if let Some((fill, filled_units)) = self.fill {
             let row = self.fill_row(fill, filled_units, now);

@@ -87,13 +87,11 @@ async fn an_exit_of_a_user_without_a_setup() {
     house.fake().script(Behaviour::HoldRequest(gate.clone()));
     house.lead(Side::Sell, 75);
     gate.reached().await;
-    service.kill();
     house
         .change_setup(|setup| setup.state = SetupState::Off)
         .await;
-    let setup = house.setup().await;
-    let delete = house.store().delete_setup(USER, &setup, true);
-    delete.await.unwrap();
+    house.delete(&service, "S1").await;
+    service.kill();
     assert!(house.store().users().await.unwrap().is_empty());
     let _next = house.start().await;
     house.world.time.pass(LEASE);

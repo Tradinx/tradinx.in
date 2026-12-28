@@ -35,6 +35,7 @@ use tradinx_core::Secret;
 pub use books::{Begun, UserBook};
 pub(crate) use connections::{Connection, Marks, SealedTokens};
 pub use copies::CopyChange;
+pub use deleting::LastDays;
 pub use error::StoreError;
 pub use found::{Found, Unreadable};
 pub use lease::{Lease, LEASE_RENEW_EVERY};
@@ -48,7 +49,8 @@ use rows::{AccountRow, BookRow, CopyRow, DayRow, FillRow, SetupRow};
 /// How long a single call may take, and how long MongoDB is looked for.
 const CALL_LIMIT: Duration = Duration::from_secs(3);
 const KEEP_FOR: Duration = Duration::from_secs(2 * 365 * 24 * 60 * 60);
-/// For the results of a day. Nobody asks for them after it.
+/// For the results of a day, and for the books of deleted setups that they were
+/// worked out from. Nobody asks for them after it.
 const KEEP_DAYS_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// For alerts, once they are closed.
 const KEEP_ALERTS_FOR: Duration = Duration::from_secs(90 * 24 * 60 * 60);
@@ -150,6 +152,9 @@ impl Store {
         let expiring = IndexOptions::builder().expire_after(KEEP_DAYS_FOR).build();
         let expiring = index(doc! { "created_at": 1 }, expiring);
         self.days_rows().create_index(expiring).await?;
+        let expiring = IndexOptions::builder().expire_after(KEEP_DAYS_FOR).build();
+        let expiring = index(doc! { "ended_at": 1 }, expiring);
+        self.books().create_index(expiring).await?;
         let at_once = IndexOptions::builder().expire_after(Duration::ZERO).build();
         let at_its_time = index(doc! { "expires_at": 1 }, at_once);
         for name in [logins::LOGINS, logins::SESSIONS] {

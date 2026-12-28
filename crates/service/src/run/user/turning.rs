@@ -63,15 +63,14 @@ impl std::error::Error for TurnOnError {}
 
 type Answer = Result<TurnedOn, TurnOnError>;
 
-/// Goes to the task of the user, which is the only one that turns on.
-pub struct Request {
+pub struct TurnOn {
     pub setup_id: String,
     pub user_knows: bool,
     pub answer: oneshot::Sender<Answer>,
 }
 
 pub struct Turning {
-    request: Request,
+    request: TurnOn,
     began: Duration,
     is_reading: bool,
     read_at: Option<Duration>,
@@ -105,7 +104,7 @@ impl From<StoreError> for Not {
 }
 
 impl UserLoop {
-    pub(super) fn on_request(&mut self, request: Request) {
+    pub(super) fn on_turn_on(&mut self, request: TurnOn) {
         if self.is_out {
             // Nobody waits for the answer any more when this fails.
             let _ = request.answer.send(Err(TurnOnError::AccessRemoved));
@@ -212,7 +211,7 @@ impl UserLoop {
     /// lost between the book and the setup.
     async fn turn_on(
         &mut self,
-        request: &Request,
+        request: &TurnOn,
         read: &LeadRead,
         kept: &mut Option<ReadPositions>,
     ) -> Result<TurnedOn, Not> {

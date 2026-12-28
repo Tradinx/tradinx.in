@@ -32,12 +32,22 @@ pub struct Daily {
     /// By setup, also those of setups that were deleted, as they were read last.
     books: BTreeMap<String, UserBook>,
     /// What was kept on this day. None when it must be read.
-    days: Option<(NaiveDate, Days)>,
+    pub days: Option<(NaiveDate, Days)>,
     /// On which day the whole order book of an account was heard last.
     pub heard_on: BTreeMap<AccountId, NaiveDate>,
     pub differs: Differs,
     /// On which day the book of a setup was pruned last.
     pruned_on: BTreeMap<String, NaiveDate>,
+}
+
+/// What is kept of a book that ends.
+pub struct LastDay {
+    /// Of the book that this was worked out from, None when there is none.
+    pub book_version: Option<u64>,
+    pub date: NaiveDate,
+    /// Those of all accounts.
+    pub days: Days,
+    pub without_price: Vec<AccountId>,
 }
 
 impl Daily {
@@ -53,7 +63,7 @@ impl Daily {
         self.books.get(setup_id).map(|row| &row.book)
     }
 
-    fn days(&self, today: NaiveDate) -> Days {
+    pub fn days(&self, today: NaiveDate) -> Days {
         let of_today = self.days.as_ref().filter(|(date, _)| *date == today);
         of_today.map(|(_, days)| days.clone()).unwrap_or_default()
     }
@@ -84,7 +94,7 @@ impl UserLoop {
 
     async fn try_the_day(&mut self) -> Result<(), StoreError> {
         let (store, user, today) = (self.ctx.store.clone(), self.ctx.user.clone(), self.today());
-        for setup in store.setups(&user).await? {
+        for setup in store.found_setups(&user).await?.rows {
             let (resumed, names) = resume(&setup, today);
             if !names.is_empty() {
                 let resumed = store.change_setup(&user, &setup, &resumed).await;
@@ -98,11 +108,11 @@ impl UserLoop {
             self.daily.differs.clear();
             return Ok(());
         }
-        let setups = store.setups(&user).await?;
-        self.read_books().await?;
+        let setups = store.found_setups(&user).await?;
+        self.read_books(&setups.rows).await?;
         self.read_days(today).await?;
-        self.keep_results(&setups, today).await?;
-        for setup in &setups {
+        self.keep_results(&setups.rows, today).await?;
+        for setup in &setups.rows {
             let looked = self.look_at_book(setup, &alerts, today).await;
             self.unless_lost(&setup.id, looked)?;
         }
@@ -127,12 +137,21 @@ impl UserLoop {
         Ok(())
     }
 
-    async fn read_books(&mut self) -> Result<(), StoreError> {
+    /// One that cannot be read is told about its setup, and the others go on. What
+    /// was read of it before still counts for an account that leaves the setup.
+    async fn read_books(&mut self, setups: &[Setup]) -> Result<(), StoreError> {
         let known = self.daily.books.iter();
         let known = known.map(|(id, row)| (id.clone(), row.book.version));
         let newer = self.ctx.store.newer_books(&self.ctx.user, known.collect());
-        for row in newer.await? {
+        let newer = newer.await?;
+        for row in newer.rows {
             self.daily.books.insert(row.book.setup_id.clone(), row);
+        }
+        for setup_id in newer.unreadable.into_iter().filter_map(|row| row.setup_id) {
+            let setup = setups.iter().find(|setup| setup.id == setup_id);
+            if let Some(setup) = setup.filter(|_| !self.is_failing(&setup_id)) {
+                self.has_failed(setup, &[]).await;
+            }
         }
         Ok(())
     }
@@ -178,17 +197,41 @@ impl UserLoop {
     /// old one is kept first. When no new book comes after all, the old one goes
     /// on counting for itself.
     pub(super) async fn end_book(&mut self, setup: &Setup) -> Result<(), StoreError> {
+        let last = self.last_day(setup).await?;
+        if !last.without_price.is_empty() {
+            tracing::warn!(setup = setup.id, "an open loss of today is not known");
+        }
+        self.save_days(last.date, last.days).await
+    }
+
+    /// What is kept when the book of this setup ends now.
+    pub(super) async fn last_day(&mut self, setup: &Setup) -> Result<LastDay, StoreError> {
         let today = self.today();
-        let setups = self.ctx.store.setups(&self.ctx.user).await?;
-        self.read_books().await?;
         self.read_days(today).await?;
-        self.keep_results(&setups, today).await?;
-        let Some((id, book)) = self.daily.id_of(&setup.id).zip(self.daily.book(&setup.id)) else {
-            return Ok(());
+        let (store, user) = (&self.ctx.store, &self.ctx.user);
+        let Some(row) = store.user_book(user, &setup.id).await? else {
+            return Ok(LastDay {
+                book_version: None,
+                date: today,
+                days: self.daily.days(today),
+                without_price: Vec::new(),
+            });
         };
-        let results = results(book, &self.ctx.quotes.last(), today);
-        let days = self.daily.days(today).with_results(&id, &results);
-        self.save_days(today, days).await
+        let id = BookId {
+            setup_id: setup.id.clone(),
+            began_at: row.began_at,
+        };
+        let book = book_of_today(&row.book, &contracts_of(&self.ctx, &row.book), today);
+        let prices = self.ctx.quotes.last();
+        let results = results(&book, &prices, today);
+        // An account that has left the setup before keeps what it had by then.
+        let days = kept_of(self.daily.days(today), &id, results.clone(), Some(setup));
+        Ok(LastDay {
+            book_version: Some(row.book.version),
+            date: today,
+            days: kept_of(days, &id, results, None),
+            without_price: without_price(&book, &prices),
+        })
     }
 
     /// From now on the setup has another book, which is read at the next look.
@@ -227,7 +270,7 @@ impl UserLoop {
         today: NaiveDate,
     ) -> Result<(), StoreError> {
         // Whatever has filled must be counted before a contract is over.
-        if self.failing.contains_key(&setup.id) {
+        if self.is_failing(&setup.id) {
             return Ok(());
         }
         let book = self.daily.book(&setup.id).cloned();
@@ -304,6 +347,14 @@ impl UserLoop {
         let store = &self.ctx.store;
         store.change_setup(&self.ctx.user, setup, &after).await
     }
+}
+
+/// Accounts with open units of which nobody knows a price.
+fn without_price(book: &Book, prices: &Prices) -> Vec<AccountId> {
+    let rows = book.held.iter().chain(&book.by_hand);
+    let rows = rows.filter(|row| row.units != 0 && !prices.contains_key(&row.key.instrument));
+    let accounts: BTreeSet<_> = rows.map(|row| row.account.clone()).collect();
+    accounts.into_iter().collect()
 }
 
 /// Keeps the results of one book for the accounts that do not follow `setup` any

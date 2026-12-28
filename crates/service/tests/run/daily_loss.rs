@@ -7,13 +7,13 @@ use tradinx_core::{CopyState, FollowerState, Product, Setup, SetupState, Side, S
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::house::*;
-use crate::world::{DAY, HOUR, MINUTE, USER};
+use crate::world::{DAY, HOUR, MINUTE};
 
 /// Of 75 units, each of which loses 1 when the price falls by 1.
 const LIMIT: Decimal = dec!(1000);
 
 /// With this limit for every follower.
-async fn holding(name: &str, followers: &[&str]) -> (House, Service) {
+pub async fn holding(name: &str, followers: &[&str]) -> (House, Service) {
     let (house, service) = House::on(name, followers).await;
     house.change_setup(limited).await;
     house.lead(Side::Buy, 75);
@@ -25,7 +25,7 @@ async fn holding(name: &str, followers: &[&str]) -> (House, Service) {
     (house, service)
 }
 
-fn limited(setup: &mut Setup) {
+pub fn limited(setup: &mut Setup) {
     for follower in &mut setup.followers {
         follower.daily_loss = LIMIT;
         // Less than a tick, so everybody buys at the price of the lead.
@@ -33,7 +33,7 @@ fn limited(setup: &mut Setup) {
     }
 }
 
-async fn until_paused(house: &House, setup_id: &str, follower: &str) {
+pub async fn until_paused(house: &House, setup_id: &str, follower: &str) {
     let until = house.day().succ_opt();
     house
         .pass_until("the follower is not paused", || async {
@@ -43,7 +43,7 @@ async fn until_paused(house: &House, setup_id: &str, follower: &str) {
 }
 
 /// S1 is off, and it is known by now what that means.
-async fn turn_off(house: &House) {
+pub async fn turn_off(house: &House) {
     house
         .change_setup(|setup| setup.state = SetupState::Off)
         .await;
@@ -74,9 +74,7 @@ async fn turn_on_again(house: &House, service: &Service) {
 /// S2 takes F1 over, with a lead of its own.
 async fn move_to_another_setup(house: &House, service: &Service) {
     turn_off(house).await;
-    let off = house.setup().await;
-    house.store().delete_setup(USER, &off, true).await.unwrap();
-    house.looked_at().await;
+    house.delete(service, "S1").await;
     let mut other = setup("S2", "L2", &["F1"]);
     limited(&mut other);
     house.add(&other).await;
@@ -346,4 +344,24 @@ async fn the_first_order_of_a_day_sees_no_loss_of_the_day_before() {
 
     assert_eq!(why_not_sent(&house, 2).await, None);
     house.until_held("F1", 150).await;
+}
+
+/// 600 were lost with the old book, and 450 with the new one. The look that would
+/// read the new book has not come yet.
+#[tokio::test]
+async fn an_entry_right_after_a_new_start_sees_what_was_lost_before() {
+    let (house, service) = holding("loss_new_book", &["F1"]).await;
+    house.price(dec!(92));
+    house.looked_at().await;
+    turn_off(&house).await;
+    turn_on_again(&house, &service).await;
+    house.lead_of("L1", OTHER, Side::Buy, 75);
+    house
+        .until("the new units are not held", || async {
+            house.held("F1").await == 75
+        })
+        .await;
+    house.fake().move_price(OTHER, dec!(94));
+    house.lead_of("L1", OTHER, Side::Buy, 75);
+    assert!(is_for_the_loss(why_not_sent(&house, 3).await));
 }

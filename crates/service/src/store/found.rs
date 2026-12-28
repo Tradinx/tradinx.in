@@ -19,6 +19,14 @@ pub struct Found<T> {
     pub unreadable: Vec<Unreadable>,
 }
 
+impl<T> Found<T> {
+    /// Of setups: true when this one may be there and cannot be read.
+    pub fn is_unreadable(&self, setup_id: &str) -> bool {
+        let mut rows = self.unreadable.iter();
+        rows.any(|row| row.setup_id.as_ref().is_none_or(|id| id == setup_id))
+    }
+}
+
 /// What is still known of a row that cannot be read.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Unreadable {

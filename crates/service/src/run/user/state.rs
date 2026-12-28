@@ -20,7 +20,8 @@ use super::daily::Daily;
 use super::failing::Failing;
 use super::feed::Set;
 use super::rows::OrderRows;
-use super::turning::{Request, Turning};
+use super::turning::Turning;
+use super::Request;
 use crate::store::StoreError;
 
 /// Where the feed comes from.
@@ -172,7 +173,7 @@ impl UserLoop {
                 () = self.stop.cancelled() => return Ok(()),
                 event = next(&mut self.feed) => self.on_event(event).await?,
                 Some(report) = self.reports.recv() => self.on_report(report).await?,
-                Some(request) = requests.recv() => self.on_request(request),
+                Some(request) = requests.recv() => self.on_request(request).await?,
                 () = &mut pause => {
                     self.tick().await?;
                     self.has_worked().await;
@@ -204,6 +205,16 @@ impl UserLoop {
             Report::Accounts(views) => self.on_accounts(views).await,
             Report::Back(account, orders) => self.on_back(&account, &orders).await,
             Report::LeadRead(setup_id, read) => self.on_lead_read(&setup_id, *read).await,
+        }
+    }
+
+    async fn on_request(&mut self, request: Request) -> Result<(), StoreError> {
+        match request {
+            Request::TurnOn(request) => {
+                self.on_turn_on(request);
+                Ok(())
+            }
+            Request::Delete(request) => self.on_deletion(request).await,
         }
     }
 

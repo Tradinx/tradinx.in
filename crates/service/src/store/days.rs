@@ -5,6 +5,7 @@ use mongodb::ClientSession;
 
 use crate::days::{Day, Days};
 
+use super::open::Writer;
 use super::rows::{bson_date, by_id, DayRow, RowId};
 use super::transaction::{Failure, Work};
 use super::{all, limited, Lease, Store, StoreError};
@@ -31,26 +32,44 @@ impl Store {
         }
         let work = SaveDays {
             user,
-            date: date.to_string(),
+            date,
             days,
             write: ObjectId::new(),
         };
         self.transact(Some(lease), &work).await
     }
+
+    /// The same within a transaction.
+    pub(super) async fn write_days(
+        &self,
+        by: Writer<'_>,
+        (date, days): (NaiveDate, &[Day]),
+        session: &mut ClientSession,
+    ) -> Result<(), Failure> {
+        let rows = self.days_rows();
+        for day in days {
+            let id = format!("{date}/{}", day.account.0);
+            let row = DayRow {
+                id: RowId::new(by.user, &id),
+                user: by.user.to_string(),
+                date: date.to_string(),
+                created_at: bson_date(by.now),
+                write: by.write,
+                day: day.clone(),
+            };
+            let replace = rows.replace_one(by_id(by.user, &id), &row);
+            replace.upsert(true).session(&mut *session).await?;
+        }
+        Ok(())
+    }
 }
 
 struct SaveDays<'a> {
     user: &'a str,
-    date: String,
+    date: NaiveDate,
     /// Never empty.
     days: &'a [Day],
     write: ObjectId,
-}
-
-impl SaveDays<'_> {
-    fn id(&self, day: &Day) -> String {
-        format!("{}/{}", self.date, day.account.0)
-    }
 }
 
 impl Work for SaveDays<'_> {
@@ -72,20 +91,11 @@ impl Work for SaveDays<'_> {
         session: &mut ClientSession,
         now: DateTime<Utc>,
     ) -> Result<(), Failure> {
-        let rows = store.days_rows();
-        for day in self.days {
-            let id = self.id(day);
-            let row = DayRow {
-                id: RowId::new(self.user, &id),
-                user: self.user.to_string(),
-                date: self.date.clone(),
-                created_at: bson_date(now),
-                write: self.write,
-                day: day.clone(),
-            };
-            let replace = rows.replace_one(by_id(self.user, &id), &row);
-            replace.upsert(true).session(&mut *session).await?;
-        }
-        Ok(())
+        let by = Writer {
+            user: self.user,
+            write: self.write,
+            now,
+        };
+        store.write_days(by, (self.date, self.days), session).await
     }
 }

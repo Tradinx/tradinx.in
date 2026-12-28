@@ -9,6 +9,7 @@ use tradinx_core::{AccountId, Book, Copy, CopyState, Fill, Setup, SetupState};
 
 use super::StoreError;
 use crate::days::Day;
+use crate::open::holds_copied;
 
 /// MongoDB takes 16 MiB per document. The rest is room for the other fields.
 const MOST_BYTES: usize = 15 * 1024 * 1024;
@@ -69,7 +70,29 @@ pub(super) struct BookRow {
     /// The version of the first book since the setup was turned on.
     pub began_at: u64,
     pub write: ObjectId,
+    /// Its setup was deleted.
+    #[serde(default)]
+    pub is_deleted: bool,
+    /// Since when nobody needs it. MongoDB removes it with the results of that
+    /// day.
+    #[serde(default)]
+    pub ended_at: Option<BsonDateTime>,
     pub book: Book,
+}
+
+impl BookRow {
+    /// The same row with this book. A late order can still leave units in the
+    /// book of a deleted setup, and then it must stay.
+    pub fn with(self, book: &Book, write: ObjectId, now: DateTime<Utc>) -> BookRow {
+        let is_over = self.is_deleted && !holds_copied(book);
+        BookRow {
+            version: book.version,
+            write,
+            ended_at: is_over.then(|| bson_date(now)),
+            book: book.clone(),
+            ..self
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -155,4 +178,37 @@ pub(super) struct DayRow {
     pub created_at: BsonDateTime,
     pub write: ObjectId,
     pub day: Day,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::held;
+
+    #[test]
+    fn only_the_book_of_a_deleted_setup_ends_and_only_when_it_holds_nothing() {
+        let empty = Book::begin("S1", &[], &[]);
+        let holding = Book {
+            held: vec![held("F1", "I1", 75)],
+            ..empty.clone()
+        };
+        let (write, now) = (ObjectId::new(), DateTime::UNIX_EPOCH);
+        let row = |is_deleted| BookRow {
+            id: RowId::new("U1", "S1"),
+            user: "U1".into(),
+            setup_id: "S1".into(),
+            lead: AccountId("L1".into()),
+            version: 0,
+            began_at: 0,
+            write,
+            is_deleted,
+            ended_at: None,
+            book: empty.clone(),
+        };
+        let ended = row(true).with(&empty, write, now);
+        assert_eq!(ended.ended_at, Some(bson_date(now)));
+        // An order that was still open has filled.
+        assert_eq!(ended.with(&holding, write, now).ended_at, None);
+        assert_eq!(row(false).with(&empty, write, now).ended_at, None);
+    }
 }

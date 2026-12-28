@@ -7,6 +7,7 @@ use tradinx_core::{Product, SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::house::*;
+use crate::unreadable::put;
 use crate::world::USER;
 
 fn change_lead(house: &House, units: i64) {
@@ -239,7 +240,7 @@ async fn the_alert_stays_while_the_positions_are_not_known() {
 
 #[tokio::test]
 async fn the_alert_ends_with_its_setup() {
-    let (house, _service) = House::holding("changed_deleted", &["F1"], 75).await;
+    let (house, service) = House::holding("changed_deleted", &["F1"], 75).await;
     change_lead(&house, -75);
     until_told(&house, true).await;
     house
@@ -247,8 +248,7 @@ async fn the_alert_ends_with_its_setup() {
         .await;
     house.looked_at().await;
     assert!(changed(&house).await.is_some());
-    let off = house.setup().await;
-    house.store().delete_setup(USER, &off, true).await.unwrap();
+    house.delete(&service, "S1").await;
     until_told(&house, false).await;
 }
 
@@ -262,4 +262,41 @@ async fn a_setup_that_copies_nothing_says_nothing_more() {
         .change_setup(|setup| setup.state = SetupState::Off)
         .await;
     until_told(&house, false).await;
+}
+
+/// The access was taken back, and S1 is still saved as on. It copies nothing, so
+/// what its lead does is nobody's business.
+#[tokio::test]
+async fn a_setup_that_could_not_be_turned_off_says_nothing_either() {
+    let (house, _service) = House::on("changed_not_off", &["F1"]).await;
+    house.world.db.refuse_setup("setups", Some("S1")).await;
+    house.fake().script(Behaviour::RevokeAccess);
+    house.until_alert(AlertKind::AccessRemoved).await;
+    house.world.logged_in(USER).await;
+    house
+        .pass_until("the login does not count", || async {
+            house.alert(AlertKind::AccessRemoved).await.is_none()
+        })
+        .await;
+    house.new_stream().await;
+    house.looked_at().await;
+
+    change_lead(&house, 75);
+
+    house.pass(40).await;
+    house.looked_at().await;
+    assert_eq!(house.setup().await.state, SetupState::On);
+    assert_eq!(changed(&house).await, None);
+}
+
+/// Nobody knows whether S1 is over.
+#[tokio::test]
+async fn the_alert_stays_while_its_setup_cannot_be_read() {
+    let (house, _service) = House::holding("changed_unread", &["F1"], 75).await;
+    change_lead(&house, -75);
+    until_told(&house, true).await;
+    put(&house, "setups", "setup.followers", "broken").await;
+    house.looked_at().await;
+    house.looked_at().await;
+    assert!(changed(&house).await.is_some());
 }

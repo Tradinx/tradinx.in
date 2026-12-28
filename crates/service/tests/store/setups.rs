@@ -124,20 +124,17 @@ async fn deleting_a_setup_frees_its_accounts() {
     let off = setup("S1", "L", &["F"]);
     db.add_setup(&on).await;
     for (busy, next) in [(&on, &paused), (&paused, &off)] {
-        let refused = db.store.delete_setup(USER, busy, true).await;
+        let refused = db.delete_setup(USER, busy, true).await;
         assert_eq!(refused, Err(StoreError::NotOff));
         assert_eq!(db.store.setups(USER).await, Ok(vec![busy.clone()]));
         db.store.change_setup(USER, busy, next).await.unwrap();
     }
-    db.store.delete_setup("U2", &off, true).await.unwrap();
+    db.delete_setup("U2", &off, true).await.unwrap();
     assert_eq!(db.store.setups(USER).await, Ok(vec![off.clone()]));
 
     // The second time it is gone already.
     for _ in 0..2 {
-        assert_eq!(
-            db.store.delete_setup(USER, &off, true).await,
-            Ok(Vec::new())
-        );
+        assert_eq!(db.delete_setup(USER, &off, true).await, Ok(Vec::new()));
     }
 
     assert_eq!(db.store.setups(USER).await, Ok(Vec::new()));
@@ -159,7 +156,7 @@ async fn a_form_from_an_old_view_changes_nothing() {
     form.followers[0].max_lots = 7;
 
     let changed = db.store.change_setup(USER, &seen, &form).await;
-    let deleted = db.store.delete_setup(USER, &seen, true).await;
+    let deleted = db.delete_setup(USER, &seen, true).await;
     let created = db.store.create_setup(USER, &seen).await;
 
     assert_eq!(changed, Err(StoreError::Conflict));
@@ -174,7 +171,7 @@ async fn a_deleted_setup_does_not_come_back() {
     let seen = setup("S1", "L", &["F"]);
     let changed = setup("S1", "L", &["G"]);
     db.store.create_setup(USER, &seen).await.unwrap();
-    db.store.delete_setup(USER, &seen, true).await.unwrap();
+    db.delete_setup(USER, &seen, true).await.unwrap();
 
     let late = db.store.change_setup(USER, &seen, &changed).await;
 

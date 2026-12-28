@@ -389,7 +389,7 @@ impl Work for SaveCopy<'_> {
         update.session(&mut *session).await?;
         if let Some(book) = &self.book {
             store
-                .replace_book(self.user, book, self.write, &mut *session)
+                .replace_book(self.user, book, (self.write, now), &mut *session)
                 .await?;
         }
         // They are compared with what was read, so nothing is marked before.

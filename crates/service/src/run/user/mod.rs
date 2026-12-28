@@ -14,14 +14,16 @@
 //!    neither does what cannot be read (`unreadable`).
 //! 6. A new day, the daily loss and the position of the lead do not need an
 //!    event either (`daily`, `lead_position`).
-//! 7. `turning` turns a setup on, and `access` ends copying when the user has
-//!    taken the access back.
+//! 7. What the user asks for comes as a `Request`: `turning` turns a setup on,
+//!    and `deleting` deletes one. `access` ends copying when the user has taken
+//!    the access back.
 
 mod access;
 mod accounts;
 mod begin;
 mod conflicts;
 mod daily;
+mod deleting;
 mod failing;
 mod feed;
 mod follow;
@@ -39,8 +41,16 @@ mod unreadable;
 mod unsaved;
 mod works;
 
+/// Goes to the task of the user, which is the only one that does these.
+pub(super) enum Request {
+    TurnOn(TurnOn),
+    Delete(Deletion),
+}
+
 pub use begin::NotReady;
+pub(super) use deleting::Deletion;
+pub use deleting::{DeleteError, Deleted};
 pub(super) use state::{Source, UserLoop};
 pub(super) use texts::copying_stopped;
-pub(super) use turning::Request;
+pub(super) use turning::TurnOn;
 pub use turning::{TurnOnError, TurnedOn};

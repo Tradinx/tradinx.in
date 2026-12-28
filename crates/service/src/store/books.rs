@@ -13,7 +13,7 @@ use crate::india;
 use super::open::{Units, Writer};
 use super::rows::{bson_date, by_id, check_size, BookRow, RowId};
 use super::transaction::{Failure, Work};
-use super::{all, limited, Lease, Store, StoreError};
+use super::{limited, Found, Lease, Store, StoreError};
 
 impl Store {
     /// Saves the first book when a setup is turned on. `setup` is what the
@@ -51,13 +51,25 @@ impl Store {
         Ok(row.map(|row| row.book))
     }
 
+    /// The same with where it began.
+    pub async fn user_book(
+        &self,
+        user: &str,
+        setup_id: &str,
+    ) -> Result<Option<UserBook>, StoreError> {
+        let books = self.books();
+        let find = books.find_one(by_id(user, setup_id));
+        Ok(limited(async { find.await }).await?.map(UserBook::from))
+    }
+
     /// Every book of the user, also of setups that were deleted, except those
-    /// that still have the version that is given for their setup.
+    /// that still have the version that is given for their setup. With what is
+    /// known of those that cannot be read.
     pub async fn newer_books(
         &self,
         user: &str,
         known: BTreeMap<String, u64>,
-    ) -> Result<Vec<UserBook>, StoreError> {
+    ) -> Result<Found<UserBook>, StoreError> {
         let same = known.into_iter().map(|(setup_id, version)| {
             // MongoDB has no numbers without a sign.
             let version = i64::try_from(version).unwrap_or(i64::MAX);
@@ -69,12 +81,15 @@ impl Store {
             false => doc! { "user": user, "$nor": same },
         };
         let books = self.books();
-        let rows = limited(async { all(books.find(filter).await?).await }).await?;
-        let books = rows.into_iter().map(|row| UserBook {
-            began_at: row.began_at,
-            book: row.book,
-        });
-        Ok(books.collect())
+        let read = async {
+            let rows = books.find(filter).await?;
+            self.found(("books", &["lead"]), rows).await
+        };
+        let found = limited(read).await?;
+        Ok(Found {
+            rows: found.rows.into_iter().map(UserBook::from).collect(),
+            unreadable: found.unreadable,
+        })
     }
 
     pub(super) async fn book_row(
@@ -107,7 +122,7 @@ impl Store {
         &self,
         user: &str,
         new: &Book,
-        write: ObjectId,
+        (write, now): (ObjectId, DateTime<Utc>),
         session: &mut ClientSession,
     ) -> Result<(), Failure> {
         let saved = self.book_row(user, &new.setup_id, session).await?;
@@ -115,12 +130,7 @@ impl Store {
         if next(saved.version) != new.version {
             return Err(StoreError::Conflict.into());
         }
-        let row = BookRow {
-            version: new.version,
-            write,
-            book: new.clone(),
-            ..saved
-        };
+        let row = saved.with(new, write, now);
         // A change by someone else since the read fails here, and the whole
         // transaction is tried again.
         let books = self.books();
@@ -193,6 +203,15 @@ pub struct UserBook {
     pub book: Book,
 }
 
+impl From<BookRow> for UserBook {
+    fn from(row: BookRow) -> UserBook {
+        UserBook {
+            began_at: row.began_at,
+            book: row.book,
+        }
+    }
+}
+
 /// The book of a setup that was turned on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Begun {
@@ -250,6 +269,8 @@ impl Work for CreateBook<'_> {
             version,
             began_at: version,
             write: self.write,
+            is_deleted: false,
+            ended_at: None,
             book: Book {
                 version,
                 ..self.book.clone()

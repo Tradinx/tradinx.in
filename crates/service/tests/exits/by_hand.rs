@@ -194,8 +194,8 @@ async fn nothing_is_said_of_a_next_exit_when_the_setup_is_gone() {
     let off = |setup: &mut Setup| setup.state = SetupState::Off;
     room.desk.change_setup(off).await;
     let setup = room.desk.setup().await;
-    let store = &room.desk.ctx.store;
-    store.delete_setup(USER, &setup, true).await.unwrap();
+    let delete = room.desk.world.db.delete_setup(USER, &setup, true);
+    delete.await.unwrap();
 
     fills(&room, 75).await;
 

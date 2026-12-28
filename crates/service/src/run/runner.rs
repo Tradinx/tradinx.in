@@ -15,7 +15,9 @@ use tradinx_cirrus::{Cirrus, FeedTimings};
 use url::Url;
 
 use super::term::Term;
-use super::user::{NotReady, Request, Source, TurnOnError, TurnedOn};
+use super::user::{
+    DeleteError, Deleted, Deletion, NotReady, Request, Source, TurnOn, TurnOnError, TurnedOn,
+};
 use super::{Gate, Notice, Parts, Timings};
 use crate::clock::Clock;
 use crate::random::new_secret;
@@ -270,26 +272,60 @@ impl Runner {
         setup_id: &str,
         user_knows: bool,
     ) -> Result<TurnedOn, TurnOnError> {
+        let request = |answer| {
+            Request::TurnOn(TurnOn {
+                setup_id: setup_id.to_string(),
+                user_knows,
+                answer,
+            })
+        };
+        let answer = self.ask(user, request).await;
+        answer.unwrap_or_else(|why| Err(TurnOnError::NotReady(why)))
+    }
+
+    /// Deletes a setup that is off. What its followers have lost today still
+    /// counts for them. One that does not exist counts as deleted.
+    ///
+    /// Units that they still hold are not copied any more. So it is refused
+    /// while there are any, unless `user_knows`.
+    pub async fn delete_setup(
+        &self,
+        user: &str,
+        setup_id: &str,
+        user_knows: bool,
+    ) -> Result<Deleted, DeleteError> {
+        let request = |answer| {
+            Request::Delete(Deletion {
+                setup_id: setup_id.to_string(),
+                user_knows,
+                answer,
+            })
+        };
+        let answer = self.ask(user, request).await;
+        answer.unwrap_or_else(|why| Err(DeleteError::NotReady(why)))
+    }
+
+    /// Gives a request to the task of the user, which is started when there is
+    /// none. An error says that nobody can work on it now.
+    async fn ask<T>(
+        &self,
+        user: &str,
+        request: impl FnOnce(oneshot::Sender<T>) -> Request,
+    ) -> Result<T, NotReady> {
         let term = self.term().ok_or_else(|| self.not_in_charge())?;
         term.ensure(user);
         let task = term.to(user).ok_or_else(|| self.not_in_charge())?;
         let (answer, answered) = oneshot::channel();
-        let request = Request {
-            setup_id: setup_id.to_string(),
-            user_knows,
-            answer,
-        };
-        let sent = task.send(request).await;
+        let sent = task.send(request(answer)).await;
         sent.map_err(|_| self.not_in_charge())?;
-        answered.await.unwrap_or_else(|_| Err(self.not_in_charge()))
+        answered.await.map_err(|_| self.not_in_charge())
     }
 
-    /// Nobody can work on a request now.
-    fn not_in_charge(&self) -> TurnOnError {
-        TurnOnError::NotReady(match self.health().database_away_since {
+    fn not_in_charge(&self) -> NotReady {
+        match self.health().database_away_since {
             Some(_) => NotReady::DatabaseAway,
             None => NotReady::NoFeed,
-        })
+        }
     }
 
     pub fn health(&self) -> Health {

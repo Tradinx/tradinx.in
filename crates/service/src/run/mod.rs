@@ -22,4 +22,4 @@ pub use ctx::{Ctx, Notice, Parts, Timings};
 pub use gate::{Gate, Permit};
 pub use login::UserTokens;
 pub use runner::{Health, Runner, RunnerParts};
-pub use user::{NotReady, TurnOnError, TurnedOn};
+pub use user::{DeleteError, Deleted, NotReady, TurnOnError, TurnedOn};

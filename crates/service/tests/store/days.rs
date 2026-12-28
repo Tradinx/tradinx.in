@@ -69,23 +69,24 @@ async fn only_books_that_have_changed_are_read_again() {
     let known = |version: u64| BTreeMap::from([("S1".to_string(), version)]);
     let newer = |version| db.store.newer_books(USER, version);
     let first = newer(BTreeMap::new()).await.unwrap();
+    let first = first.rows;
     assert_eq!(first.len(), 1);
     assert_eq!((first[0].began_at, &first[0].book), (0, &book));
-    assert_eq!(newer(known(0)).await, Ok(vec![]));
+    assert_eq!(newer(known(0)).await.unwrap().rows, []);
 
     save(&db, &lease, &step(&book, "L:20270115-1:10", 15)).await;
-    let changed = newer(known(0)).await.unwrap();
+    let changed = newer(known(0)).await.unwrap().rows;
     assert_eq!(
         (changed[0].began_at, &changed[0].book),
         (0, &saved_book(&db).await)
     );
-    assert_eq!(newer(known(1)).await, Ok(vec![]));
+    assert_eq!(newer(known(1)).await.unwrap().rows, []);
 
     let fresh = tradinx_core::Book {
         lead_orders: saved_book(&db).await.lead_orders,
         ..empty_book("S1")
     };
     begin_again(&db, &lease, Some(1), &fresh).await.unwrap();
-    let begun = newer(known(1)).await.unwrap();
+    let begun = newer(known(1)).await.unwrap().rows;
     assert_eq!((begun[0].began_at, begun[0].book.version), (2, 2));
 }

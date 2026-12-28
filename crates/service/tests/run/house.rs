@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tradinx::alerts::{AlertKind, SavedAlert};
-use tradinx::run::{Notice, Runner, RunnerParts, Timings, TurnOnError, TurnedOn};
+use tradinx::run::{Deleted, Notice, Runner, RunnerParts, Timings, TurnOnError, TurnedOn};
 use tradinx::store::Store;
 use tradinx_cirrus::{http_client, Cirrus, FeedTimings, Timeouts};
 use tradinx_core::{
@@ -285,6 +285,12 @@ impl House {
         self.answered(service.begin_with(setup_id, false))
             .await
             .unwrap()
+    }
+
+    /// The user knows what is still open. No time passes.
+    pub async fn delete(&self, service: &Service, setup_id: &str) -> Deleted {
+        let deleted = in_time(service.runner.delete_setup(USER, setup_id, true)).await;
+        deleted.unwrap()
     }
 
     /// Time passes until there is an answer.

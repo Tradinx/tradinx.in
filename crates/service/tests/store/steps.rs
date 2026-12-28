@@ -292,7 +292,7 @@ async fn a_step_made_from_an_old_setup_is_refused() {
     assert_eq!(save_with(running()).await, Err(StoreError::Conflict));
 
     store.change_setup(USER, &stopped, &off).await.unwrap();
-    store.delete_setup(USER, &off, false).await.unwrap();
+    db.delete_setup(USER, &off, false).await.unwrap();
     assert_eq!(save_with(running()).await, Err(StoreError::NotFound));
     assert_eq!(save_with(off).await, Err(StoreError::NotFound));
     assert!(is_untouched(&db, &book).await);

@@ -13,7 +13,7 @@ use crate::logs;
 use crate::world::{DAY, USER};
 
 /// Puts this value into the row of S1, and gives the one before.
-async fn put(house: &House, collection: &str, field: &str, value: impl Into<Bson>) -> Bson {
+pub async fn put(house: &House, collection: &str, field: &str, value: impl Into<Bson>) -> Bson {
     let rows = house.world.db.raw.collection::<Document>(collection);
     let filter = doc! { "setup_id": "S1" };
     let change = doc! { "$set": { field: value.into() } };
