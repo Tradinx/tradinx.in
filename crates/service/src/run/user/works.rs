@@ -84,18 +84,13 @@ impl UserLoop {
         Ok(true)
     }
 
-    /// What cannot be read is logged.
     async fn books_of(&self, setups: &[Setup]) -> Result<Books, StoreError> {
         let mut books = Books::default();
         for setup in setups {
-            match self.ctx.store.book(&self.ctx.user, &setup.id).await {
-                Ok(book) => books.rows.extend(book),
-                Err(error @ StoreError::Unavailable) => return Err(error),
-                Err(error) => {
-                    tracing::error!(setup_id = setup.id, %error, "a book was not read");
-                    books.unread.push(setup.id.clone());
-                }
-            }
+            let found = self.ctx.store.found_book(&self.ctx.user, &setup.id).await?;
+            books.rows.extend(found.rows);
+            let is_unread = !found.unreadable.is_empty();
+            books.unread.extend(is_unread.then(|| setup.id.clone()));
         }
         Ok(books)
     }
