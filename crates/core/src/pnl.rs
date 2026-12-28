@@ -145,16 +145,44 @@ pub fn with_prices(
 }
 
 /// `day_pnl` of every follower of the setup, for `Conditions` and
-/// `stop_for_loss`.
+/// `stop_for_loss`. `kept` is what `kept_today` gave when earlier books of today
+/// ended, also those of other setups.
 pub fn day_pnls(
     held: &[Held],
     setup: &Setup,
+    kept: &BTreeMap<AccountId, Decimal>,
     prices: &BTreeMap<InstrumentId, Decimal>,
     today: NaiveDate,
 ) -> BTreeMap<AccountId, Decimal> {
     let accounts = setup.followers.iter().map(|follower| &follower.account);
-    let rows = accounts.map(|account| (account.clone(), day_pnl(held, account, prices, today)));
+    let rows = accounts.map(|account| {
+        let earlier = kept.get(account).copied().unwrap_or_default();
+        let now = day_pnl(held, account, prices, today);
+        (account.clone(), earlier + now)
+    });
     rows.collect()
+}
+
+/// What stays of today's results of each account when a book ends: what was
+/// booked, and what open units have lost at the last known prices. What a
+/// position is up does not count, not even against the loss of another one. It
+/// is added to what earlier books of today have left in `kept`.
+///
+/// `held` are the rows after `start_day`.
+pub fn kept_today(
+    kept: &BTreeMap<AccountId, Decimal>,
+    held: &[Held],
+    prices: &BTreeMap<InstrumentId, Decimal>,
+    today: NaiveDate,
+) -> BTreeMap<AccountId, Decimal> {
+    held.iter().fold(kept.clone(), |kept, row| {
+        let earlier = kept.get(&row.account).copied().unwrap_or_default();
+        let lost = open(row, prices).min(Decimal::ZERO);
+        let result = earlier + booked(row, today) + lost;
+        kept.into_iter()
+            .chain([(row.account.clone(), result)])
+            .collect()
+    })
 }
 
 /// One account's profit or loss today: what was booked today plus what the open

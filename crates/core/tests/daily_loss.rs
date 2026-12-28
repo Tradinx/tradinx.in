@@ -179,7 +179,7 @@ fn every_follower_has_its_own_result() {
     let book = run(&lead_holds(0), &setup, &[order("A", Side::Buy, 10)]);
     let prices = BTreeMap::from([(instrument("I1"), dec!(90))]);
 
-    let pnls = day_pnls(&book.held, &setup, &prices, today());
+    let pnls = day_pnls(&book.held, &setup, &BTreeMap::new(), &prices, today());
 
     let expected = losses(&[("F", dec!(-100)), ("G", dec!(-200)), ("H", dec!(0))]);
     assert_eq!(pnls, expected);
