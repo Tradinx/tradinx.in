@@ -10,6 +10,7 @@ use tradinx::run::exits::{follow_exits, run_copies};
 use tradinx_core::{Copy, CopyState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
+use crate::by_hand::only_the_sale_is_told;
 use crate::endings::{begun_again, turned_on_again};
 use crate::lost::{never_placed, FORGOTTEN};
 use crate::room::*;
@@ -412,5 +413,5 @@ async fn an_open_order_of_an_earlier_book_fills_the_units_of_its_exit() {
     room.fake().fill(&old_order(&room).order_tag, 75);
     heard(&room).await;
 
-    assert!(room.alerts().await.is_empty());
+    only_the_sale_is_told(&room, 75).await;
 }

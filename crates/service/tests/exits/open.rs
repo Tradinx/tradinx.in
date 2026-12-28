@@ -5,6 +5,7 @@ use tradinx::alerts::AlertKind;
 use tradinx_core::{Copy, CopyState, FollowerState, OrderState, Setup, SetupState, Side};
 use tradinx_fake_cirrus::{Behaviour, Settlement};
 
+use crate::by_hand::only_the_sale_is_told;
 use crate::endings::{begun_again, turned_on_again};
 use crate::lost::{never_placed, FORGOTTEN};
 use crate::owed::stop;
@@ -126,9 +127,10 @@ async fn settled_behind(name: &str) -> (Room, Copy) {
     (room, settled)
 }
 
-/// Its 75 units were exited once, so nothing is open and nothing was too much.
+/// Its 75 units were exited once, so nothing is open. The user may have exited
+/// them by hand, so the sale is told.
 #[tokio::test]
-async fn an_order_of_an_earlier_book_that_shows_up_after_all_ends_its_alert() {
+async fn an_order_of_an_earlier_book_that_shows_up_after_all_takes_its_place() {
     let (room, settled) = settled_behind("open_found_behind").await;
 
     room.fake().show_orders();
@@ -137,7 +139,7 @@ async fn an_order_of_an_earlier_book_that_shows_up_after_all_ends_its_alert() {
 
     let found = room.desk.copy(&settled.id).await;
     assert_eq!(end(&found), (CopyState::Copied, 75, 75));
-    assert!(room.alerts().await.is_empty());
+    only_the_sale_is_told(&room, 75).await;
 }
 
 /// The units had been exited a second time before the setup was turned on again.
@@ -195,7 +197,7 @@ async fn an_order_that_shows_up_exits_what_an_earlier_book_has_left() {
 
     let found = room.desk.copy(&lost.id).await;
     assert_eq!(end(&found), (CopyState::Copied, 75, 75));
-    assert!(room.alerts().await.is_empty());
+    only_the_sale_is_told(&room, 75).await;
 }
 
 /// The same in the book of the exit: nothing was exited twice.

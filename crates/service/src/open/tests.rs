@@ -5,7 +5,9 @@ use tradinx_core::{
 };
 
 use super::*;
-use crate::alerts::AlertKind::{ExitNeeded, ExitedTooMuch, LateFillNotExited, LeftBehind};
+use crate::alerts::AlertKind::{
+    ExitNeeded, ExitedTooMuch, LateFillNotExited, LeftBehind, LeftBehindClosed,
+};
 
 fn account() -> AccountId {
     AccountId("F".into())
@@ -227,12 +229,18 @@ fn units_that_the_lead_still_held_are_named_and_not_taken_by_a_late_order() {
     let part = beyond(50, &open);
     assert_eq!(
         (kinds(&part), still(&part)),
-        (vec![LeftBehind], vec![(Some(100), held(75))])
+        (
+            vec![LeftBehind, LeftBehindClosed],
+            vec![(Some(100), held(75))]
+        )
     );
     let more = beyond(100, &open);
-    assert_eq!(kinds(&more), [LeftBehind, ExitedTooMuch]);
+    assert_eq!(kinds(&more), [LeftBehind, LeftBehindClosed, ExitedTooMuch]);
     assert_eq!(still(&more), [(Some(75), held(75))]);
-    assert!(more[1].text.contains(" 25 units of I1"), "{}", more[1].text);
+    assert!(more[1].text.contains(" 75 units of I1"), "{}", more[1].text);
+    assert!(more[2].text.contains(" 25 units of I1"), "{}", more[2].text);
+    let text = &more[0].text;
+    assert!(text.contains("The lead still held 75 of them"), "{text}");
     assert_eq!(kinds(&beyond(75, &of_all)), [ExitedTooMuch]);
 }
 
@@ -282,7 +290,11 @@ fn the_alert_of_a_lost_exit_goes_down_with_its_fills() {
     let open = [place];
     let changed = |filled| of_an_earlier_exit(&exit(), &settled(&exit(), filled), &open);
     assert_eq!(summary(&changed(0)), [(LeftBehind, Some("C1"), Some(75))]);
-    assert_eq!(summary(&changed(75)), [(LeftBehind, Some("C1"), Some(0))]);
+    let wanted = [
+        (LeftBehind, Some("C1"), Some(0)),
+        (LeftBehindClosed, Some("C1"), Some(75)),
+    ];
+    assert_eq!(summary(&changed(75)), wanted);
 }
 
 /// The user has seen to it, or the account was seen without them.
@@ -329,16 +341,20 @@ fn a_late_order_takes_what_the_earlier_book_had_left() {
         of_units_beyond(&settled, (units, unclear), &open)
     };
     let changed = |units| of(units, 0);
-    assert_eq!(summary(&changed(50)), [(LeftBehind, None, Some(25))]);
-    assert_eq!(summary(&changed(75)), [(LeftBehind, None, Some(0))]);
+    let sold = |units| (LeftBehindClosed, Some("C1"), Some(units));
+    let part = [(LeftBehind, None, Some(25)), sold(50)];
+    assert_eq!(summary(&changed(50)), part);
+    let all = [(LeftBehind, None, Some(0)), sold(75)];
+    assert_eq!(summary(&changed(75)), all);
     let wanted = [
         (LeftBehind, None, Some(0)),
+        sold(75),
         (ExitedTooMuch, Some("C1"), None),
     ];
     assert_eq!(summary(&changed(150)), wanted);
     // Of 25 more nobody knows whether they were gone before.
     let maybe = " 25 units of I1 in account F may have been sold";
-    let text = &of(150, 25)[1].text;
+    let text = &of(150, 25)[2].text;
     assert!(text.contains(maybe), "{text}");
 }
 
@@ -351,7 +367,7 @@ fn only_units_that_no_alert_had_named_were_closed_too_much() {
         maybe_too_many: 25,
         ..exit()
     };
-    let text = &of_units_beyond(&exit, (150, 25), &open)[1].text;
+    let text = &of_units_beyond(&exit, (150, 25), &open)[2].text;
     assert!(
         text.contains(" 75 units of I1 in account F were closed"),
         "{text}"
@@ -394,14 +410,20 @@ fn an_exit_that_buys_is_told_as_one() {
 #[test]
 fn an_alert_goes_down_with_what_others_have_closed() {
     let left = settled(&exit(), 0);
-    let open = [place("S1", &account(), &key()).behind(Some("C1"), Some(150))];
+    let open = [place("S1", &account(), &key()).behind(Some("C1"), Some(150), 0)];
     let closed = |closed_late| Copy {
         closed_late,
         ..left.clone()
     };
     let changed = |units| of_an_earlier_exit(&left, &closed(units), &open);
-    assert_eq!(summary(&changed(50)), [(LeftBehind, Some("C1"), Some(100))]);
-    assert_eq!(summary(&changed(150)), [(LeftBehind, Some("C1"), Some(0))]);
+    let wanted = |left, sold| {
+        [
+            (LeftBehind, Some("C1"), Some(left)),
+            (LeftBehindClosed, Some("C1"), Some(sold)),
+        ]
+    };
+    assert_eq!(summary(&changed(50)), wanted(100, 50));
+    assert_eq!(summary(&changed(150)), wanted(0, 150));
     // It is still on its way, and has nothing left to close when it ends.
     let sent = Copy {
         state: CopyState::Sent,
@@ -428,4 +450,27 @@ fn the_alerts_of_another_position_stay() {
         ..open[0].clone()
     };
     assert!(!is_about_the_same(&open[0], &theirs));
+}
+
+/// An alert had named 75 units of a position that the exit buys back.
+#[test]
+fn what_a_late_order_has_closed_adds_up_and_no_book_ends_it() {
+    let exit = Copy {
+        side: Side::Buy,
+        ..exit()
+    };
+    let named = of_the_book_before(&owes(75), &[]);
+    let open = after(&named, &of_units_beyond(&exit, (25, 0), &named));
+    let open = after(&open, &of_units_beyond(&exit, (50, 0), &open));
+
+    assert_eq!(summary(&open), [(LeftBehindClosed, Some("C1"), Some(75))]);
+    let text = &open[0].text;
+    assert!(text.contains("it has bought 75 units of I1 in"), "{text}");
+    for book in [owes(0), owes(75)] {
+        let now = after(&open, &of_the_book(&book, None, &open, None));
+        let replaced = after(&now, &of_the_book_before(&book, &now));
+        for alerts in [now, replaced] {
+            assert!(alerts.contains(&open[0]), "{alerts:?}");
+        }
+    }
 }

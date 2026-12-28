@@ -2,8 +2,11 @@
 
 use tradinx_core::{AccountId, Copy, PositionKey, Side};
 
-use super::Cause;
+use super::{is_from_before, Cause};
 use crate::alerts::{Alert, AlertKind};
+
+/// TradinX does not see what is exited by hand, so only this ends the alert.
+const MARK: &str = "Mark this as done once you have exited them.";
 
 /// `units` of the instrument in the account.
 pub fn units_at(account: &AccountId, key: &PositionKey, units: i64) -> String {
@@ -28,7 +31,7 @@ pub struct Place<'a> {
 impl Place<'_> {
     /// True for what is told about this position in the book of now.
     pub(super) fn is_of(&self, alert: &Alert) -> bool {
-        alert.kind != AlertKind::LeftBehind
+        !is_from_before(alert)
             && alert.setup_id.as_deref() == Some(self.setup_id)
             && alert.account.as_ref() == Some(self.account)
             && alert.key.as_ref() == Some(self.key)
@@ -90,8 +93,8 @@ impl Place<'_> {
     }
 
     /// `units` from before the setup was turned on again, None when nobody has
-    /// worked them out.
-    pub(super) fn behind(&self, copy_id: Option<&str>, units: Option<i64>) -> Alert {
+    /// worked them out. The lead still held `not_due` of them.
+    pub(super) fn behind(&self, copy_id: Option<&str>, units: Option<i64>, not_due: i64) -> Alert {
         let open = match units {
             Some(units) => format!("{} are still open", self.units(units)),
             None => format!(
@@ -99,10 +102,14 @@ impl Place<'_> {
                 self.key.instrument.0, self.account.0
             ),
         };
+        let held = match not_due {
+            0 => String::new(),
+            units => format!(" The lead still held {units} of them then."),
+        };
         let text = format!(
             "The setup was turned on again or deleted before everything was exited. {open}, and \
-             nothing exits them, because the setup does not know them any more. Check the \
-             position in your broker's app and exit them there if you do not want them."
+             nothing exits them, because the setup does not know them any more.{held} Check the \
+             position in your broker's app and exit them there if you do not want them. {MARK}"
         );
         let copy_id = copy_id.map(str::to_string);
         self.alert(AlertKind::LeftBehind, copy_id, units, text)
@@ -113,11 +120,25 @@ impl Place<'_> {
         let text = format!(
             "The setup was turned on again or deleted, and nobody knows what became of an exit from \
              before. {} may still be open, and nothing exits them. Check the position in your \
-             broker's app and exit them there if they are open and you do not want them.",
+             broker's app and exit them there if they are open and you do not want them. {MARK}",
             self.units(units)
         );
         let copy_id = Some(copy_id.to_string());
         self.alert(AlertKind::LeftBehind, copy_id, Some(units), text)
+    }
+
+    /// `units` of those, which an order of before has closed after all.
+    pub(super) fn behind_closed(&self, exit: &Copy, units: i64) -> Alert {
+        let (_, done, _) = acts(exit);
+        let text = format!(
+            "An order from before the setup was turned on again or deleted has filled late: it has \
+             {done} {}. They were named as still open. If you had already exited them yourself, \
+             these were units of your own. Compare that with the position in your broker's app, \
+             and mark this as done.",
+            self.units(units)
+        );
+        let copy_id = Some(exit.id.clone());
+        self.alert(AlertKind::LeftBehindClosed, copy_id, Some(units), text)
     }
 }
 

@@ -8,6 +8,7 @@ use tradinx_cirrus::OrderData;
 use tradinx_core::{Copy, CopyState, Side, SkipReason};
 use tradinx_fake_cirrus::{Behaviour, Gate};
 
+use crate::by_hand::{names, only_the_sale_is_told};
 use crate::desk::*;
 use crate::endings::{begun_again, turned_on_again};
 use crate::lost::{never_placed, FORGOTTEN};
@@ -204,7 +205,8 @@ async fn an_order_exits_what_the_next_exit_has_left_behind() {
 
     shows_up(&room, &lost).await;
 
-    only_the_copied_units_were_sold(&room).await;
+    assert_eq!((room.sold("F1"), room.position("F1")), (75, 75));
+    only_the_sale_is_told(&room, 75).await;
 }
 
 #[tokio::test]
@@ -350,7 +352,14 @@ async fn an_order_of_units_that_are_not_left_behind_any_more_is_told() {
     shows_up(&room, &lost).await;
 
     assert_eq!(room.desk.held("F1").await, 75);
-    told_as_unclear(&room, 75).await;
+    let kinds = [AlertKind::LeftBehindClosed, AlertKind::ExitedTooMuch];
+    assert_eq!(room.alert_kinds().await, kinds);
+    names(&room, AlertKind::LeftBehindClosed, 75).await;
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    assert!(
+        text.contains(" 75 units of I1 in account F1 may have"),
+        "{text}"
+    );
 }
 
 /// The same when the next exit had left them behind.
@@ -387,7 +396,7 @@ async fn an_order_of_units_that_are_still_left_behind_is_clear() {
         shows_up(&room, &lost).await;
 
         assert_eq!((room.sold("F1"), room.position("F1")), (75, 150));
-        assert_eq!(room.alert_kinds().await, []);
+        only_the_sale_is_told(&room, 75).await;
     }
 }
 

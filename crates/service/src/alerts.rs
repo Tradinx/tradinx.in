@@ -49,6 +49,10 @@ pub enum AlertKind {
     /// or deleted. It does not know them any more, so nothing exits them, and
     /// only the user or an account that holds nothing ends this.
     LeftBehind,
+    /// An order that showed up late has closed units that `LeftBehind` had named.
+    /// Nobody knows whether the user had exited those already. Then the order has
+    /// closed units of their own, so only the user ends this.
+    LeftBehindClosed,
 }
 
 /// What one text of an alert is about. A newer text takes the place of an older
@@ -70,7 +74,8 @@ impl AlertKind {
             | AlertKind::StillOpen
             | AlertKind::ProtectionLeft
             | AlertKind::ExitedTooMuch
-            | AlertKind::LeftBehind => About::Copy,
+            | AlertKind::LeftBehind
+            | AlertKind::LeftBehindClosed => About::Copy,
             AlertKind::LoginNeeded
             | AlertKind::AccessRemoved
             | AlertKind::FeedLost
@@ -99,8 +104,9 @@ pub struct Alert {
     /// What happened, what is still open and what the user can do. Never holds
     /// a token.
     pub text: String,
-    /// How many copied units are open. Such an alert is worked out with every
-    /// save, and one about 0 units is over. None for all others.
+    /// How many copied units are open, or were closed for `LeftBehindClosed`. Such
+    /// an alert is worked out with every save, and one about 0 units is over. None
+    /// for all others.
     pub units: Option<i64>,
     /// Why nothing closes them.
     pub cause: Option<Cause>,
