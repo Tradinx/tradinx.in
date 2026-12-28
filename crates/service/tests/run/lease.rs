@@ -215,26 +215,28 @@ async fn what_fails_for_one_user_stops_nobody_else() {
     assert_eq!(house.store().setups(USER).await.unwrap().len(), 1);
 }
 
-/// The feed tells a fill only once.
+/// The feed tells a fill only once. The tick is known already, or the order
+/// would be given again with it.
 #[tokio::test]
 async fn a_fill_waits_until_the_database_is_back() {
-    let (house, service) = House::on("db_back", &["F1"]).await;
+    let (house, service) = House::holding("db_back", &["F1"], 75).await;
     let term = house.term().await;
     let away = doc! { "closeConnection": true };
     let turn = house.world.db.fail("alwaysOn", "insert", away).await;
-    house.lead(Side::Buy, 75);
+    house.lead(Side::Sell, 75);
     house.world.db.until_failed(&turn).await;
-    house.pass(10).await;
-    assert_eq!((house.copies("F1").await.len(), house.sends()), (0, 0));
+    // The store itself tries for 3 seconds before it gives up.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!((house.copies("F1").await.len(), house.sends()), (1, 1));
 
     house.world.db.stop_failing(turn).await;
     house
         .pass_until("the fill is forgotten", || async {
-            house.held("F1").await == 75
+            house.held("F1").await == 0
         })
         .await;
 
-    assert_eq!((house.orders_of("F1").len(), house.streams()), (1, 1));
+    assert_eq!((house.orders_of("F1").len(), house.streams()), (2, 1));
     assert_eq!(house.term().await, term);
     assert!(service.runner.health().is_in_charge);
 }
