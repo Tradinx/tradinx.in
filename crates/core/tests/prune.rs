@@ -57,13 +57,13 @@ fn a_finished_round_trip_leaves_nothing() {
 /// A broker can go on showing the orders of its last day until it opens again.
 /// One that the book has forgotten would count as a new fill.
 #[test]
-fn the_orders_of_the_last_week_stay_without_their_plans() {
+fn the_orders_of_the_last_week_stay_with_their_plans() {
     let book = round_trip(&lead_holds(0), YESTERDAY);
 
     let after = prune(&book, today());
 
     assert_eq!(after.lead_orders, book.lead_orders);
-    assert_eq!(after.planned, vec![]);
+    assert_eq!(after.planned, book.planned);
     for id in ["A", "B"] {
         let side = if id == "A" { Buy } else { Sell };
         let again = dated(YESTERDAY, ended(order(id, side, 10)));
@@ -148,6 +148,32 @@ fn an_order_that_an_entry_waits_for_stays() {
     let after = prune(&gone, today());
 
     assert_eq!(ids(&after), [format!("{LONG_AGO}-A")]);
+}
+
+/// A broker corrects an order after its end. The lot at the end of B was sold.
+#[test]
+fn an_order_that_grows_after_its_end_gives_no_second_lot() {
+    let half = setup(&[follower("F", times(dec!(0.5)))]);
+    let bought = dated(YESTERDAY, ended(order("A", Buy, 10)));
+    let sold = |units| dated(YESTERDAY, ended(order("B", Sell, units)));
+    let book = run(&lead_holds(0), &half, &[bought, sold(4)]);
+    assert_eq!(held_by_f(&book), 3);
+
+    let after = prune(&book, today());
+
+    assert_eq!(held_by_f(&run(&after, &half, &[sold(5)])), 3);
+}
+
+#[test]
+fn an_order_that_grows_after_its_end_gives_no_entry_for_a_new_size() {
+    let bought = |units| dated(YESTERDAY, ended(order("A", Buy, units)));
+    let sold = dated(YESTERDAY, ended(order("B", Sell, 10)));
+    let double = setup(&[follower("F", times(dec!(2)))]);
+    let book = run(&lead_holds(0), &double, &[bought(10), sold]);
+
+    let after = prune(&book, today());
+
+    assert_eq!(held_by_f(&run(&after, &one_to_one(), &[bought(11)])), 0);
 }
 
 /// It was open when the service was stopped, and no end of it ever came.
