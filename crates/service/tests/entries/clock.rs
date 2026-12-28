@@ -137,3 +137,19 @@ async fn a_wait_that_is_no_time_ends_the_entry() {
     assert_eq!(sent[0].reason, Some(SkipReason::TooLate));
     assert_eq!((desk.requests().len(), desk.waiting().await), (1, 0));
 }
+
+/// Of the tests themselves: all of them share one MongoDB, which can be too slow
+/// for a moment.
+#[tokio::test]
+async fn a_step_is_saved_when_the_database_answers_again() {
+    let desk = Desk::new("step_again", &["F1"]).await;
+    let db = &desk.world.db;
+    let away = doc! { "errorCode": 262, "errorLabels": ["RetryableWriteError"] };
+    let turn = db.fail(doc! { "times": 1 }, "insert", away).await;
+
+    let copies = desk.buy(75).await;
+
+    db.stop_failing(turn).await;
+    assert_eq!(copies.len(), 1);
+    assert_eq!(desk.copy(&copies[0].id).await, copies[0]);
+}
