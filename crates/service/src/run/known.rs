@@ -350,3 +350,7 @@ fn changed_tags(before: &Rows, after: &Rows) -> BTreeSet<String> {
     };
     rows.map(tag).collect()
 }
+
+#[cfg(test)]
+#[path = "known_tests.rs"]
+mod tests;
