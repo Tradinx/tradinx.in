@@ -122,7 +122,7 @@ async fn plan_once(ctx: &Ctx, exit: &Copy) -> Result<Option<Finished>, StoreErro
         return finish_once(ctx, exit, &ending).await.map(Some);
     }
     let (book, units) = plan_exit(&book, exit);
-    if units == 0 {
+    if units <= 0 {
         let ending = Ending::NothingToSend(Box::new(book));
         return finish_once(ctx, exit, &ending).await.map(Some);
     }

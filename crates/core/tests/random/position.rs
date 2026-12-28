@@ -194,11 +194,19 @@ impl Position {
         (-self.net * side.sign()).max(0)
     }
 
-    /// Units of lost exits of `side`, without those that are held.
-    pub fn doubt_beyond(&self, side: Side) -> i64 {
-        let lost = self.lost.iter().filter(|lost| lost.side == side);
-        let lost: i64 = lost.map(|lost| lost.units).sum();
-        (lost - self.against(side)).max(0)
+    /// Units of lost exits of `side`, without those that are held. The oldest ones
+    /// have sold those.
+    pub fn doubt_beyond(&self, side: Side) -> Vec<(String, i64)> {
+        let mut held = self.against(side);
+        let mut beyond = Vec::new();
+        for lost in self.lost.iter().filter(|lost| lost.side == side) {
+            let units = (lost.units - held).max(0);
+            held = (held - lost.units).max(0);
+            if units > 0 {
+                beyond.push((lost.id.clone(), units));
+            }
+        }
+        beyond
     }
 
     fn due(&self) -> i64 {

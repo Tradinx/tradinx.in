@@ -16,7 +16,6 @@ use chrono::{DateTime, Utc};
 use crate::book::{Book, Held, LeadOrder};
 use crate::catch_up::exit;
 use crate::copy::Copy;
-use crate::doubt::units_in_doubt;
 use crate::exit::Share;
 use crate::held::{shares_left, shares_sum, units_against, without_shares};
 use crate::layers::{closed, with_own};
@@ -216,6 +215,26 @@ pub(crate) fn by_hand_against(
     (-units_by_hand(book, account, key) * side.sign()).max(0)
 }
 
+/// Units of the rules' exits in doubt that are more than the rules hold, by the ID
+/// of the exit. If they are sold, they were some of those by hand.
+pub(crate) fn doubted_beyond(
+    book: &Book,
+    account: &AccountId,
+    key: &PositionKey,
+    side: Side,
+) -> Vec<(String, i64)> {
+    let lost = book.in_doubt.iter().filter(|lost| !lost.is_by_hand);
+    let lost = lost.filter(|lost| lost.side == side);
+    let own = lost.filter(|lost| lost.account == *account && lost.key == *key);
+    let held = units_against(book, account, key, side);
+    let (_, beyond) = own.fold((held, Vec::new()), |(held, mut beyond), lost| {
+        let units = lost.units - lost.units.min(held);
+        beyond.extend((units > 0).then(|| (lost.copy_id.clone(), units)));
+        (held - lost.units.min(held), beyond)
+    });
+    beyond
+}
+
 /// Those that an order of `side` may close now, because they are not in doubt.
 ///
 /// An exit of the rules in doubt is for units that they hold. When a late order
@@ -229,7 +248,7 @@ pub(crate) fn closable_by_hand(
     let lost = book.lost_by_hand(account, key);
     let lost = lost.filter(|lost| lost.side == side);
     let doubted: i64 = lost.map(|lost| lost.units).sum();
-    let held = units_against(book, account, key, side);
-    let others = (units_in_doubt(book, account, key, side) - held).max(0);
+    let others = doubted_beyond(book, account, key, side).into_iter();
+    let others: i64 = others.map(|(_, units)| units).sum();
     (by_hand_against(book, account, key, side) - doubted - others).max(0)
 }

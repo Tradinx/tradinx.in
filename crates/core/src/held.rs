@@ -255,7 +255,8 @@ pub fn plan_exit(book: &Book, copy: &Copy) -> (Book, i64) {
     let row = row.as_ref();
     let kept = row.map_or(Decimal::ZERO, shares_sum);
     // Worked out as if all that is due already were sold.
-    let rest = held - row.map_or(0, |row| book.due_in_doubt(row));
+    // More can be in doubt than is held, when the user has sold some too.
+    let rest = (held - row.map_or(0, |row| book.due_in_doubt(row))).max(0);
     let earlier_lot = row.map_or(0, |row| book.free_lot(row)).min(rest);
     let others = rest - earlier_lot;
     let planned = book.planned_for(account, order_id);

@@ -4,9 +4,9 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 
 use crate::book::{Book, Exiting, Held};
-use crate::by_hand::{by_hand_against, closable_by_hand, units_by_hand};
+use crate::by_hand::{by_hand_against, closable_by_hand, doubted_beyond, units_by_hand};
 use crate::copy::{Copy, CopyKind};
-use crate::doubt::{closable, InDoubt};
+use crate::doubt::closable;
 use crate::exit::OWED_DECIMALS;
 use crate::held::{closing_side, shares_of_the_lead, shares_sum, units_against};
 use crate::lot_due::units_with_lot;
@@ -48,18 +48,36 @@ pub fn open_units(
     );
     OpenUnits {
         exiting: held.exiting + by_hand.exiting,
-        in_doubt: [held.in_doubt, by_hand.in_doubt].concat(),
+        in_doubt: with_same(held.in_doubt, by_hand.in_doubt),
         left: held.left + by_hand.left,
     }
 }
 
-/// The same for those that go only by hand. `open_units` has them too.
+/// An exit can have sold units of both.
+fn with_same(held: Vec<(String, i64)>, by_hand: Vec<(String, i64)>) -> Vec<(String, i64)> {
+    let of = |rows: &[(String, i64)], id: &str| {
+        let own = rows.iter().filter(|(other, _)| other == id);
+        own.map(|(_, units)| *units).sum::<i64>()
+    };
+    let both = held
+        .iter()
+        .map(|(id, units)| (id.clone(), units + of(&by_hand, id)));
+    let others = by_hand.iter().filter(|(id, _)| of(&held, id) == 0);
+    both.chain(others.cloned()).collect()
+}
+
+/// The same for those that go only by hand. `open_units` has them too. An exit of
+/// the rules that is in doubt can have sold some of them, see `closable_by_hand`.
 pub fn open_by_hand(book: &Book, account: &AccountId, key: &PositionKey) -> OpenUnits {
     let units = units_by_hand(book, account, key);
     let closes = |side: Side| side.sign() * units < 0;
     let all = units.abs();
     let lost = book.lost_by_hand(account, key);
-    let in_doubt = within(lost.filter(|lost| closes(lost.side)), all);
+    let lost = lost.filter(|lost| closes(lost.side));
+    let lost = lost.map(|lost| (lost.copy_id.clone(), lost.due()));
+    let against = if units > 0 { Side::Sell } else { Side::Buy };
+    let of_rules = doubted_beyond(book, account, key, against);
+    let in_doubt = within(lost.chain(of_rules), all);
     let rest = all - in_doubt.iter().map(|(_, units)| *units).sum::<i64>();
     let mut exits = book.exits_by_hand(account, key);
     let exit = exits.find(|exit| closes(exit.side));
@@ -201,13 +219,13 @@ fn beyond(book: &Book, row: &Held, side: Side, kept: Decimal) -> i64 {
 fn in_doubt(book: &Book, row: &Held, side: Side, most: i64) -> Vec<(String, i64)> {
     let rows = book.in_doubt.iter().filter(|lost| !lost.is_by_hand);
     let own = rows.filter(|lost| lost.side == side && is_of(row, &lost.account, &lost.key));
-    within(own, most)
+    within(own.map(|lost| (lost.copy_id.clone(), lost.due())), most)
 }
 
-fn within<'a>(rows: impl Iterator<Item = &'a InDoubt>, most: i64) -> Vec<(String, i64)> {
-    let (_, units) = rows.fold((most, Vec::new()), |(most, mut units), lost| {
-        let open = lost.due().min(most);
-        units.extend((open > 0).then(|| (lost.copy_id.clone(), open)));
+fn within(rows: impl Iterator<Item = (String, i64)>, most: i64) -> Vec<(String, i64)> {
+    let (_, units) = rows.fold((most, Vec::new()), |(most, mut units), (id, lost)| {
+        let open = lost.min(most);
+        units.extend((open > 0).then_some((id, open)));
         (most - open, units)
     });
     units

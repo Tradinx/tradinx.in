@@ -77,10 +77,11 @@ impl Aside {
         self.units -= self.units.signum() * units;
     }
 
-    fn open(&self) -> OpenUnits {
+    /// `others` may be sold by exits of the rules.
+    fn open(&self, others: &[(String, i64)]) -> OpenUnits {
         let mut most = self.units.abs();
         let mut in_doubt = Vec::new();
-        for (id, units) in &self.lost {
+        for (id, units) in self.lost.iter().chain(others) {
             let open = most.min(*units);
             most -= open;
             if open > 0 {
@@ -111,6 +112,10 @@ fn closing(units: i64) -> Side {
         true => Side::Sell,
         false => Side::Buy,
     }
+}
+
+fn units_of(doubt: &[(String, i64)]) -> i64 {
+    doubt.iter().map(|(_, units)| units).sum()
 }
 
 pub fn is_by_hand(copy: &Copy) -> bool {
@@ -206,7 +211,7 @@ impl World {
         self.names += 1;
         let id = format!("{ID}{}", self.names);
         let given = exit_by_hand(&self.book, &account(at.0), &key(at.1), &id, now());
-        let others = self.doubt_beyond(at);
+        let others = units_of(&self.doubt_beyond(at));
         let aside = self.asides.get_mut(&at).unwrap();
         let is_expected = aside.exit.is_none() && aside.free(others) > 0;
         prop_assert_eq!(given.is_some(), is_expected);
@@ -221,8 +226,9 @@ impl World {
 
     fn done(&mut self, at: Place) {
         self.book = done_by_hand(&self.book, &account(at.0), &key(at.1));
+        let others = self.doubt_beyond(at);
         let aside = self.asides.get_mut(&at).unwrap();
-        let left = aside.open().left;
+        let left = aside.open(&others).left;
         aside.close(left);
         let missing = self.missing(at);
         self.goes(at, left);
@@ -265,7 +271,7 @@ impl World {
 
     /// Units that lost exits of the rules may have sold, beyond those that the
     /// rules hold.
-    fn doubt_beyond(&self, at: Place) -> i64 {
+    fn doubt_beyond(&self, at: Place) -> Vec<(String, i64)> {
         let side = closing(self.asides[&at].units);
         self.positions[&at].doubt_beyond(side)
     }
@@ -418,7 +424,7 @@ impl World {
     /// The exit is worked out just before it is sent, also for a follower that
     /// is stopped.
     pub fn work_out_by_hand(&mut self, exit: Copy) -> Checked {
-        let others = self.doubt_beyond(place(&exit));
+        let others = units_of(&self.doubt_beyond(place(&exit)));
         let aside = self.asides.get_mut(&place(&exit)).unwrap();
         let (book, units) = plan_exit(&self.book, &exit);
         prop_assert_eq!(units, aside.free(others));
@@ -574,10 +580,17 @@ impl World {
 
         let open = |book: &Book| open_units(book, Some(&self.setup), &account, &key);
         let (all, of_rules) = (open(&self.book), open(&without_hand(&self.book)));
-        let expected = aside.open();
+        let expected = aside.open(&self.doubt_beyond(at));
         prop_assert_eq!(all.left - of_rules.left, expected.left, "left at {:?}", at);
         prop_assert_eq!(all.exiting - of_rules.exiting, expected.exiting);
-        let in_doubt = [of_rules.in_doubt, expected.in_doubt].concat();
+        let mut in_doubt = of_rules.in_doubt;
+        for (id, units) in expected.in_doubt {
+            // One exit can have sold units of both.
+            match in_doubt.iter_mut().find(|(own, _)| *own == id) {
+                Some((_, own)) => *own += units,
+                None => in_doubt.push((id, units)),
+            }
+        }
         prop_assert_eq!(all.in_doubt, in_doubt);
         Ok(())
     }
