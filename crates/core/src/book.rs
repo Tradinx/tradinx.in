@@ -315,7 +315,7 @@ impl Book {
 }
 
 /// One net per key. Rows with the same key are added up.
-fn summed(positions: &[(PositionKey, i64)]) -> Vec<(PositionKey, i64)> {
+pub(crate) fn summed(positions: &[(PositionKey, i64)]) -> Vec<(PositionKey, i64)> {
     positions.iter().fold(Vec::new(), |nets, (key, units)| {
         let found = nets.iter().find(|(saved, _)| saved == key);
         let net = found.map_or(0, |(_, net)| *net) + units;

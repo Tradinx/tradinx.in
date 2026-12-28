@@ -17,6 +17,7 @@ mod fills;
 mod gone;
 mod held;
 mod layers;
+mod lead_position;
 mod lot_due;
 mod open;
 mod pnl;
@@ -47,6 +48,7 @@ pub use held::{
     LateFill,
 };
 pub use layers::{Layer, Part};
+pub use lead_position::{lead_differs, LeadDiffers};
 pub use open::{open_units, units_due, units_too_many, OpenUnits};
 pub use pnl::{day_pnl, day_pnls, start_day, with_prices};
 pub use prune::prune;
