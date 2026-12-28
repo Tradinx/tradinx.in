@@ -53,7 +53,7 @@ impl UserLoop {
         let today = india::day(self.ctx.clock.now());
         let setups = store.found_setups(user).await?;
         let books = self.books_of(&setups.rows).await?;
-        let accounts = accounts_of(&setups);
+        let accounts = accounts_of(&setups, &books);
         if first.is_none_or(|at| india::day(at) == today) || accounts.is_empty() {
             if first.is_some() && !self.are_leads_heard(&setups, &books) {
                 return Ok(false);
@@ -112,12 +112,20 @@ impl UserLoop {
     }
 }
 
-/// The followers of each setup with their lead. A setup can have been on when
-/// copying stopped, whatever it is now.
-fn accounts_of(setups: &Found<Setup>) -> Vec<String> {
+/// The followers of each setup with their lead, and who else holds units of it. A
+/// setup can have been on when copying stopped, whatever it is now.
+fn accounts_of(setups: &Found<Setup>, books: &Books) -> Vec<String> {
     let known = setups.rows.iter().map(|setup| {
-        let followers = setup.followers.iter().map(|row| row.account.0.as_str());
-        let names: Vec<&str> = followers.collect();
+        let followers = setup.followers.iter().map(|row| &row.account);
+        let own = books.rows.iter().filter(|book| book.setup_id == setup.id);
+        let held = own.flat_map(|book| &book.held);
+        let holders = held.filter(|row| row.units != 0).map(|row| &row.account);
+        let mut names: Vec<&str> = Vec::new();
+        for account in followers.chain(holders) {
+            if !names.contains(&account.0.as_str()) {
+                names.push(&account.0);
+            }
+        }
         format!("{} with the lead {}", names.join(", "), setup.lead.0)
     });
     let unreadable = setups.unreadable.iter().map(|setup| {

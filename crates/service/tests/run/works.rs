@@ -92,3 +92,26 @@ async fn the_lead_of_a_setup_that_is_off_counts_only_while_units_are_held() {
     until_open(&house, AlertKind::CopyingStopped, false).await;
     drop(service);
 }
+
+/// Another follower has taken the place of the one that still holds the units.
+#[tokio::test]
+async fn accounts_that_hold_copied_units_are_named_whoever_follows_now() {
+    let (house, service) = sold_while_nothing_works("replaced").await;
+    service.stop().await;
+    house.world.time.break_nothing_off();
+    house
+        .change_setup(|setup| setup.state = SetupState::Off)
+        .await;
+    house
+        .change_setup(|setup| setup.followers[0].account = account("F9"))
+        .await;
+    without_the_last_order(&house).await;
+    house.world.time.pass(DAY);
+
+    let _service = house.start().await;
+
+    told_as_missed(&house).await;
+    let alert = house.alert(AlertKind::CopyingStopped).await.unwrap().alert;
+    let named = "F9, F1 with the lead L1";
+    assert!(alert.text.contains(named), "{}", alert.text);
+}
