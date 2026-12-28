@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use tradinx_cirrus::OrderData;
-use tradinx_core::{units_against, AccountId, Book, Copy, CopyKind, CopyState, StillOpen};
+use tradinx_core::{AccountId, Book, Copy, CopyKind, CopyState, StillOpen};
 
 use super::super::entries::follow::{cancel_wait, read_when_due};
 use super::super::entries::matching::{filled_of, is_over, newest_rows};
@@ -20,7 +20,7 @@ use super::texts;
 use super::watch::cancel_all;
 use crate::alerts::{AlertChanges, AlertKind, Solved};
 use crate::india;
-use crate::open::{own_units, too_much, TooMany};
+use crate::open::{copied_against, own_units, too_much, TooMany};
 use crate::store::StoreError;
 
 /// The orders that can still fill or could when they were seen first, as they
@@ -59,7 +59,7 @@ pub fn ended_unheard(before: &Copy, book: &Book) -> (Copy, AlertChanges) {
         still_open: over(&before.still_open),
         ..before.clone()
     };
-    let held = units_against(book, &before.follower, &before.key, before.side);
+    let held = copied_against(book, &before.follower, &before.key, before.side);
     let units = units_open(before).min(held);
     let alerts = told(before, &after);
     // The units are saved nowhere: when the order is heard of after all, it says
@@ -322,6 +322,7 @@ mod tests {
 
     use super::super::samples::exit;
     use super::*;
+    use crate::samples::held;
 
     fn with(filled_units: i64, (filled, open_units): (i64, i64)) -> Copy {
         let order = StillOpen {
@@ -395,6 +396,33 @@ mod tests {
         for copy in not_meant {
             assert!(!is_other_of(&copy, &exit), "{copy:?}");
         }
+    }
+
+    /// The order can have closed them as well as the others.
+    #[test]
+    fn units_that_go_only_by_hand_count_when_a_day_ends_unheard() {
+        let row = |units| held("F", "I1", units);
+        let book = Book {
+            held: vec![row(20)],
+            by_hand: vec![row(30)],
+            ..Book::begin("S1", &[], &[])
+        };
+        let answered = ExitTry {
+            is_answered: true,
+            ..ExitTry::default()
+        };
+        let exit = Copy {
+            tries: vec![answered],
+            ..with(10, (10, 65))
+        };
+        let (after, alerts) = ended_unheard(&exit, &book);
+        let maybe = TooMany {
+            certain: 0,
+            maybe: 50,
+            are_uncounted: false,
+        };
+        assert_eq!(units_open(&after), 0);
+        assert_eq!(alerts.raised, [too_much(&after, maybe)]);
     }
 
     /// It was sent at 23:59:59 in India.

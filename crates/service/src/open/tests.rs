@@ -1,7 +1,7 @@
 use rust_decimal::Decimal;
 use tradinx_core::{
-    AccountId, Book, Copy, CopyKind, CopyState, Exiting, Held, InDoubt, InstrumentId, PositionKey,
-    Product, Share, Side,
+    AccountId, Book, Copy, CopyKind, CopyState, Exiting, Follower, Held, InDoubt, InstrumentId,
+    PositionKey, Product, SetupState, Share, Side, Size,
 };
 
 use super::*;
@@ -39,6 +39,18 @@ fn owes(units: i64) -> Book {
     Book {
         held: vec![held],
         ..Book::begin("S1", &[], &[])
+    }
+}
+
+/// A setup in which F copies.
+fn copying() -> Setup {
+    let size = Size::Multiplier(Decimal::ONE);
+    Setup {
+        id: "S1".into(),
+        user: "U1".into(),
+        lead: AccountId("L".into()),
+        state: SetupState::On,
+        followers: vec![Follower::with_starting_limits(account(), size)],
     }
 }
 
@@ -138,6 +150,86 @@ fn a_position_that_left_the_book_ends_its_alerts() {
     let empty = Book::begin("S1", &[], &[]);
     let changed = of_the_book(&empty, None, &open, None);
     assert_eq!(after(&open, &changed), []);
+}
+
+/// The same with `units` more that go only when the user asks for it.
+fn with_aside(book: Book, units: i64) -> Book {
+    Book {
+        by_hand: owes(units).held,
+        ..book
+    }
+}
+
+#[test]
+fn units_that_go_only_by_hand_are_named_and_told_apart() {
+    let texts = |book: &Book, setup: Option<&Setup>, news: Option<News<'_>>| {
+        let told = of_the_book(book, setup, &[], news);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].kind, ExitNeeded);
+        (told[0].units.unwrap(), told[0].text.clone())
+    };
+    let empty = Book::begin("S1", &[], &[]);
+    let copying = copying();
+    // The lead has nothing to exit any more, so there is nothing to wait for.
+    let (units, text) = texts(&with_aside(empty.clone(), 75), Some(&copying), None);
+    assert_eq!(units, 75);
+    assert!(text.contains("Exit now"), "{text}");
+    assert!(!text.contains("wait"), "{text}");
+
+    let (units, text) = texts(&with_aside(owes(75), 150), Some(&copying), None);
+    assert_eq!(units, 225);
+    assert!(text.contains("wait"), "{text}");
+    assert!(
+        text.contains("150 of them go only with \"Exit now\""),
+        "{text}"
+    );
+
+    let (copy, cause) = (exit(), Cause::Failed("Market closed.".into()));
+    let news = News {
+        copy: &copy,
+        cause: &cause,
+    };
+    let (_, text) = texts(&with_aside(empty.clone(), 75), Some(&copying), Some(news));
+    assert!(text.contains("Market closed."), "{text}");
+    assert!(
+        text.contains("Exit now") && !text.contains("wait"),
+        "{text}"
+    );
+
+    let (units, _) = texts(&with_aside(empty, 75), None, None);
+    assert_eq!(units, 75);
+}
+
+/// A late fill can be among them.
+#[test]
+fn late_units_can_go_only_by_hand_too() {
+    let (copy, cause) = (exit(), Cause::Late(75));
+    let news = News {
+        copy: &copy,
+        cause: &cause,
+    };
+    let book = Book {
+        lead_net: vec![(key(), 150)],
+        ..with_aside(Book::begin("S1", &[], &[]), 150)
+    };
+    let told = of_the_book(&book, None, &[], Some(news));
+    assert_eq!(summary(&told), [(LateFillNotExited, Some("C1"), Some(150))]);
+}
+
+#[test]
+fn units_that_go_only_by_hand_are_copied_units() {
+    let empty = Book::begin("S1", &[], &[]);
+    assert!(!holds_copied(&empty));
+    assert!(!holds_copied(&with_aside(empty.clone(), 0)));
+    assert!(holds_copied(&with_aside(empty, 75)));
+}
+
+#[test]
+fn a_new_book_leaves_an_alert_for_those_that_go_only_by_hand() {
+    for (book, units) in [(owes(75), 225), (Book::begin("S1", &[], &[]), 150)] {
+        let changed = of_the_book_before(&with_aside(book, 150), &[]);
+        assert_eq!(summary(&changed), [(LeftBehind, None, Some(units))]);
+    }
 }
 
 /// 75 of 225 are in doubt and an exit was on its way for 75.

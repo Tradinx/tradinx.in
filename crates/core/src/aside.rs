@@ -113,7 +113,7 @@ impl Book {
     }
 
     /// True for an exit that the user asked for, until it is over.
-    pub(crate) fn is_by_hand(&self, copy_id: &str) -> bool {
+    pub fn is_by_hand(&self, copy_id: &str) -> bool {
         let mut exiting = self.exiting.iter();
         let mut in_doubt = self.in_doubt.iter();
         exiting.any(|exit| exit.is_by_hand && exit.copy_id == copy_id)

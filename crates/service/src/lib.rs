@@ -10,5 +10,7 @@ pub mod login;
 mod open;
 mod random;
 pub mod run;
+#[cfg(test)]
+mod samples;
 pub mod store;
 pub mod tokens;

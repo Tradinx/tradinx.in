@@ -15,14 +15,17 @@ mod late;
 mod tests;
 mod texts;
 
-use tradinx_core::{open_units, AccountId, Book, Copy, CopyKind, PositionKey, Setup};
+use tradinx_core::{
+    open_by_hand, open_units, units_by_hand, AccountId, Book, Copy, CopyKind, PositionKey, Setup,
+    Side,
+};
 
 pub use behind::{of_an_earlier_exit, of_the_book_before, of_units_beyond};
 use cause::cause_and_units;
 pub use cause::Cause;
 pub use late::{late, own_units, units_left, Late};
-use texts::Place;
 pub use texts::{too_much, units_at, TooMany};
+use texts::{Left, Place};
 
 use crate::alerts::{About, Alert, AlertKind};
 
@@ -45,9 +48,20 @@ pub struct News<'a> {
 /// Also an entry that may still fill, and units of which nobody knows whether
 /// they are sold.
 pub fn holds_copied(book: &Book) -> bool {
-    book.held.iter().any(|row| row.units != 0)
-        || !book.waiting.is_empty()
-        || !book.in_doubt.is_empty()
+    let mut rows = book.held.iter().chain(&book.by_hand);
+    rows.any(|row| row.units != 0) || !book.waiting.is_empty() || !book.in_doubt.is_empty()
+}
+
+/// All copied units of a position with their sign, also those that go only when
+/// the user asks for it. The account has one position for both.
+pub fn copied_units(book: &Book, account: &AccountId, key: &PositionKey) -> i64 {
+    let held = book.held_by(account, key).map_or(0, |row| row.units);
+    held + units_by_hand(book, account, key)
+}
+
+/// Those that an order of `side` would close, without a sign.
+pub fn copied_against(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> i64 {
+    (-copied_units(book, account, key) * side.sign()).max(0)
 }
 
 /// What changes in the alerts once this book is saved. `setup` is None when it
@@ -70,7 +84,8 @@ pub fn of_the_book(
 
 /// Every position that the book or an alert knows.
 fn places<'a>(book: &'a Book, open: &'a [Alert]) -> Vec<Place<'a>> {
-    let held = book.held.iter().map(|row| (&row.account, &row.key));
+    let held = book.held.iter().chain(&book.by_hand);
+    let held = held.map(|row| (&row.account, &row.key));
     let told = open
         .iter()
         .filter(|alert| alert.kind != AlertKind::LeftBehind)
@@ -105,8 +120,8 @@ fn of_place(
     let named = told.iter().copied().find(|alert| alert.cause.is_some());
 
     let doubted: i64 = units.in_doubt.iter().map(|(_, units)| *units).sum();
-    let held = book.held_by(place.account, place.key);
-    let most = held.map_or(0, |row| row.units.abs()) - doubted - units.exiting;
+    let copied = copied_units(book, place.account, place.key).abs();
+    let most = copied - doubted - units.exiting;
     let causes = (
         news.map(|news| news.cause),
         named.and_then(|named| named.cause.as_ref().zip(named.units)),
@@ -118,7 +133,11 @@ fn of_place(
 
     let doubts = units.in_doubt.iter();
     let doubts = doubts.map(|(copy_id, units)| place.in_doubt(copy_id, *units));
-    let now: Vec<Alert> = [place.left(cause, number, copy_id)]
+    let left = Left {
+        units: number,
+        by_hand: open_by_hand(book, place.account, place.key).left,
+    };
+    let now: Vec<Alert> = [place.left(cause, left, copy_id)]
         .into_iter()
         .chain(doubts)
         .collect();

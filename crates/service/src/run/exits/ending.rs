@@ -5,7 +5,7 @@ use tradinx_core::{Book, Copy, CopyState, ExitTry, FollowerState, Setup, SetupSt
 use super::answer::{then, Then};
 use super::progress::Progress;
 use crate::alerts::{AlertKind, Cause};
-use crate::open::units_left;
+use crate::open::{copied_units, units_left};
 
 pub enum Ending {
     /// All of it filled.
@@ -159,10 +159,10 @@ pub fn ended_in_book(copy: &Copy, ending: &Ending, book: &Book) -> Copy {
     if !ending.are_units_gone() {
         return copy;
     }
-    let held = book.held_by(&copy.follower, &copy.key);
+    let gone = copied_units(book, &copy.follower, &copy.key).abs();
     Copy {
         is_written_off: true,
-        found_gone: held.map_or(0, |row| row.units.abs()),
+        found_gone: gone,
         ..copy
     }
 }

@@ -3,8 +3,8 @@
 use rust_decimal::Decimal;
 use tradinx_cirrus::OrderData;
 use tradinx_core::{
-    on_average_changed, on_copy_filled, units_against, units_too_many, AccountId, Book, Copy,
-    CopyKind, CopyState, Setup,
+    on_average_changed, on_copy_filled, units_too_many, AccountId, Book, Copy, CopyKind, CopyState,
+    Held, Setup,
 };
 
 use super::super::entries::count::{book_of, count as count_entry};
@@ -18,7 +18,7 @@ use super::still_open::{ended_unheard, filled_since, in_steps, still_open, told,
 use super::told::over;
 use crate::alerts::{AlertChanges, AlertKind, Cause};
 use crate::india;
-use crate::open::{late, too_much, Late, TooMany};
+use crate::open::{copied_against, late, too_much, Late, TooMany};
 use crate::store::{CopyChange, StoreError};
 
 /// An exit as it is saved, with what is known of its orders. Both come from the
@@ -202,7 +202,7 @@ async fn without_book(
         behind.any(|row| row.copy_ids.contains(&exit.id))
     };
     // It may have filled only now, and then it has closed what is held by now.
-    let held = units_against(book, &before.follower, &before.key, before.side);
+    let held = copied_against(book, &before.follower, &before.key, before.side);
     let unclear = (late.explained + late.not_told(before, is_told)).min(held);
     Ok(News {
         copy: Copy {
@@ -267,8 +267,19 @@ async fn stand_in(ctx: &Ctx, copy: &Copy, progress: &Progress) -> Result<Decimal
         return Ok(Decimal::ZERO);
     }
     let book = book_of(ctx, copy).await?;
-    let held = book.held_by(&copy.follower, &copy.key);
-    Ok(held.map_or(Decimal::ZERO, |held| held.average_price))
+    Ok(cost_of(&book, copy))
+}
+
+/// What the units cost that this exit closes.
+fn cost_of(book: &Book, copy: &Copy) -> Decimal {
+    let is_it = |row: &&Held| row.account == copy.follower && row.key == copy.key;
+    let held = book.held.iter().find(is_it);
+    let by_hand = book.by_hand.iter().find(is_it);
+    let first = match book.is_by_hand(&copy.id) {
+        true => by_hand.or(held),
+        false => held.filter(|row| row.units != 0).or(by_hand).or(held),
+    };
+    first.map_or(Decimal::ZERO, |row| row.average_price)
 }
 
 /// None when the book stays as it is.
@@ -334,4 +345,47 @@ async fn exits_of(
         matches!(copy.kind, CopyKind::Exit { .. }) && orders.iter().any(|row| is_of(copy, row))
     };
     Ok(found.into_iter().filter(is_meant).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use rust_decimal_macros::dec;
+    use tradinx_core::Exiting;
+
+    use super::super::samples::exit;
+    use super::*;
+    use crate::samples::held;
+
+    /// The account has units of both kinds, which had other prices.
+    #[test]
+    fn units_cost_what_was_paid_for_those_that_the_exit_closes() {
+        let copy = exit();
+        let row = |units, average_price| Held {
+            average_price,
+            ..held("F", "I1", units)
+        };
+        let by_hand = Exiting {
+            copy_id: copy.id.clone(),
+            account: copy.follower.clone(),
+            key: copy.key.clone(),
+            side: copy.side,
+            is_flat: true,
+            to_take: None,
+            units: 0,
+            lot: 0,
+            is_by_hand: true,
+        };
+        let book = |units, exiting: &[Exiting]| Book {
+            held: vec![row(units, dec!(90))],
+            by_hand: vec![row(5, dec!(110))],
+            exiting: exiting.to_vec(),
+            ..Book::begin("S1", &[], &[])
+        };
+        assert_eq!(cost_of(&book(4, &[]), &copy), dec!(90));
+        assert_eq!(cost_of(&book(4, &[by_hand]), &copy), dec!(110));
+        // The rules have none left, so it closes the others.
+        assert_eq!(cost_of(&book(0, &[]), &copy), dec!(110));
+        let empty = Book::begin("S1", &[], &[]);
+        assert_eq!(cost_of(&empty, &copy), Decimal::ZERO);
+    }
 }

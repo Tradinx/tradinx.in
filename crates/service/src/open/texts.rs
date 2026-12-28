@@ -17,6 +17,14 @@ pub fn units_at(account: &AccountId, key: &PositionKey, units: i64) -> String {
     )
 }
 
+/// Units that nothing closes.
+#[derive(Clone, Copy)]
+pub(super) struct Left {
+    pub units: i64,
+    /// Those of them that go only when the user asks for it.
+    pub by_hand: i64,
+}
+
 /// A position in one setup.
 #[derive(Clone, Copy)]
 pub struct Place<'a> {
@@ -61,18 +69,25 @@ impl Place<'_> {
         }
     }
 
-    /// `units` are all that nothing closes.
-    pub(super) fn left(&self, cause: Cause, units: i64, copy_id: Option<String>) -> Alert {
-        let open = self.units(units);
-        let (kind, text) = match &cause {
-            Cause::Failed(why) => (AlertKind::ExitNeeded, failed(&open, why)),
-            Cause::Stopped => (AlertKind::ExitNeeded, stopped(&open)),
-            Cause::NoExit => (AlertKind::ExitNeeded, no_exit(&open)),
-            Cause::Late(_) => (AlertKind::LateFillNotExited, late(&open)),
+    pub(super) fn left(&self, cause: Cause, left: Left, copy_id: Option<String>) -> Alert {
+        let open = self.units(left.units);
+        let is_all = left.by_hand >= left.units;
+        let kind = match &cause {
+            Cause::Late(_) => AlertKind::LateFillNotExited,
+            Cause::Failed(_) | Cause::Stopped | Cause::NoExit => AlertKind::ExitNeeded,
+        };
+        let text = match &cause {
+            Cause::Failed(why) if is_all => failed_by_hand(&open, why),
+            Cause::NoExit if is_all => only_by_hand(&open),
+            Cause::Failed(why) => failed(&open, why) + &some_by_hand(left.by_hand),
+            Cause::NoExit => no_exit(&open) + &some_by_hand(left.by_hand),
+            // Nothing exits the others either.
+            Cause::Stopped => stopped(&open),
+            Cause::Late(_) => late(&open),
         };
         Alert {
             cause: Some(cause),
-            ..self.alert(kind, copy_id, Some(units), text)
+            ..self.alert(kind, copy_id, Some(left.units), text)
         }
     }
 
@@ -212,6 +227,33 @@ fn failed(open: &str, why: &str) -> String {
          market opens next.",
         sentence(why)
     )
+}
+
+fn failed_by_hand(open: &str, why: &str) -> String {
+    format!(
+        "The exit did not go through: {} {open} are still to be exited, and it is not tried again \
+         by itself. Choose \"Exit now\" again, or exit them in your broker's app.",
+        sentence(why)
+    )
+}
+
+fn only_by_hand(open: &str) -> String {
+    format!(
+        "The position of the lead has changed without a trade that could be copied. {open} are \
+         still open, and nothing exits them by itself. Choose \"Exit now\", or exit them in your \
+         broker's app."
+    )
+}
+
+/// Added to a text that tells the user to wait for the others.
+fn some_by_hand(units: i64) -> String {
+    match units {
+        0 => String::new(),
+        _ => format!(
+            " {units} of them go only with \"Exit now\", because the position of the lead has \
+             changed without a trade that could be copied."
+        ),
+    }
 }
 
 fn stopped(open: &str) -> String {

@@ -1,7 +1,9 @@
 //! The user has taken the access back, or the login has ended for good. Nothing
 //! can be sent any more, so copying ends and the user is told what is open.
 
-use tradinx_core::{CopyKind, CopyState, Setup, SetupState, SkipReason};
+use std::collections::BTreeSet;
+
+use tradinx_core::{Book, CopyKind, CopyState, Setup, SetupState, SkipReason};
 
 use super::super::entries::save::skip;
 use super::super::hours::{is_open, Purpose};
@@ -9,7 +11,7 @@ use super::lead::{Waits, MOST_CONFLICTS};
 use super::state::UserLoop;
 use super::texts;
 use crate::alerts::{Alert, AlertKind};
-use crate::open::units_at;
+use crate::open::{copied_units, units_at};
 use crate::store::StoreError;
 
 impl UserLoop {
@@ -78,9 +80,7 @@ impl UserLoop {
                 }
                 book => book?,
             };
-            let rows = book.into_iter().flat_map(|book| book.held);
-            let rows = rows.filter(|row| row.units != 0);
-            held.extend(rows.map(|row| units_at(&row.account, &row.key, row.units)));
+            held.extend(book.iter().flat_map(open_places));
         }
         Ok(held)
     }
@@ -154,11 +154,47 @@ impl UserLoop {
     }
 }
 
+/// Each position with copied units, also with those that go only by hand.
+fn open_places(book: &Book) -> Vec<String> {
+    let rows = book.held.iter().chain(&book.by_hand);
+    let places: BTreeSet<_> = rows.map(|row| (&row.account, &row.key)).collect();
+    let units = places
+        .into_iter()
+        .map(|(account, key)| (account, key, copied_units(book, account, key)));
+    units
+        .filter(|(_, _, units)| *units != 0)
+        .map(|(account, key, units)| units_at(account, key, units))
+        .collect()
+}
+
 /// Another try can work, or this loop is to end.
 fn is_passing(error: &StoreError, conflicts: u32) -> bool {
     match error {
         StoreError::Conflict | StoreError::NotFound => conflicts < MOST_CONFLICTS,
         StoreError::Unavailable | StoreError::LeaseLost => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::held;
+
+    /// Nobody exits any of them once the access is gone.
+    #[test]
+    fn units_that_go_only_by_hand_are_named_with_the_others() {
+        let row = |account, units| held(account, "I1", units);
+        let book = Book {
+            held: vec![row("F1", 4), row("F2", 0), row("F3", 5)],
+            by_hand: vec![row("F1", 6), row("F2", 7)],
+            ..Book::begin("S1", &[], &[])
+        };
+        let units = [("F1", 10), ("F2", 7), ("F3", 5)];
+        let named = units.map(|(account, units)| {
+            let row = row(account, units);
+            units_at(&row.account, &row.key, row.units)
+        });
+        assert_eq!(open_places(&book), named);
     }
 }

@@ -62,7 +62,7 @@ async fn found_empty(room: &Room, by_hand: i64) {
 }
 
 /// The lead buys 75, and F1 holds so many copied units then.
-async fn buy(room: &Room, number: &str, held: i64) {
+pub async fn buy(room: &Room, number: &str, held: i64) {
     room.desk.pass(10).await;
     let bought = room.desk.lead(number, Side::Buy, 75).await;
     room.run(&bought).await;

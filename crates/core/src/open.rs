@@ -53,8 +53,8 @@ pub fn open_units(
     }
 }
 
-/// The same for those that go only by hand.
-pub(crate) fn open_by_hand(book: &Book, account: &AccountId, key: &PositionKey) -> OpenUnits {
+/// The same for those that go only by hand. `open_units` has them too.
+pub fn open_by_hand(book: &Book, account: &AccountId, key: &PositionKey) -> OpenUnits {
     let units = units_by_hand(book, account, key);
     let closes = |side: Side| side.sign() * units < 0;
     let all = units.abs();

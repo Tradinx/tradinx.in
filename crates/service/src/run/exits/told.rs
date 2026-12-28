@@ -6,6 +6,7 @@ use tradinx_core::{owed_units, Book, Copy};
 use super::ending::Ending;
 use super::texts;
 use crate::alerts::{Alert, AlertChanges, AlertKind, Solved};
+use crate::open::copied_units;
 
 /// `copy` has ended. `book` is None when it knows nothing of it.
 pub fn at_the_end(copy: &Copy, ending: &Ending, book: Option<&Book>) -> AlertChanges {
@@ -43,8 +44,7 @@ pub fn nothing_left_behind(copy: &Copy) -> Solved {
 /// The alerts that say nothing any more once the follower has exited what it
 /// should, or everything.
 pub fn over(copy: &Copy, book: &Book) -> Vec<Solved> {
-    let held = book.held_by(&copy.follower, &copy.key);
-    let is_flat = held.is_none_or(|row| row.units == 0);
+    let is_flat = copied_units(book, &copy.follower, &copy.key) == 0;
     let is_exited = owed_units(book, &copy.follower, &copy.key) == 0;
     let kinds = [
         (is_exited, AlertKind::PositionTurned),
@@ -72,5 +72,28 @@ fn raised(copy: &Copy, ending: &Ending) -> Option<Alert> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::samples::exit;
+    use super::*;
+    use crate::samples::held;
+
+    /// The account still holds fewer than were copied.
+    #[test]
+    fn units_that_go_only_by_hand_keep_the_account_from_being_flat() {
+        let book = |by_hand| Book {
+            held: vec![held("F", "I1", 0)],
+            by_hand: vec![held("F", "I1", by_hand)],
+            ..Book::begin("S1", &[], &[])
+        };
+        let ends = |by_hand| {
+            let solved = over(&exit(), &book(by_hand)).into_iter();
+            let kinds: Vec<AlertKind> = solved.flat_map(|solved| solved.kinds).collect();
+            kinds.contains(&AlertKind::HoldsLess)
+        };
+        assert_eq!([ends(5), ends(0)], [false, true]);
     }
 }

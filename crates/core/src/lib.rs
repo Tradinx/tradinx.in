@@ -52,7 +52,7 @@ pub use held::{
 };
 pub use layers::{Layer, Part};
 pub use lead_position::{lead_differs, LeadDiffers};
-pub use open::{open_units, units_due, units_too_many, OpenUnits};
+pub use open::{open_by_hand, open_units, units_due, units_too_many, OpenUnits};
 pub use pnl::{day_pnl, day_pnls, kept_today, start_day, with_closes, with_prices};
 pub use prune::prune;
 pub use secret::Secret;
