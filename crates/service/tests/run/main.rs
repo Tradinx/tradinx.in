@@ -23,6 +23,7 @@ mod mongo;
 mod turning;
 mod unreadable;
 mod waiting;
+mod works;
 #[allow(dead_code)]
 #[path = "../login/world.rs"]
 mod world;

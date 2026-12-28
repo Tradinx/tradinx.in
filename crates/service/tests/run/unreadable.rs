@@ -25,7 +25,7 @@ async fn put(house: &House, collection: &str, field: &str, value: impl Into<Bson
     value
 }
 
-async fn until_open(house: &House, kind: AlertKind, is_open: bool) {
+pub async fn until_open(house: &House, kind: AlertKind, is_open: bool) {
     let what = format!("{kind:?} is not open: {is_open}");
     house
         .pass_until(&what, || async {
@@ -34,7 +34,7 @@ async fn until_open(house: &House, kind: AlertKind, is_open: bool) {
         .await;
 }
 
-async fn is_marked_as_done(house: &House, kind: AlertKind) {
+pub async fn is_marked_as_done(house: &House, kind: AlertKind) {
     let done = Solved {
         kinds: vec![kind],
         account: None,
@@ -318,7 +318,7 @@ async fn an_alert_about_a_failing_task_ends_after_a_restart() {
 }
 
 /// F1 holds 75, and nothing works when the lead sells them.
-async fn sold_while_nothing_works(name: &str) -> (House, Service) {
+pub async fn sold_while_nothing_works(name: &str) -> (House, Service) {
     let (house, service) = two_setups(name).await;
     house.world.time.break_off_always("UserLoop>::tick");
     until_open(&house, AlertKind::CopyingStopped, true).await;
@@ -328,7 +328,7 @@ async fn sold_while_nothing_works(name: &str) -> (House, Service) {
 
 /// The order book of the next day does not have the sale, so the alert is all
 /// that is left of it.
-async fn told_as_missed(house: &House) {
+pub async fn told_as_missed(house: &House) {
     house
         .pass_until("nobody says that an exit may be missing", || async {
             let alert = house.alert(AlertKind::CopyingStopped).await;

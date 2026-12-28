@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use tokio::sync::mpsc;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tradinx_cirrus::{open_feed_with, AccountView, FeedEvent, FeedTimings, OrderData};
@@ -56,6 +57,9 @@ pub struct UserLoop {
     pub(super) began: Duration,
     /// The alert about a task that fails is closed.
     pub(super) is_told_to_work: bool,
+    /// Since when copying had stopped, until the alert about that is closed or
+    /// says what may be missing.
+    pub(super) stopped_at: Option<DateTime<Utc>>,
     /// Ends with this loop, however that ends, and everything it has started
     /// with it.
     pub(super) stop: CancellationToken,
@@ -122,6 +126,7 @@ impl UserLoop {
             source: source.clone(),
             began: ctx.clock.steady(),
             is_told_to_work: false,
+            stopped_at: None,
             _stop_at_the_end: stop.clone().drop_guard(),
             stop,
             reports,

@@ -1,13 +1,22 @@
 //! When the task of a user counts as working again.
 
-use tradinx_core::Setup;
+use tradinx_core::{Book, Setup, SetupState};
 
 use super::super::again::LONG_RUN;
 use super::state::UserLoop;
 use super::texts;
 use crate::alerts::{AlertKind, Solved};
 use crate::india;
+use crate::open::holds_copied;
 use crate::store::{Found, StoreError};
+
+/// Those of all setups.
+#[derive(Default)]
+struct Books {
+    rows: Vec<Book>,
+    /// Setups whose book cannot be read.
+    unread: Vec<String>,
+}
 
 impl UserLoop {
     /// Called after everything was looked at. Some things are done only every
@@ -19,32 +28,36 @@ impl UserLoop {
         if self.is_told_to_work || !is_working {
             return;
         }
+        let failures = &self.ctx.failures;
+        self.stopped_at = self.stopped_at.or(failures.failing_since());
+        failures.are_over();
         match self.tell_that_it_works().await {
-            Ok(()) => {
-                self.ctx.failures.are_over();
-                self.is_told_to_work = true;
-            }
+            Ok(is_told) => self.is_told_to_work = is_told,
             Err(error) => tracing::error!(%error, "nobody was told that copying works again"),
         }
     }
 
-    /// The order books of today still have what was missed today, and by now it is
-    /// copied. What was missed before is in none of them, so the user has to
-    /// look. A restart forgets the failures, and then only the alert says since
-    /// when there were some.
-    async fn tell_that_it_works(&self) -> Result<(), StoreError> {
+    /// The order books of today still have what was missed today, so it is copied
+    /// once that of each lead was read. What was missed before is in none of them,
+    /// and the user has to look. A restart forgets the failures, and then only the
+    /// alert says since when there were some.
+    ///
+    /// False while it must be looked at again.
+    async fn tell_that_it_works(&self) -> Result<bool, StoreError> {
         let (store, user) = (&self.ctx.store, &self.ctx.user);
         let open = store.open_alerts(user).await?;
         let mut open = open.iter();
         let told = open.find(|row| row.alert.kind == AlertKind::CopyingStopped);
-        let first = [
-            told.map(|row| row.first_at),
-            self.ctx.failures.failing_since(),
-        ];
+        let first = [told.map(|row| row.first_at), self.stopped_at];
         let first = first.into_iter().flatten().min();
         let today = india::day(self.ctx.clock.now());
-        let accounts = accounts_of(&store.found_setups(user).await?);
+        let setups = store.found_setups(user).await?;
+        let books = self.books_of(&setups.rows).await?;
+        let accounts = accounts_of(&setups);
         if first.is_none_or(|at| india::day(at) == today) || accounts.is_empty() {
+            if first.is_some() && !self.are_leads_heard(&setups, &books) {
+                return Ok(false);
+            }
             let solved = Solved {
                 kinds: vec![AlertKind::CopyingStopped],
                 account: None,
@@ -52,15 +65,50 @@ impl UserLoop {
                 setup_id: None,
                 copy_id: None,
             };
-            return store.solve_alerts(user, &solved).await;
+            store.solve_alerts(user, &solved).await?;
+            return Ok(true);
         }
         if told.is_some_and(|row| texts::is_told_as_working(&row.alert)) {
-            return Ok(());
+            return Ok(true);
         }
         let alert = texts::copying_works_again(&accounts);
         store.raise_alert(user, &alert).await?;
         self.ctx.tell(&alert);
-        Ok(())
+        Ok(true)
+    }
+
+    /// What cannot be read is logged.
+    async fn books_of(&self, setups: &[Setup]) -> Result<Books, StoreError> {
+        let mut books = Books::default();
+        for setup in setups {
+            match self.ctx.store.book(&self.ctx.user, &setup.id).await {
+                Ok(book) => books.rows.extend(book),
+                Err(error @ StoreError::Unavailable) => return Err(error),
+                Err(error) => {
+                    tracing::error!(setup_id = setup.id, %error, "a book was not read");
+                    books.unread.push(setup.id.clone());
+                }
+            }
+        }
+        Ok(books)
+    }
+
+    /// True when the whole order book of each lead was read whose trades can lead
+    /// to an exit. Without an access nobody copies any more, and the user was told
+    /// which units are open.
+    fn are_leads_heard(&self, setups: &Found<Setup>, books: &Books) -> bool {
+        let is_needed = |setup: &&Setup| {
+            let mut own = books.rows.iter().filter(|book| book.setup_id == setup.id);
+            setup.state != SetupState::Off
+                || own.any(holds_copied)
+                || books.unread.contains(&setup.id)
+        };
+        let leads = setups.rows.iter().filter(is_needed);
+        let leads = leads.map(|setup| &setup.lead);
+        let unreadable = setups.unreadable.iter();
+        let unreadable = unreadable.filter_map(|setup| setup.account.as_ref());
+        let is_heard = |lead| self.heard.contains(lead);
+        self.is_out || leads.chain(unreadable).all(is_heard)
     }
 }
 
@@ -69,8 +117,8 @@ impl UserLoop {
 fn accounts_of(setups: &Found<Setup>) -> Vec<String> {
     let known = setups.rows.iter().map(|setup| {
         let followers = setup.followers.iter().map(|row| row.account.0.as_str());
-        let followers: Vec<&str> = followers.collect();
-        format!("{} with the lead {}", followers.join(", "), setup.lead.0)
+        let names: Vec<&str> = followers.collect();
+        format!("{} with the lead {}", names.join(", "), setup.lead.0)
     });
     let unreadable = setups.unreadable.iter().map(|setup| {
         let of = |lead: &str| format!("the followers of {lead} with that lead");
