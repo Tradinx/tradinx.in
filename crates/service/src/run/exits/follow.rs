@@ -9,6 +9,7 @@ use super::run::start_exit;
 use super::search::search_given_up;
 use super::settle::settle_when_due;
 use super::still_open::follow_still_open;
+use super::unseen::end_unseen;
 
 /// Starts the open exits of one account that are not running: after a restart,
 /// after a late fill, or when one could not be saved. Then it looks for the
@@ -48,6 +49,9 @@ pub async fn follow_exits(ctx: &Ctx, account: &AccountId, is_feed_ready: bool) {
     }
     if let Err(error) = follow_still_open(ctx, account, is_feed_ready).await {
         tracing::error!(account = account.0, %error, "open orders of exits were not looked at");
+    }
+    if let Err(error) = end_unseen(ctx, account).await {
+        tracing::error!(account = account.0, %error, "an old alert was not looked at");
     }
     if let Err(error) = search_settled(ctx, account).await {
         tracing::error!(account = account.0, %error, "late orders of exits were not looked for");

@@ -62,7 +62,12 @@ impl Store {
         self.change_alerts(user, &changes).await
     }
 
-    async fn change_alerts(&self, user: &str, changes: &AlertChanges) -> Result<(), StoreError> {
+    /// Closes and raises in one step.
+    pub async fn change_alerts(
+        &self,
+        user: &str,
+        changes: &AlertChanges,
+    ) -> Result<(), StoreError> {
         let work = SaveAlerts {
             user,
             changes,

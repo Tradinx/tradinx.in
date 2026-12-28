@@ -35,6 +35,7 @@ mod settle;
 mod still_open;
 mod texts;
 mod told;
+mod unseen;
 mod watch;
 
 pub(super) use count::count_order;

@@ -5,6 +5,7 @@ use tradinx::alerts::AlertKind;
 use tradinx_core::{Copy, CopyState, Side, SkipReason};
 use tradinx_fake_cirrus::Behaviour;
 
+use crate::found_gone::told_as_unclear;
 use crate::lost::FORGOTTEN;
 use crate::room::*;
 use crate::still_open::{heard, old_order, refuse_cancels, sold_by_hand};
@@ -96,4 +97,37 @@ async fn an_answered_exit_leaves_no_alert_behind() {
 
     assert_eq!(exit.reason, Some(SkipReason::AlreadyFlat));
     assert!(room.alerts().await.is_empty());
+}
+
+/// Nobody hears of it any more. It may have sold what was bought since, so the
+/// user is told to compare.
+#[tokio::test]
+async fn an_unseen_order_of_yesterday_may_have_closed_what_is_held() {
+    let (room, _) = unseen("unseen_yesterday").await;
+    room.desk.pass(10).await;
+    let bought = room.desk.lead("4", Side::Buy, 75).await;
+    room.run(&bought).await;
+    room.tell().await;
+    // It is 23:30 in India.
+    room.desk.pass(13 * 3600 - 60).await;
+    room.follow().await;
+    is_told(&room).await;
+
+    room.desk.pass(3600).await;
+    room.follow().await;
+
+    told_as_unclear(&room, 75).await;
+    assert_eq!(room.desk.held("F1").await, 75, "the book stays");
+    let alerts = room.alerts().await;
+    room.desk.pass(60).await;
+    room.follow_for(3).await;
+    assert_eq!(room.alerts().await, alerts);
+}
+
+#[tokio::test]
+async fn an_unseen_order_of_yesterday_is_over_when_nothing_is_held() {
+    let (room, _) = unseen("unseen_flat").await;
+    room.desk.pass(14 * 3600).await;
+    room.follow().await;
+    assert_eq!(room.alert_kinds().await, []);
 }

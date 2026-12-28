@@ -100,7 +100,7 @@ fn last_heard(copy: &Copy, orders: &[OrderData]) -> Vec<StillOpen> {
 
 /// No order lives longer than its day. An exit can be sent on a later day than
 /// it was given.
-fn is_of_an_earlier_day(copy: &Copy, now: DateTime<Utc>) -> bool {
+pub fn is_of_an_earlier_day(copy: &Copy, now: DateTime<Utc>) -> bool {
     let last = copy.tries.last();
     last.map_or(copy.created_at, |last| last.sent_at) < india::midnight(now)
 }
@@ -153,7 +153,7 @@ pub fn in_steps(before: &Copy, after: Copy) -> Vec<Copy> {
 
 /// True when nobody knows whether the last try of a written off exit has placed
 /// an order, so one may rest at the broker unseen.
-fn is_unseen(copy: &Copy) -> bool {
+pub fn is_unseen(copy: &Copy) -> bool {
     let is_asked = copy.tries.last().is_some_and(|last| !last.is_answered);
     copy.is_written_off && copy.state == CopyState::Unknown && is_asked
 }
