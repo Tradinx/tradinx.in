@@ -14,7 +14,7 @@ use super::after_all::search_settled;
 use super::finish::with_next;
 use super::progress::{is_counted, is_of, is_same_order, names_of, progress, updated, Progress};
 use super::run::start_exit;
-use super::still_open::{filled_since, in_steps, still_open, told};
+use super::still_open::{ended_unheard, filled_since, in_steps, still_open, told, unheard};
 use super::told::over;
 use crate::alerts::{AlertChanges, AlertKind, Cause};
 use crate::india;
@@ -64,9 +64,12 @@ async fn count_once(
     let progress = progress(&changed, &orders);
     let stand_in = stand_in(ctx, &before, &progress).await?;
     let after = updated(&changed, &progress, progress.average_price(stand_in));
+    let now = ctx.clock.now();
+    let unheard = unheard(&before, &orders, now).filter(|_| before.is_written_off);
+    let is_unheard = unheard.is_some();
     let after = match before.is_written_off {
         true => Copy {
-            still_open: still_open(&after, &orders, ctx.clock.now()),
+            still_open: unheard.unwrap_or_else(|| still_open(&after, &orders, now)),
             ..after
         },
         false => after,
@@ -75,7 +78,23 @@ async fn count_once(
     for after in in_steps(&copy, after) {
         copy = save_known(ctx, &copy, after).await?;
     }
+    if is_unheard {
+        copy = end_unheard(ctx, &copy).await?;
+    }
     Ok(Counted { copy, progress })
+}
+
+/// All that is known of its orders is counted, and their day is over.
+async fn end_unheard(ctx: &Ctx, copy: &Copy) -> Result<Copy, StoreError> {
+    let book = book_of(ctx, copy).await?;
+    let (after, alerts) = ended_unheard(copy, &book);
+    let change = CopyChange {
+        alerts: Some(&alerts),
+        ..CopyChange::new(copy, &after)
+    };
+    ctx.save(&change).await?;
+    alerts.raised.iter().for_each(|alert| ctx.tell(alert));
+    Ok(after)
 }
 
 /// What has become known of an exit, and what that changes.

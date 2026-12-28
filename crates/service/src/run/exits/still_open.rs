@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use tradinx_cirrus::OrderData;
-use tradinx_core::{AccountId, Copy, CopyKind, CopyState, StillOpen};
+use tradinx_core::{units_against, AccountId, Book, Copy, CopyKind, CopyState, StillOpen};
 
 use super::super::entries::follow::{cancel_wait, read_when_due};
 use super::super::entries::matching::{filled_of, is_over, newest_rows};
@@ -20,12 +20,56 @@ use super::texts;
 use super::watch::cancel_all;
 use crate::alerts::{AlertChanges, AlertKind, Solved};
 use crate::india;
+use crate::open::maybe_too_much;
 use crate::store::StoreError;
 
 /// The orders that can still fill or could when they were seen first, as they
 /// are now. One that has no ID yet can fill as well. One of which nothing is
 /// heard stays as it was, until its day is over in India.
 pub fn still_open(copy: &Copy, orders: &[OrderData], now: DateTime<Utc>) -> Vec<StillOpen> {
+    let open = last_heard(copy, orders);
+    match is_of_an_earlier_day(copy, now) {
+        true => over(&open),
+        false => open,
+    }
+}
+
+fn over(orders: &[StillOpen]) -> Vec<StillOpen> {
+    let over = orders.iter().map(|order| StillOpen {
+        open_units: 0,
+        ..order.clone()
+    });
+    over.collect()
+}
+
+/// The orders as they were when the day ended, when they counted as open until
+/// now. None when nothing was open, or when it is known how they ended.
+pub fn unheard(before: &Copy, orders: &[OrderData], now: DateTime<Utc>) -> Option<Vec<StillOpen>> {
+    let is_due = units_open(before) > 0 && is_of_an_earlier_day(before, now);
+    let last = is_due.then(|| last_heard(before, orders))?;
+    last.iter()
+        .any(|order| order.open_units > 0)
+        .then_some(last)
+}
+
+/// The day of these orders is over, and nobody has heard how they ended. They
+/// may have closed what `book` holds, which stays as it is.
+pub fn ended_unheard(before: &Copy, book: &Book) -> (Copy, AlertChanges) {
+    let after = Copy {
+        still_open: over(&before.still_open),
+        ..before.clone()
+    };
+    let held = units_against(book, &before.follower, &before.key, before.side);
+    let units = units_open(before).min(held);
+    let alerts = told(before, &after);
+    // The units are not counted as closed: when the order is heard of after all,
+    // it says how many they were.
+    let maybe = (units > 0).then(|| maybe_too_much(&after, before.closed_too_many + units));
+    let raised = alerts.raised.into_iter().chain(maybe).collect();
+    (after, AlertChanges { raised, ..alerts })
+}
+
+fn last_heard(copy: &Copy, orders: &[OrderData]) -> Vec<StillOpen> {
     let own = orders.iter().filter(|row| is_of(copy, row));
     let rows = newest_rows(own);
     let wholes = rows.iter().fold(BTreeMap::new(), |mut wholes, row| {
@@ -46,12 +90,7 @@ pub fn still_open(copy: &Copy, orders: &[OrderData], now: DateTime<Utc>) -> Vec<
             |parts| as_now(&saved.order_tag, saved.filled_units, parts),
         )
     });
-    let is_over = is_of_an_earlier_day(copy, now);
-    let as_of_now = |order: StillOpen| StillOpen {
-        open_units: if is_over { 0 } else { order.open_units },
-        ..order
-    };
-    saved.chain(new).map(as_of_now).collect()
+    saved.chain(new).collect()
 }
 
 /// No order lives longer than its day. An exit can be sent on a later day than
@@ -215,7 +254,7 @@ pub fn told(before: &Copy, after: &Copy) -> AlertChanges {
 /// Counts the orders of the exits of one account that are written off, and
 /// cancels those that can still fill, as often as those of an entry. While the
 /// feed is not ready the order book is read for them. Those of an earlier day are
-/// over, and so is what the user was told of them.
+/// over. When nobody heard how one ended, the user is told what it may have done.
 pub async fn follow_still_open(
     ctx: &Ctx,
     account: &AccountId,

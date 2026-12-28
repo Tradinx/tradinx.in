@@ -1,0 +1,101 @@
+//! Orders that can still fill when their day ends in India.
+
+use tradinx::alerts::AlertKind;
+use tradinx_core::Copy;
+
+use crate::found_gone::told_as_unclear;
+use crate::room::*;
+use crate::still_open::*;
+
+async fn units_open(room: &Room, exit: &Copy) -> i64 {
+    let open = room.desk.copy(&exit.id).await.still_open;
+    open.iter().map(|order| order.open_units).sum()
+}
+
+/// The end of the order is never heard. After midnight in India it can't fill
+/// any more, so nobody looks after it from the first follow of the new day on.
+#[tokio::test]
+async fn an_open_order_is_over_when_its_day_is() {
+    let (room, lost) = resting("rests_until_midnight").await;
+    sold_by_hand(&room, 150).await;
+    found_empty(&room).await;
+    // It is 10:30 in India.
+    room.desk.pass(13 * 3600).await;
+    room.follow().await;
+    assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
+    let cancels = room.desk.cancels();
+
+    room.desk.pass(3600).await;
+    room.follow().await;
+
+    assert!(room.alerts().await.is_empty());
+    room.desk.pass(60).await;
+    room.follow_for(3).await;
+    assert_eq!(room.desk.cancels(), cancels);
+    assert_eq!(units_open(&room, &lost).await, 0);
+}
+
+/// F1 holds 75 copied units and 75 of the user's own while the order can still
+/// fill. Then the day ends in India, and nobody has heard of the order again.
+async fn unheard_at_midnight(name: &str) -> (Room, Copy) {
+    let (room, lost) = resting(name).await;
+    sold_by_hand(&room, 150).await;
+    found_empty(&room).await;
+    both_buy(&room).await;
+    room.desk.pass(14 * 3600).await;
+    room.follow().await;
+    (room, lost)
+}
+
+/// It may have filled, so the user is told until they have looked.
+#[tokio::test]
+async fn an_open_order_whose_end_nobody_heard_is_told_after_midnight() {
+    let (room, lost) = unheard_at_midnight("unheard_midnight").await;
+
+    told_as_unclear(&room, 75).await;
+    assert_eq!(room.desk.held("F1").await, 75, "the book stays");
+    let alerts = room.alerts().await;
+    let cancels = room.desk.cancels();
+    room.desk.pass(60).await;
+    room.follow_for(3).await;
+    assert_eq!(room.alerts().await, alerts, "it is told once");
+    assert_eq!(room.desk.cancels(), cancels);
+    assert_eq!(units_open(&room, &lost).await, 0);
+
+    // The next day.
+    room.desk.pass(9 * 3600).await;
+    room.tell().await;
+    room.sell("6", 75).await;
+    assert!(room.alert_kinds().await.contains(&AlertKind::ExitedTooMuch));
+}
+
+/// It is counted then, and the units are named once.
+#[tokio::test]
+async fn an_open_order_that_is_heard_of_after_midnight_is_told_once() {
+    let (room, lost) = unheard_at_midnight("unheard_later").await;
+
+    room.fake().fill(&old_order(&room).order_tag, 75);
+    heard(&room).await;
+
+    assert_eq!(room.desk.copy(&lost.id).await.filled_units, 75);
+    assert_eq!(room.alert_kinds().await, [AlertKind::ExitedTooMuch]);
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    assert!(text.contains(" 75 units of I1 in account F1"), "{text}");
+}
+
+/// The smaller of what the order could still fill and of what is held.
+#[tokio::test]
+async fn no_more_is_told_after_midnight_than_the_order_could_fill() {
+    let (room, _) = resting("unheard_part").await;
+    let old = old_order(&room).order_tag;
+    room.fake().fill(&old, 50);
+    room.tell().await;
+    sold_by_hand(&room, 100).await;
+    found_empty(&room).await;
+    both_buy(&room).await;
+
+    room.desk.pass(14 * 3600).await;
+    room.follow().await;
+
+    told_as_unclear(&room, 25).await;
+}

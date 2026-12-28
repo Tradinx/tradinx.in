@@ -149,7 +149,7 @@ async fn an_open_order_is_looked_at_while_the_feed_is_down() {
 
 /// F1 holds 150. The order for 75 of them rests, and the broker does not cancel
 /// it.
-async fn resting(name: &str) -> (Room, Copy) {
+pub async fn resting(name: &str) -> (Room, Copy) {
     let room = Room::holding(name, &["F1"], 150).await;
     room.desk.pass(10).await;
     refuse_cancels(&room);
@@ -160,7 +160,7 @@ async fn resting(name: &str) -> (Room, Copy) {
 }
 
 /// The next exit finds the account empty.
-async fn found_empty(room: &Room) {
+pub async fn found_empty(room: &Room) {
     found_empty_by(room, "3").await;
 }
 
@@ -223,30 +223,6 @@ async fn an_order_that_is_not_cancelled_is_asked_for_less_often_later() {
     let cancels = room.desk.cancels() - cancels;
     assert!((15..=21).contains(&cancels), "{cancels} in ten minutes");
     assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
-}
-
-/// The end of the order is never heard. After midnight in India it can't fill
-/// any more, so nobody looks after it from the first follow of the new day on.
-#[tokio::test]
-async fn an_open_order_is_over_when_its_day_is() {
-    let (room, lost) = resting("rests_until_midnight").await;
-    sold_by_hand(&room, 150).await;
-    found_empty(&room).await;
-    // It is 10:30 in India.
-    room.desk.pass(13 * 3600).await;
-    room.follow().await;
-    assert_eq!(room.alert_kinds().await, [AlertKind::UnknownResult]);
-    let cancels = room.desk.cancels();
-
-    room.desk.pass(3600).await;
-    room.follow().await;
-
-    assert!(room.alerts().await.is_empty());
-    room.desk.pass(60).await;
-    room.follow_for(3).await;
-    assert_eq!(room.desk.cancels(), cancels);
-    let open = room.desk.copy(&lost.id).await.still_open;
-    assert_eq!(open.iter().map(|order| order.open_units).sum::<i64>(), 0);
 }
 
 /// What it had filled when it was seen first is why the account was empty.

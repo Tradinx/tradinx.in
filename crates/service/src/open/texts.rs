@@ -158,12 +158,13 @@ fn closed_too_many(exit: &Copy, units: i64) -> String {
 }
 
 /// The account was seen empty, so its order may have filled before that. When it
-/// has filled only now, it closed `units` that are held by now.
-pub(super) fn maybe_too_much(exit: &Copy, units: i64) -> Alert {
+/// has filled only now, it closed `units` that are held by now. So may one have
+/// that was open when its day ended.
+pub fn maybe_too_much(exit: &Copy, units: i64) -> Alert {
     let what = format!(
-        "An old order of an exit has filled, and nobody can say when. {} may have been sold by it \
-         that were bought later. They still count as held, so the next exit would sell as many \
-         again. Compare that with the position in your broker's app.",
+        "An old order of an exit has filled or may have filled, and nobody can say when. {} may \
+         have been sold by it that were bought later. They still count as held, so the next exit \
+         would sell as many again. Compare that with the position in your broker's app.",
         units_at(&exit.follower, &exit.key, units)
     );
     exited_too_much(exit, what)

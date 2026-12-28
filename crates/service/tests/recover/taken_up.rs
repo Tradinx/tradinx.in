@@ -189,3 +189,49 @@ async fn no_exit_runs_before_the_orders_of_its_account_are_known() {
     assert_eq!((house.held("F1").await, house.position("F1")), (0, 0));
     assert_eq!(house.sends(), before + 1);
 }
+
+/// F1 holds nothing when its next exit comes, and the order of the exit before
+/// can still fill. Then the lead and the user buy again, the setup is turned
+/// off, and the day ends in India while the service is away.
+#[tokio::test]
+async fn an_open_order_is_told_after_midnight_without_a_setup_that_is_on() {
+    let (house, service) = House::holding("midnight", &["F1"], 150).await;
+    for _ in 0..400 {
+        let reason = "broker_rejected";
+        house.fake().script(Behaviour::RefuseCancel { reason });
+    }
+    house.fake().script(Behaviour::RestUnfilled);
+    house.lead(Side::Sell, 75);
+    house
+        .pass_until("the exit is not given up", || async {
+            let exits = house.exits("F1").await;
+            exits.iter().any(|copy| copy.state == CopyState::Unknown)
+        })
+        .await;
+    house.lead_of("F1", INSTRUMENT, Side::Sell, 150);
+    house.pass(10).await;
+    house.lead(Side::Sell, 75);
+    house
+        .pass_until("the units are not written off", || async {
+            house.held("F1").await == 0
+        })
+        .await;
+    house.lead(Side::Buy, 75);
+    house.until_held("F1", 75).await;
+    house.lead_of("F1", INSTRUMENT, Side::Buy, 75);
+    house.until_alert(AlertKind::UnknownResult).await;
+    service.kill();
+    house
+        .change_setup(|setup| setup.state = SetupState::Off)
+        .await;
+    // It is about 10:30 in India.
+    house.world.time.pass(14 * 3600);
+
+    let _next = house.start().await;
+
+    house.until_alert(AlertKind::ExitedTooMuch).await;
+    let alerts = house.store().open_alerts(USER).await.unwrap();
+    let kinds: Vec<AlertKind> = alerts.iter().map(|row| row.alert.kind).collect();
+    assert!(!kinds.contains(&AlertKind::UnknownResult), "{kinds:?}");
+    assert_eq!(house.held("F1").await, 75);
+}

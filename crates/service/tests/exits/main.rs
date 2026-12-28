@@ -16,6 +16,7 @@ mod late;
 mod live;
 mod lost;
 mod meanwhile;
+mod midnight;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;
