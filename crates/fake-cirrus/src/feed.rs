@@ -5,10 +5,10 @@ use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use tradinx_core::OrderState;
+use tradinx_core::{OrderState, Product};
 
 use crate::stream::{Out, Sent};
-use crate::FakeCirrus;
+use crate::{FakeCirrus, FakeInstrument};
 
 impl FakeCirrus {
     /// The time of day for orders. Without it, it is the time of this computer.
@@ -181,6 +181,21 @@ impl FakeCirrus {
             let found = world.instruments.get_mut(instrument);
             found.expect("a known instrument").last_price = price;
         });
+    }
+
+    /// The same for anything else that is known of an instrument.
+    pub fn change_instrument(&self, instrument: &str, change: impl FnOnce(&mut FakeInstrument)) {
+        self.change(|world| {
+            let found = world.instruments.get_mut(instrument);
+            let found = found.expect("a known instrument");
+            change(found);
+            found.check();
+        });
+    }
+
+    /// Units come or go without an order, as after a transfer.
+    pub fn change_position(&self, account: &str, instrument: &str, product: Product, units: i64) {
+        self.change(|world| world.change_position(account, instrument, product, units));
     }
 
     /// The broker does not say at what price this order fills.

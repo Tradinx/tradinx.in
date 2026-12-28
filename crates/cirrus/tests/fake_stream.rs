@@ -344,3 +344,33 @@ async fn a_move_of_the_price_tells_old_units_again() {
     );
     assert_eq!(fake.position("L1", INSTRUMENT, Product::Mis), 150);
 }
+
+/// As after a transfer, or when the broker settles a position itself.
+#[tokio::test]
+async fn a_position_can_change_without_an_order() {
+    let fake = fake().await;
+    lead_trades(&fake, Side::Buy, 75, dec!(100));
+    let mut line = Line::logged_in(&fake, TOKEN).await;
+    line.snapshots().await;
+
+    fake.change_position("L1", INSTRUMENT, Product::Mis, -50);
+
+    let told = line.message().await;
+    assert_eq!(told["type"], "portfolio");
+    assert_eq!(told["data"][0]["net_qty"], 25);
+    assert_eq!(fake.position("L1", INSTRUMENT, Product::Mis), 25);
+    assert_eq!(fake.orders().len(), 1);
+}
+
+#[tokio::test]
+async fn a_position_row_has_the_close_and_the_last_day_of_its_contract() {
+    let fake = fake().await;
+    fake.change_instrument(INSTRUMENT, |found| found.expiry = Some("2027-01-28".into()));
+    lead_trades(&fake, Side::Buy, 75, dec!(100));
+    fake.change_instrument(INSTRUMENT, |found| found.prev_close = dec!(90));
+
+    let rows: Value = serde_json::from_str(&fake.position_rows("L1")).unwrap();
+
+    assert_eq!(rows[0]["expiry"], "2027-01-28");
+    assert_eq!(rows[0]["prev_close"], 90.0);
+}

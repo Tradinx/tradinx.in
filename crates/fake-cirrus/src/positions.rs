@@ -39,6 +39,8 @@ pub struct PositionRow<'a> {
     pnl_marked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     multiplier: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expiry: Option<&'a str>,
 }
 
 fn double(value: Decimal) -> f64 {
@@ -79,9 +81,9 @@ fn profit(position: &Position, instrument: &FakeInstrument) -> f64 {
 }
 
 impl Position {
-    fn with(&self, order: &FakeOrder, units: i64) -> Position {
-        let units = order.side.sign() * units;
-        let fill = (units, double(order.price));
+    /// `units` have a sign.
+    fn with(&self, units: i64, price: Decimal) -> Position {
+        let fill = (units, double(price));
         Position {
             net: self.net + units,
             fills: self.fills.iter().copied().chain([fill]).collect(),
@@ -97,15 +99,29 @@ impl World {
 
     /// The position after `units` of this order have filled.
     pub fn move_position(&mut self, order: &FakeOrder, units: i64) {
-        let FakeOrder {
-            account,
-            instrument,
-            product,
-            ..
-        } = order;
-        let key = (account.clone(), instrument.clone(), *product);
+        let key = (
+            order.account.clone(),
+            order.instrument.clone(),
+            order.product,
+        );
+        self.add_units(key, order.side.sign() * units, order.price);
+    }
+
+    /// The same without an order, at the last price.
+    pub fn change_position(
+        &mut self,
+        account: &str,
+        instrument: &str,
+        product: Product,
+        units: i64,
+    ) {
+        let price = self.instruments[instrument].last_price;
+        self.add_units((account.into(), instrument.into(), product), units, price);
+    }
+
+    fn add_units(&mut self, key: (String, String, Product), units: i64, price: Decimal) {
         let before = self.positions.remove(&key).unwrap_or_default();
-        self.positions.insert(key, before.with(order, units));
+        self.positions.insert(key, before.with(units, price));
     }
 
     /// The positions as Cirrus knows them, which can be older than the fills.
@@ -172,6 +188,7 @@ impl World {
                 prev_close: from_a_tick(instrument.prev_close),
                 pnl_marked: true,
                 multiplier: instrument.multiplier.map(double),
+                expiry: instrument.expiry.as_deref(),
             })
         });
         rows.collect()
