@@ -1,8 +1,9 @@
 //! From an update of a lead to copies that are saved and on their way.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
+use chrono::NaiveDate;
 use tradinx_cirrus::OrderData;
 use tradinx_core::{
     on_lead_order, AccountId, Book, Conditions, LeadOrder, Seen, Setup, SetupState,
@@ -11,6 +12,8 @@ use tradinx_core::{
 use super::super::market::{tick_now, until_answered};
 use super::super::orders::lead_order;
 use super::state::{Report, UserLoop};
+use super::today::{book_of_today, contracts_of};
+use crate::india;
 use crate::open::holds_copied;
 use crate::store::StoreError;
 
@@ -131,7 +134,15 @@ impl UserLoop {
         order: &LeadOrder,
         seen: Seen,
     ) -> Result<Option<(Setup, Book)>, StoreError> {
-        let (setup, book) = &view;
+        let (setup, saved) = &view;
+        let today = self.today();
+        self.read_days(today).await?;
+        // What an earlier day has left is counted on that day.
+        let book = &match is_of_an_earlier_day(order, today) {
+            true => saved.clone(),
+            false => book_of_today(saved, &contracts_of(&self.ctx, saved), today),
+        };
+        let as_today = &self.with_stops(setup, today);
         let tick = self.tick_of(order);
         // An exit needs no price, so nothing waits for the tick. The order is
         // given again when it is known, and then its entries get their limit.
@@ -139,13 +150,16 @@ impl UserLoop {
             average_price: order.average_price.filter(|_| tick.is_some()),
             ..order.clone()
         };
-        let (tick, conditions) = (tick.unwrap_or_default(), self.conditions(setup));
+        let (tick, conditions) = (
+            tick.unwrap_or_default(),
+            self.conditions(setup, book, today),
+        );
         let own_app = &self.ctx.own_app;
-        let step = on_lead_order(book, setup, &given, tick, own_app, seen, &conditions);
-        if step.book == *book && step.copies.is_empty() {
+        let step = on_lead_order(book, as_today, &given, tick, own_app, seen, &conditions);
+        if step.book == *saved && step.copies.is_empty() {
             return Ok(Some(view));
         }
-        self.ctx.save_step(setup, book.version, &step).await?;
+        self.ctx.save_step(setup, saved.version, &step).await?;
         self.start(&step.copies);
         if let Some((order_id, price)) = &step.late_price {
             self.price(&setup.id, order_id, *price, tick).await;
@@ -168,7 +182,7 @@ impl UserLoop {
         tick
     }
 
-    fn conditions(&self, setup: &Setup) -> Conditions {
+    fn conditions(&self, setup: &Setup, book: &Book, today: NaiveDate) -> Conditions {
         let accounts = setup.followers.iter().map(|row| &row.account);
         let logged_in: BTreeSet<AccountId> = accounts
             .filter(|account| self.is_logged_in(account))
@@ -177,11 +191,15 @@ impl UserLoop {
         Conditions {
             now: self.ctx.clock.now(),
             logged_in,
-            // Without it nobody is stopped by a loss. The daily loss comes
-            // later, and this is its place.
-            day_pnl: BTreeMap::new(),
+            day_pnl: self.day_results(setup, book, today),
         }
     }
+}
+
+/// The ID of an order begins with its day. One without an ID is of now.
+fn is_of_an_earlier_day(order: &LeadOrder, today: NaiveDate) -> bool {
+    let id = order.order_id.as_deref();
+    id.is_some_and(|id| !id.starts_with(&india::day_prefix(today)))
 }
 
 /// The form that the rules use. One that cannot be used is left out.

@@ -31,11 +31,10 @@ impl UserLoop {
             self.look_at_the_markets().await;
             self.give_what_is_owed().await?;
         }
+        self.look_at_the_day().await?;
         let is_needed = self.is_copying || !self.running.is_empty();
         self.look_at_the_feed(is_needed).await;
         self.go_on_turning().await
-        // A new day, the daily loss, contracts that have expired and the
-        // position of the lead are looked at from here later.
     }
 
     /// Who leads, and who is followed. An account of an open copy or alert is

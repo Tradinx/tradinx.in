@@ -15,6 +15,8 @@ use super::login::with_login;
 use super::Ctx;
 
 const MOST_LOOKUPS: u32 = 3;
+/// Between two questions about an instrument that nobody waits for.
+const SELDOM: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone)]
 struct Found {
@@ -118,9 +120,17 @@ pub fn tick_now(ctx: &Ctx, instrument: &InstrumentId) -> Option<Decimal> {
 
 /// The same for the market.
 pub fn market_now(ctx: &Ctx, instrument: &InstrumentId) -> Option<Market> {
-    let lookup = ctx
-        .markets
-        .lookup(ctx, instrument, ctx.timings.market_retry);
+    market_or_ask(ctx, instrument, ctx.timings.market_retry)
+}
+
+/// The same for someone who looks every second and can do without it. Cirrus
+/// may not know the instrument any more.
+pub fn market_seldom(ctx: &Ctx, instrument: &InstrumentId) -> Option<Market> {
+    market_or_ask(ctx, instrument, SELDOM)
+}
+
+fn market_or_ask(ctx: &Ctx, instrument: &InstrumentId, retry: Duration) -> Option<Market> {
+    let lookup = ctx.markets.lookup(ctx, instrument, retry);
     let answer = lookup.answer.borrow();
     market_in(answer.as_ref())
 }

@@ -1,6 +1,6 @@
 //! What alerts say about the login and the feed.
 
-use tradinx_core::{AccountId, PositionKey, Setup};
+use tradinx_core::{AccountId, Follower, PositionKey, Setup};
 
 use crate::alerts::{Alert, AlertKind};
 
@@ -59,6 +59,20 @@ pub fn copying_failed(setup: &Setup) -> Alert {
         setup_id: Some(setup.id.clone()),
         account: Some(setup.lead.clone()),
         ..of_the_user(AlertKind::CopyingFailed, text)
+    }
+}
+
+pub fn daily_loss(setup: &Setup, follower: &Follower) -> Alert {
+    let text = format!(
+        "Account {} has reached its daily loss of {} with copied trades. It gets no new copies \
+         until tomorrow, and its open entries are cancelled. Exits go on.",
+        follower.account.0,
+        follower.daily_loss.normalize()
+    );
+    Alert {
+        setup_id: Some(setup.id.clone()),
+        account: Some(follower.account.clone()),
+        ..of_the_user(AlertKind::DailyLoss, text)
     }
 }
 

@@ -4,6 +4,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::NaiveDate;
 use tokio::sync::{mpsc, Mutex};
 use tradinx_cirrus::Cirrus;
 use tradinx_core::{Book, Setup, Step};
@@ -13,8 +14,10 @@ use super::exits::Lanes;
 use super::gate::Gate;
 use super::known::Known;
 use super::market::Markets;
+use super::quotes::Quotes;
 use crate::alerts::Alert;
 use crate::clock::Clock;
+use crate::days::Day;
 use crate::store::{CopyChange, Lease, Saved, Store, StoreError};
 use crate::tokens::Tokens;
 
@@ -106,6 +109,7 @@ pub struct Ctx {
     pub user: String,
     parts: Arc<Parts>,
     pub(super) known: Arc<Known>,
+    pub(super) quotes: Arc<Quotes>,
     pub(super) markets: Arc<Markets>,
     pub(super) lanes: Arc<Lanes>,
     /// Held while it is decided which request of a fill is the first.
@@ -118,6 +122,7 @@ impl Ctx {
             user: user.to_string(),
             parts: Arc::new(parts.clone()),
             known: Arc::default(),
+            quotes: Arc::default(),
             markets: Arc::default(),
             lanes: Arc::default(),
             first_request: Arc::default(),
@@ -175,6 +180,13 @@ impl Ctx {
             .iter()
             .for_each(|alert| self.tell(alert));
         Ok(())
+    }
+
+    /// Saves what is kept of this day for some accounts.
+    pub(super) async fn save_days(&self, date: NaiveDate, days: &[Day]) -> Result<(), StoreError> {
+        let _writing = self.gate.write().ok_or(StoreError::LeaseLost)?;
+        let save = self.store.save_days(&self.lease, &self.user, date, days);
+        save.await
     }
 
     /// Saves a change of a copy with everything that belongs to it, and tells

@@ -167,3 +167,23 @@ fn nothing_is_open_on_a_weekend() {
     }
     assert!(is_open(None, Entry, india("2027-01-18", "11:00:00")));
 }
+
+#[test]
+fn a_market_has_opened_until_the_day_is_over() {
+    let stock = market("NSE", "EQUITY", "ACME", "");
+    let gold = market("MCX", "FUTCOM", "GOLD", "2027-02-05");
+    let opens = [
+        (Some(&stock), "09:15:00"),
+        (Some(&gold), "09:00:00"),
+        // It can be any, so the first one counts.
+        (None, "09:00:00"),
+    ];
+    for (market, opens) in opens {
+        let has_opened = |time: &str| has_opened(market, india(WINTER, time));
+        let seen = ["00:00:00", "08:59:59", opens, "15:30:00", "23:59:59"].map(has_opened);
+        assert_eq!(seen, [false, false, true, true, true], "{market:?}");
+    }
+    assert!(!has_opened(Some(&stock), india(WINTER, "09:14:59")));
+    // Nothing is traded on a Saturday.
+    assert!(!has_opened(None, india("2027-01-16", "12:00:00")));
+}

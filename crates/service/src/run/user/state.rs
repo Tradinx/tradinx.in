@@ -16,6 +16,7 @@ use super::super::entries::forget_all_positions;
 use super::super::{Ctx, UserTokens};
 use super::accounts::Away;
 use super::begin::LeadRead;
+use super::daily::Daily;
 use super::failing::Failing;
 use super::feed::Set;
 use super::rows::OrderRows;
@@ -105,6 +106,7 @@ pub struct UserLoop {
     /// Which kinds of markets were open at the last look.
     pub(super) were_open: (bool, bool),
     pub(super) turning: Vec<Turning>,
+    pub(super) daily: Daily,
 }
 
 impl UserLoop {
@@ -144,6 +146,7 @@ impl UserLoop {
             not_asked: BTreeSet::new(),
             were_open: (false, false),
             turning: Vec::new(),
+            daily: Daily::default(),
         }
     }
 

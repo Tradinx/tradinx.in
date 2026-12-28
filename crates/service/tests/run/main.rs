@@ -9,6 +9,8 @@ mod breaking;
 #[path = "../login/browser.rs"]
 mod browser;
 mod copying;
+mod daily_loss;
+mod day;
 mod failing;
 mod feed;
 #[allow(dead_code)]

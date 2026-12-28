@@ -11,6 +11,7 @@ mod known;
 mod login;
 mod market;
 pub mod orders;
+mod quotes;
 mod runner;
 mod term;
 mod texts;

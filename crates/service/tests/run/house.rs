@@ -9,7 +9,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use mongodb::bson::{doc, Document};
 use mongodb::options::{CollectionOptions, ReadConcern};
 use rust_decimal::Decimal;
@@ -24,14 +24,14 @@ use tradinx::run::{Notice, Runner, RunnerParts, Timings, TurnOnError, TurnedOn};
 use tradinx::store::Store;
 use tradinx_cirrus::{http_client, Cirrus, FeedTimings, Timeouts};
 use tradinx_core::{
-    AccountId, Book, Copy, CopyKind, CopyState, Follower, InstrumentId, PositionKey, Product,
-    Secret, Setup, SetupState, Side, Size,
+    AccountId, Book, Copy, CopyKind, CopyState, Follower, FollowerState, InstrumentId, PositionKey,
+    Product, Secret, Setup, SetupState, Side, Size,
 };
 use tradinx_fake_cirrus::{
     Behaviour, FakeAccount, FakeCirrus, FakeInstrument, FakeOrder, Gate, Recorded,
 };
 
-use crate::world::{tokens, World, USER};
+use crate::world::{tokens, World, HOUR, MINUTE, USER};
 
 pub const INSTRUMENT: &str = "I1";
 pub const OTHER: &str = "I2";
@@ -169,6 +169,50 @@ impl House {
             world,
             timings: Timings::default(),
         }
+    }
+
+    /// The same shortly before midnight in India, with contracts that trade
+    /// until 23:55.
+    pub async fn at_night(name: &str, followers: &[&str]) -> (House, Service) {
+        let house = House::new(name, followers).await;
+        for name in [INSTRUMENT, OTHER, MARK] {
+            house.fake().change_instrument(name, |found| {
+                found.exchange = "MCX".into();
+                found.kind = Some("FUTCOM".into());
+                found.underlying_symbol = Some("GOLD".into());
+            });
+        }
+        // It is 23:50.
+        house.world.time.pass(13 * HOUR + 20 * MINUTE);
+        let service = house.start().await;
+        in_charge(&service).await;
+        house.turn_on(&service, "S1").await;
+        (house, service)
+    }
+
+    /// The next day begins, and the service has looked at it.
+    pub async fn until_tomorrow(&self) {
+        let today = self.day();
+        while self.day() == today {
+            self.pass(STEP).await;
+        }
+        self.looked_at().await;
+    }
+
+    pub fn day(&self) -> NaiveDate {
+        (self.world.db.clock.now() + TimeDelta::minutes(330)).date_naive()
+    }
+
+    /// The price moves, and the service has heard of it.
+    pub fn price(&self, price: Decimal) {
+        self.fake().move_price(INSTRUMENT, price);
+    }
+
+    pub async fn state_of(&self, setup_id: &str, follower: &str) -> FollowerState {
+        let setup = self.store().setup(USER, setup_id).await.unwrap().unwrap();
+        let mut followers = setup.followers.into_iter();
+        let found = followers.find(|row| row.account.0 == follower);
+        found.unwrap().state
     }
 
     /// Saves a setup, and links its accounts in Cirrus.

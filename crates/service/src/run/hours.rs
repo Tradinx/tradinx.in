@@ -83,15 +83,26 @@ pub fn is_open(market: Option<&Market>, purpose: Purpose, now: DateTime<Utc>) ->
     if matches!(local.weekday(), Weekday::Sat | Weekday::Sun) {
         return false;
     }
-    let possible = match market {
-        Some(market) => market.possible_hours(local.date()),
-        None => any_hours(),
-    };
+    let possible = possible_hours(market, local.date());
     let mut is_open = possible.iter().map(|hours| hours.has(local.time()));
     match purpose {
         Purpose::Entry => is_open.all(|is_open| is_open),
         Purpose::Exit => is_open.any(|is_open| is_open),
     }
+}
+
+/// True once the market may have opened on this day, also after it has closed.
+pub fn has_opened(market: Option<&Market>, now: DateTime<Utc>) -> bool {
+    let local = local(now);
+    if matches!(local.weekday(), Weekday::Sat | Weekday::Sun) {
+        return false;
+    }
+    let mut possible = possible_hours(market, local.date()).into_iter();
+    possible.any(|hours| hours.start <= local.time())
+}
+
+fn possible_hours(market: Option<&Market>, day: NaiveDate) -> Vec<Hours> {
+    market.map_or_else(any_hours, |market| market.possible_hours(day))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

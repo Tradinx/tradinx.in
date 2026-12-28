@@ -163,9 +163,18 @@ impl Known {
 
     /// The factor of a contract's price. 1 until a position shows it.
     pub fn multiplier(&self, account: &AccountId, instrument: &InstrumentId) -> Decimal {
-        let key = (account.clone(), instrument.clone());
-        let known = self.inner().multipliers.get(&key).copied();
+        let known = self.known_multiplier(account, instrument);
         known.unwrap_or(Decimal::ONE)
+    }
+
+    /// The same, but None until then.
+    pub fn known_multiplier(
+        &self,
+        account: &AccountId,
+        instrument: &InstrumentId,
+    ) -> Option<Decimal> {
+        let key = (account.clone(), instrument.clone());
+        self.inner().multipliers.get(&key).copied()
     }
 
     pub fn count_later(&self, account: &AccountId, client_tag: &str) {

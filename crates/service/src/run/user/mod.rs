@@ -11,12 +11,14 @@
 //! 4. Accounts that Cirrus cannot trade in now are `away` (`accounts`). What
 //!    they owe is asked for when they are back (`owed`).
 //! 5. What cannot be saved for one setup holds up no other (`failing`).
-//! 6. `turning` turns a setup on, and `access` ends copying when the user has
+//! 6. A new day and the daily loss do not need an event either (`daily`).
+//! 7. `turning` turns a setup on, and `access` ends copying when the user has
 //!    taken the access back.
 
 mod access;
 mod accounts;
 mod begin;
+mod daily;
 mod failing;
 mod feed;
 mod follow;
@@ -27,6 +29,7 @@ mod state;
 mod sweep;
 mod texts;
 mod tick;
+mod today;
 mod turning;
 
 pub use begin::NotReady;

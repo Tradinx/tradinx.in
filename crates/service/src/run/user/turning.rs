@@ -239,11 +239,13 @@ impl UserLoop {
         let nets: Vec<_> = positions.into_nets().into_iter().collect();
         let book = Book::begin(&setup.id, &orders, &nets);
         let version = old.map(|book| book.version);
+        self.end_book(&setup).await?;
         self.ctx.create_book(&setup, version, &book).await?;
+        self.has_new_book(&setup.id);
         // Only now, or a fill could be copied that is in no book yet.
         let on = Setup {
             state: SetupState::On,
-            ..setup.clone()
+            ..self.with_stops(&setup, self.today())
         };
         store.change_setup(&user, &setup, &on).await?;
         self.works_again(&setup.id).await;

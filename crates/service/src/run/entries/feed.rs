@@ -26,10 +26,11 @@ pub async fn take_orders(ctx: &Ctx, account: &AccountId, orders: &[OrderData], i
     }
 }
 
-/// Keeps what the account holds and the factors of the contracts. `rows` are all
-/// positions of the account.
+/// Keeps what the account holds, and what the rows say about the contracts.
+/// `rows` are all positions of the account.
 pub fn take_positions(ctx: &Ctx, account: &AccountId, rows: &[PositionRow]) {
     ctx.known.take_positions(account, rows);
+    ctx.quotes.take(rows, india::day(ctx.clock.now()));
 }
 
 /// Cirrus does not know the positions of this account now. Call it when the feed
