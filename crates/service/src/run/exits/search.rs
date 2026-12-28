@@ -1,7 +1,7 @@
 //! Finding the orders of a request that nobody answered. An exit has no tag of
 //! ours, so only what Cirrus and the broker wrote down can tell.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -100,6 +100,14 @@ fn is_like(ctx: &Ctx, copy: &Copy, row: &OrderData) -> bool {
     row.client_tag.is_none()
         && row.partner_client_id.as_deref() == Some(&ctx.own_app)
         && is_same_order(copy, row)
+}
+
+/// The tags of all orders that an exit like this one can have placed, as they are
+/// known now.
+pub fn tags_like(ctx: &Ctx, copy: &Copy) -> BTreeSet<String> {
+    let orders = ctx.known.orders(&copy.follower);
+    let like = orders.iter().filter(|row| is_like(ctx, copy, row));
+    like.map(|row| whole_of(row).0).collect()
 }
 
 fn whole_of(row: &OrderData) -> (String, Whole) {

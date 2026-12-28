@@ -24,6 +24,7 @@ use super::ending::{after_try, fills_of, is_exiting, is_seen_as_now, why_dropped
 use super::position::{is_long_after_fill, may_be_turned, prove, Proof, LOOK_EVERY};
 use super::resting::units_resting;
 use super::save::change_copy;
+use super::search::tags_like;
 use super::still_open::{follow_still_open, is_up_to_date};
 use super::watch::watch;
 use crate::store::{CopyChange, StoreError};
@@ -120,7 +121,9 @@ impl Sending<'_> {
             true => prove(ctx, copy).await,
             false => Proof::NotTurned,
         };
-        // That and the wait before it can have taken long.
+        // That and the wait before it can have taken long. What shows up from now
+        // on may not be counted among the others.
+        let seen_orders = tags_like(ctx, copy);
         let others = others_counted(ctx, copy).await?;
         let resting = units_resting(ctx, &others).await?;
         let copy = &find(ctx, &copy.id).await?;
@@ -154,6 +157,7 @@ impl Sending<'_> {
             is_repeat: false,
             is_proven: must_prove,
             others: &others,
+            seen: &seen_orders,
         };
         self.send_new(copy, request).await
     }

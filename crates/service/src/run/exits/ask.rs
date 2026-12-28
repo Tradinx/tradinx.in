@@ -1,5 +1,6 @@
 //! One request for an exit.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use tradinx_cirrus::{CirrusError, ExitOrder};
@@ -14,6 +15,7 @@ use super::super::Ctx;
 use super::answer::{asked, Asked, Refusal};
 use super::position::may_be_turned;
 use super::progress::is_still_due;
+use super::search::tags_like;
 use super::still_open::is_up_to_date;
 use crate::store::StoreError;
 use crate::tokens::TokenError;
@@ -42,6 +44,8 @@ pub struct Request<'a> {
     /// The other exits of the position, as they were when its units were looked
     /// at.
     pub others: &'a [Copy],
+    /// The orders that were known before that look.
+    pub seen: &'a BTreeSet<String>,
 }
 
 impl Request<'_> {
@@ -102,7 +106,11 @@ impl Request<'_> {
         let now = self.ctx.clock.now();
         let orders = self.ctx.known.orders(&self.copy.follower);
         let has_more = |exit: &Copy| !is_up_to_date(exit, &orders, now);
-        let is_too_much = !is_still_due(self.copy, &orders) || self.others.iter().any(has_more);
+        // It can be of an exit that seemed never to have placed any. The next look
+        // finds out.
+        let has_new = !tags_like(self.ctx, self.copy).is_subset(self.seen);
+        let is_too_much =
+            has_new || !is_still_due(self.copy, &orders) || self.others.iter().any(has_more);
         (is_too_late || is_uncertain || is_too_much).then(Refusal::not_certain)
     }
 
