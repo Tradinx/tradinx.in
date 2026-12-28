@@ -58,6 +58,25 @@ async fn a_lead_that_trades_on_hides_nothing() {
     }
 }
 
+/// It buys 75 every few seconds, and each time its position follows later. The same
+/// difference comes back each time, and it is never a real one.
+#[tokio::test]
+async fn a_lead_that_buys_in_slices_does_not_differ() {
+    for (every, late) in [(4, 2), (6, 1), (10, 2)] {
+        let name = format!("differs_slices_{every}");
+        let (house, mut service) = House::holding(&name, &["F1"], 75).await;
+        for _ in 0..14 {
+            house.lead(Side::Buy, 75);
+            change_lead(&house, -75);
+            pass_slowly(&house, late).await;
+            change_lead(&house, 75);
+            pass_slowly(&house, every - late).await;
+        }
+        assert_eq!(changed(&house).await, None, "{every}");
+        assert_eq!(service.told(), []);
+    }
+}
+
 /// The service goes on telling nothing more, and saves the alert when it can.
 #[tokio::test]
 async fn a_difference_is_told_once_while_its_alert_cannot_be_saved() {

@@ -15,6 +15,8 @@ pub struct Differing {
     /// both know. So it stays the same when the lead trades on.
     pub more: i64,
     pub since: Duration,
+    /// Later than `since` when it was gone for a moment.
+    back_since: Duration,
     /// The user was told, and the alert could not be saved.
     pub is_unsaved: bool,
     /// What was seen before, while this can be for a moment only.
@@ -42,14 +44,16 @@ impl Differing {
             (_, Some(earlier)) if earlier.more == more => Differing {
                 more,
                 since: earlier.since,
+                back_since: now,
                 is_unsaved: earlier.is_unsaved,
                 earlier: None,
             },
             (before, recent) => Differing {
                 more,
                 since: now,
+                back_since: now,
                 is_unsaved: false,
-                earlier: recent.or(before.map(|before| before.ending(now))),
+                earlier: recent.or(before.and_then(|before| before.ending(now))),
             },
         };
         (next.more != 0 || next.earlier.is_some()).then_some(next)
@@ -68,13 +72,16 @@ impl Differing {
         self.earlier.filter(is_recent)
     }
 
-    fn ending(&self, now: Duration) -> Earlier {
-        Earlier {
+    /// None when it was there for a moment only itself: it was nothing real, and
+    /// when it comes back it begins anew.
+    fn ending(&self, now: Duration) -> Option<Earlier> {
+        let has_lasted = now.saturating_sub(self.back_since) > A_MOMENT;
+        has_lasted.then_some(Earlier {
             more: self.more,
             since: self.since,
             is_unsaved: self.is_unsaved,
             until: now,
-        }
+        })
     }
 }
 
@@ -115,6 +122,21 @@ mod tests {
             since(&[(7, -25), (30, 50), (31, 0), (32, -25)]),
             Some((-25, 7))
         );
+    }
+
+    /// The position follows each order of the lead two seconds later.
+    #[test]
+    fn one_that_was_there_for_a_moment_only_begins_anew() {
+        let slices = [(4, -75), (6, 0), (8, -75), (10, 0), (12, -75)];
+        assert_eq!(since(&slices), Some((-75, 12)));
+        assert_eq!(since(&[(4, -75), (9, 0), (10, -75)]), Some((-75, 10)));
+        assert_eq!(since(&[(4, -75), (10, 0), (11, -75)]), Some((-75, 4)));
+        // Also after the position was late for longer once.
+        let one_late = [(4, -75), (10, 0), (12, -75), (14, 0), (16, -75)];
+        assert_eq!(since(&one_late), Some((-75, 16)));
+        // A real one goes on next to it.
+        let both = [(7, -25), (30, -100), (32, -25), (38, -100), (40, -25)];
+        assert_eq!(since(&both), Some((-25, 7)));
     }
 
     #[test]
