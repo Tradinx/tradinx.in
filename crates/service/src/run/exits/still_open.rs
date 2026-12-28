@@ -20,7 +20,7 @@ use super::texts;
 use super::watch::cancel_all;
 use crate::alerts::{AlertChanges, AlertKind, Solved};
 use crate::india;
-use crate::open::{maybe_too_much, own_units};
+use crate::open::{own_units, too_much, TooMany};
 use crate::store::StoreError;
 
 /// The orders that can still fill or could when they were seen first, as they
@@ -62,9 +62,14 @@ pub fn ended_unheard(before: &Copy, book: &Book) -> (Copy, AlertChanges) {
     let held = units_against(book, &before.follower, &before.key, before.side);
     let units = units_open(before).min(held);
     let alerts = told(before, &after);
-    // The units are not counted as closed: when the order is heard of after all,
-    // it says how many they were.
-    let maybe = (units > 0).then(|| maybe_too_much(&after, before.closed_too_many + units));
+    // The units are saved nowhere: when the order is heard of after all, it says
+    // how many they were.
+    let too_many = TooMany {
+        certain: before.closed_too_many,
+        maybe: before.maybe_too_many + units,
+        are_uncounted: false,
+    };
+    let maybe = (units > 0).then(|| too_much(&after, too_many));
     let raised = alerts.raised.into_iter().chain(maybe).collect();
     (after, AlertChanges { raised, ..alerts })
 }

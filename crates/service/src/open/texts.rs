@@ -1,6 +1,6 @@
 //! What the alerts about open units say.
 
-use tradinx_core::{AccountId, Copy, PositionKey};
+use tradinx_core::{AccountId, Copy, PositionKey, Side};
 
 use super::Cause;
 use crate::alerts::{Alert, AlertKind};
@@ -121,22 +121,45 @@ impl Place<'_> {
     }
 }
 
-/// More of this exit has filled, and `units` of that were not to be exited any
-/// more.
-pub fn too_much(exit: &Copy, units: i64) -> Alert {
-    let what = closed_too_many(exit, units);
-    let text = format!("{what} Check the position in your broker's app.");
-    exited_too_much(exit, text)
+/// Units that an exit has closed and that were not to be exited any more.
+#[derive(Clone, Copy)]
+pub struct TooMany {
+    pub certain: i64,
+    /// The account was seen empty, so its order may have filled before that.
+    /// When it has filled only now, it closed units that were bought later. So
+    /// may one have that was open when its day ended.
+    pub maybe: i64,
+    /// True when the certain ones come off no book, so nothing knows that they
+    /// are gone.
+    pub are_uncounted: bool,
 }
 
-/// The same when the units come off no book, so nothing knows that they are gone.
-pub(super) fn too_much_beyond(exit: &Copy, units: i64) -> Alert {
-    let text = format!(
-        "{} The setup does not count them, so the next exit can sell as many again. Compare that \
-         with the position in your broker's app.",
-        closed_too_many(exit, units)
-    );
-    exited_too_much(exit, text)
+/// One alert for all of them, also when they fill one after the other.
+pub fn too_much(exit: &Copy, units: TooMany) -> Alert {
+    let (act, ..) = acts(exit);
+    let uncounted = units.certain > 0 && units.are_uncounted;
+    let what = [
+        Some(match units.certain {
+            0 => "An old order of an exit has filled or may have filled.".to_string(),
+            certain => closed_too_many(exit, certain),
+        }),
+        uncounted.then(|| {
+            format!("The setup does not count them, so the next exit can {act} as many again.")
+        }),
+        (units.maybe > 0).then(|| maybe_too_many(exit, units.maybe)),
+        Some("Compare that with the position in your broker's app.".to_string()),
+    ];
+    let what: Vec<String> = what.into_iter().flatten().collect();
+    exited_too_much(exit, what.join(" "))
+}
+
+/// What the exit does, what it has done, and what had been done before with the
+/// units that it was not for.
+fn acts(exit: &Copy) -> (&'static str, &'static str, &'static str) {
+    match exit.side {
+        Side::Sell => ("sell", "sold", "bought"),
+        Side::Buy => ("buy", "bought", "sold"),
+    }
 }
 
 fn closed_too_many(exit: &Copy, units: i64) -> String {
@@ -157,17 +180,15 @@ fn closed_too_many(exit: &Copy, units: i64) -> String {
     }
 }
 
-/// The account was seen empty, so its order may have filled before that. When it
-/// has filled only now, it closed `units` that are held by now. So may one have
-/// that was open when its day ended.
-pub fn maybe_too_much(exit: &Copy, units: i64) -> Alert {
-    let what = format!(
-        "An old order of an exit has filled or may have filled, and nobody can say when. {} may \
-         have been sold by it that were bought later. They still count as held, so the next exit \
-         would sell as many again. Compare that with the position in your broker's app.",
+/// Nobody knows here how many of them are still held.
+fn maybe_too_many(exit: &Copy, units: i64) -> String {
+    let (_, done, before) = acts(exit);
+    format!(
+        "{} may have been {done} by it that were {before} later, and nobody can say when they \
+         filled or whether they did. Those that still count as held would be {done} again by \
+         the next exit.",
         units_at(&exit.follower, &exit.key, units)
-    );
-    exited_too_much(exit, what)
+    )
 }
 
 fn exited_too_much(exit: &Copy, text: String) -> Alert {

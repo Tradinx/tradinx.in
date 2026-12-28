@@ -53,7 +53,7 @@ async fn partly_open(name: &str) -> (Room, Copy) {
 /// The lead buys 75, which are copied. The user sells `by_hand` units, and the
 /// exit of the 75 finds the account empty.
 async fn found_empty(room: &Room, by_hand: i64) {
-    buy(room, "3").await;
+    buy(room, "3", 75).await;
     sold_by_hand(room, by_hand).await;
     assert_eq!(room.position("F1"), 0);
     let exit = room.sell("4", 75).await.remove(0);
@@ -61,12 +61,13 @@ async fn found_empty(room: &Room, by_hand: i64) {
     assert_eq!(room.desk.held("F1").await, 0);
 }
 
-async fn buy(room: &Room, number: &str) {
+/// The lead buys 75, and F1 holds so many copied units then.
+async fn buy(room: &Room, number: &str, held: i64) {
     room.desk.pass(10).await;
     let bought = room.desk.lead(number, Side::Buy, 75).await;
     room.run(&bought).await;
     room.tell().await;
-    assert_eq!(room.desk.held("F1").await, 75);
+    assert_eq!(room.desk.held("F1").await, held);
 }
 
 async fn shows_up(room: &Room, lost: &Copy, filled: i64) {
@@ -91,7 +92,7 @@ async fn a_lost_exit_of_an_earlier_book_has_closed_its_own_units() {
 async fn a_lost_exit_of_an_earlier_book_is_told_for_no_more_than_is_held() {
     let (room, lost) = filled_unseen("behind_held").await;
     found_empty(&room, 75).await;
-    buy(&room, "5").await;
+    buy(&room, "5", 75).await;
 
     shows_up(&room, &lost, 150).await;
 
@@ -116,13 +117,32 @@ async fn an_open_exit_of_an_earlier_book_has_closed_its_own_units() {
 async fn an_open_exit_of_an_earlier_book_is_told_for_no_more_than_is_held() {
     let (room, lost) = partly_open("behind_open_held").await;
     found_empty(&room, 150).await;
-    buy(&room, "5").await;
+    buy(&room, "5", 75).await;
 
     shows_up(&room, &lost, 150).await;
 
     assert_eq!(room.desk.held("F1").await, 75);
     let text = room.text_of(AlertKind::ExitedTooMuch).await;
     assert!(text.contains(" 75 units of I1 in account F1"), "{text}");
+}
+
+/// Two of its orders show up one after the other, and the lead has bought before
+/// each. One alert names the units of both.
+#[tokio::test]
+async fn orders_that_show_up_one_by_one_are_told_together() {
+    let (room, lost) = partly_open("behind_one_by_one").await;
+    found_empty(&room, 150).await;
+    buy(&room, "5", 75).await;
+    room.fake().show_one_order();
+    heard(&room).await;
+    assert_eq!(room.desk.copy(&lost.id).await.filled_units, 75);
+    buy(&room, "6", 150).await;
+
+    shows_up(&room, &lost, 150).await;
+
+    let text = room.text_of(AlertKind::ExitedTooMuch).await;
+    let maybe = " 150 units of I1 in account F1 may have been sold by it";
+    assert!(text.contains(maybe), "{text}");
 }
 
 /// Units of the book of now leave it with the exit that finds the account

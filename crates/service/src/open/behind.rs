@@ -4,7 +4,7 @@
 use tradinx_core::{Book, Copy, CopyState};
 
 use super::late::units_left;
-use super::texts::{maybe_too_much, too_much_beyond};
+use super::texts::{too_much, TooMany};
 use super::{is_about_the_same, is_change, of_the_book, place};
 use crate::alerts::{Alert, AlertKind};
 
@@ -55,12 +55,13 @@ pub fn of_units_beyond(exit: &Copy, (units, unclear): (i64, i64), open: &[Alert]
     let place = place(&exit.setup_id, &exit.follower, &exit.key);
     let told = earlier(&place.behind(None, None), open);
     let left = (told > 0 && units > 0).then(|| place.behind(None, Some((told - units).max(0))));
-    // One alert for all of them, also when they fill one after the other.
-    let all = exit.closed_too_many - units.min(told);
-    let over = match unclear > 0 {
-        true => Some(maybe_too_much(exit, all)),
-        false => (units > told).then(|| too_much_beyond(exit, all)),
+    let too_many = TooMany {
+        certain: exit.closed_too_many - units.min(told),
+        maybe: exit.maybe_too_many,
+        are_uncounted: units > told,
     };
+    let is_over = units > told || unclear > 0;
+    let over = is_over.then(|| too_much(exit, too_many));
     left.into_iter().chain(over).collect()
 }
 

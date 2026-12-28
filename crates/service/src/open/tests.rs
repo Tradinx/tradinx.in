@@ -77,6 +77,7 @@ pub(super) fn exit() -> Copy {
         closed_late: 0,
         never_placed: 0,
         closed_too_many: 0,
+        maybe_too_many: 0,
         is_left_behind: false,
     }
 }
@@ -270,7 +271,8 @@ fn a_late_order_takes_what_the_earlier_book_had_left() {
     let open = of_the_book_before(&owes(75), &[]);
     let of = |units, unclear| {
         let settled = Copy {
-            closed_too_many: units + unclear,
+            closed_too_many: units,
+            maybe_too_many: unclear,
             ..settled.clone()
         };
         of_units_beyond(&settled, (units, unclear), &open)
@@ -284,7 +286,56 @@ fn a_late_order_takes_what_the_earlier_book_had_left() {
     ];
     assert_eq!(summary(&changed(150)), wanted);
     // Of 25 more nobody knows whether they were gone before.
-    assert!(of(150, 25)[1].text.contains(" 100 units of I1"));
+    let maybe = " 25 units of I1 in account F may have been sold";
+    let text = &of(150, 25)[1].text;
+    assert!(text.contains(maybe), "{text}");
+}
+
+/// The alert of the earlier book had named 75 of the 150.
+#[test]
+fn only_units_that_no_alert_had_named_were_closed_too_much() {
+    let open = of_the_book_before(&owes(75), &[]);
+    let exit = Copy {
+        closed_too_many: 150,
+        maybe_too_many: 25,
+        ..exit()
+    };
+    let text = &of_units_beyond(&exit, (150, 25), &open)[1].text;
+    assert!(
+        text.contains(" 75 units of I1 in account F were closed"),
+        "{text}"
+    );
+    assert!(
+        text.contains(" 25 units of I1 in account F may have"),
+        "{text}"
+    );
+    assert!(text.contains("The setup does not count them"), "{text}");
+}
+
+/// The exit of a short position buys.
+#[test]
+fn an_exit_that_buys_is_told_as_one() {
+    let told = |units, unclear| {
+        let exit = Copy {
+            side: Side::Buy,
+            closed_too_many: units,
+            maybe_too_many: unclear,
+            ..exit()
+        };
+        let mut alerts = of_units_beyond(&exit, (units, unclear), &[]);
+        alerts.remove(0).text
+    };
+    let maybe = told(0, 75);
+    let bought = " 75 units of I1 in account F may have been bought by it that were sold later";
+    assert!(maybe.contains(bought), "{maybe}");
+    let beyond = told(75, 0);
+    assert!(
+        beyond.contains("the next exit can buy as many again"),
+        "{beyond}"
+    );
+    for text in [maybe, beyond] {
+        assert!(!text.contains("sell"), "{text}");
+    }
 }
 
 /// The alert of an exit that left 150 units goes down when an order of another

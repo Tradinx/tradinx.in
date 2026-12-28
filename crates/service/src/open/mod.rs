@@ -22,7 +22,7 @@ use cause::cause_and_units;
 pub use cause::Cause;
 pub use late::{late, own_units, units_left, Late};
 use texts::Place;
-pub use texts::{maybe_too_much, too_much, units_at};
+pub use texts::{too_much, units_at, TooMany};
 
 use crate::alerts::{About, Alert, AlertKind};
 
