@@ -72,6 +72,40 @@ async fn a_stop_stays_told_when_the_orders_of_a_lead_were_not_read_that_day() {
     }
 }
 
+/// Without an access nobody reads the orders of L1 either. The day can end before
+/// the user logs in again.
+#[tokio::test]
+async fn a_stop_stays_told_when_the_access_is_removed_and_given_again() {
+    let cases = [
+        ("out_at_once", 0, false),
+        ("out_a_while", 20, false),
+        ("out_over_night", 20, true),
+    ];
+    for (name, seconds, is_night) in cases {
+        let (house, _service) = works_without_the_lead(name, false).await;
+        house.fake().script(Behaviour::RevokeAccess);
+        house.until_alert(AlertKind::AccessRemoved).await;
+        house.pass(seconds).await;
+        assert!(house.alert(AlertKind::CopyingStopped).await.is_some());
+        without_the_last_order(&house).await;
+        if is_night {
+            house.world.time.pass(DAY);
+            told_as_missed(&house).await;
+        }
+
+        house.world.logged_in(USER).await;
+        house.looked_at().await;
+        house.pass(20).await;
+
+        assert!(house.alert(AlertKind::CopyingStopped).await.is_some());
+        if !is_night {
+            house.world.time.pass(DAY);
+        }
+        house.change_account("L1", |_| {});
+        told_as_missed(&house).await;
+    }
+}
+
 /// S1 is off by then. It still holds what it has copied, so its lead counts.
 #[tokio::test]
 async fn the_lead_of_a_setup_that_is_off_counts_only_while_units_are_held() {

@@ -101,8 +101,8 @@ impl UserLoop {
     }
 
     /// True when the whole order book of each lead was read whose trades can lead
-    /// to an exit. Without an access nobody copies any more, and the user was told
-    /// which units are open.
+    /// to an exit. Without an access nobody reads them, and the next login does not
+    /// say what was missed until then.
     fn are_leads_heard(&self, setups: &Found<Setup>, books: &Books) -> bool {
         let is_needed = |setup: &&Setup| {
             let mut own = books.rows.iter().filter(|book| book.setup_id == setup.id);
@@ -115,7 +115,7 @@ impl UserLoop {
         let unreadable = setups.unreadable.iter();
         let unreadable = unreadable.filter_map(|setup| setup.account.as_ref());
         let is_heard = |lead| self.heard.contains(lead);
-        self.is_out || leads.chain(unreadable).all(is_heard)
+        leads.chain(unreadable).all(is_heard)
     }
 }
 
