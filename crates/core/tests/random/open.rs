@@ -95,6 +95,9 @@ pub struct World {
     pub asides: BTreeMap<Place, Aside>,
     /// What was copied and has not gone, with its sign.
     pub copied: BTreeMap<Place, i64>,
+    /// What is really there of it. A lost exit that has filled is missing here
+    /// at once, and what the user sells too.
+    pub accounts: BTreeMap<Place, i64>,
     pub line: Vec<Copy>,
     pub lost: Vec<(Copy, i64)>,
     late: Vec<Copy>,
@@ -124,6 +127,7 @@ impl World {
             positions: places.iter().map(|at| (*at, Position::default())).collect(),
             asides: places.iter().map(|at| (*at, Aside::default())).collect(),
             copied: places.iter().map(|at| (*at, 0)).collect(),
+            accounts: places.iter().map(|at| (*at, 0)).collect(),
             line: Vec::new(),
             lost: Vec::new(),
             late: Vec::new(),
@@ -150,18 +154,7 @@ impl World {
                 };
                 self.setup = setup;
             }
-            Event::Work { fate, is_late } if !self.line.is_empty() => {
-                let copy = self.line.remove(0);
-                match copy.kind {
-                    CopyKind::Entry { .. } => self.enter(copy, is_late),
-                    CopyKind::Exit { .. } if is_by_hand(&copy) => match copy.units {
-                        0 => self.work_out_by_hand(copy)?,
-                        _ => self.send_by_hand(copy, fate)?,
-                    },
-                    CopyKind::Exit { .. } if copy.units == 0 => self.work_out(copy)?,
-                    CopyKind::Exit { .. } => self.send(copy, fate)?,
-                }
-            }
+            Event::Work { fate, is_late } if !self.line.is_empty() => self.work(fate, is_late)?,
             Event::Settle if !self.lost.is_empty() => self.settle()?,
             Event::LateFill if !self.late.is_empty() => self.fill_late()?,
             Event::Hand(hand) => self.hand(hand)?,
@@ -170,7 +163,23 @@ impl World {
         Ok(())
     }
 
-    fn lead(&mut self, id: &str, key_id: &'static str, side: Side, units: i64) -> Checked {
+    pub fn work(&mut self, fate: Fate, is_late: bool) -> Checked {
+        let copy = self.line.remove(0);
+        match copy.kind {
+            CopyKind::Entry { .. } => {
+                self.enter(copy, is_late);
+                Ok(())
+            }
+            CopyKind::Exit { .. } if is_by_hand(&copy) => match copy.units {
+                0 => self.work_out_by_hand(copy),
+                _ => self.send_by_hand(copy, fate),
+            },
+            CopyKind::Exit { .. } if copy.units == 0 => self.work_out(copy),
+            CopyKind::Exit { .. } => self.send(copy, fate),
+        }
+    }
+
+    pub fn lead(&mut self, id: &str, key_id: &'static str, side: Side, units: i64) -> Checked {
         let order = LeadOrder {
             key: key(key_id),
             lot_size: LOT,
@@ -237,7 +246,7 @@ impl World {
             let units = entry.side.sign() * entry.units;
             let position = self.position(&entry);
             position.fill(&entry.lead_order_id, units, None);
-            *self.copied.get_mut(&place(&entry)).unwrap() += units;
+            self.buys(place(&entry), units);
         }
         self.book = on_copy_ended(&self.book, &entry.id);
         if is_wanted && is_late {
@@ -265,21 +274,21 @@ impl World {
     }
 
     fn send(&mut self, exit: Copy, fate: Fate) -> Checked {
+        let (fate, filled) = self.really(&exit, fate)?;
         match fate {
             Fate::Fills => {
-                self.close(&exit, exit.units);
+                self.close(&exit, filled);
                 self.end(&exit)?;
             }
             Fate::Fails => {
                 self.book = on_exit_failed(&self.book, &exit);
                 self.end_of(&exit);
             }
-            Fate::Lost(tenths) => {
+            Fate::Lost(_) => {
                 self.book = on_exit_unknown(&self.book, &exit);
                 let id = place(&exit);
                 let position = self.positions.get_mut(&id).unwrap();
                 position.lose(&exit, &self.leads[id.1]);
-                let filled = exit.units / LOT * tenths / 10 * LOT;
                 self.lost.push((exit, filled));
             }
             Fate::Gone => {
@@ -305,6 +314,7 @@ impl World {
                 (units - owed - by_hand).max(0)
             );
         }
+        let too_many = units_too_many(&self.book, exit, units);
         let before = &self.book;
         let after = fill(before, exit, units);
         let of = |book: &Book| units_by_hand(book, &exit.follower, &exit.key).abs();
@@ -320,7 +330,7 @@ impl World {
         self.asides.get_mut(&id).unwrap().close(closed_by_hand);
         let position = self.positions.get_mut(&id).unwrap();
         position.close(exit, units - closed_by_hand, &self.leads[id.1]);
-        self.closes(exit, units);
+        self.closes(exit, units, too_many);
     }
 
     fn end_of(&mut self, exit: &Copy) {
@@ -357,14 +367,12 @@ impl World {
         Ok(())
     }
 
-    fn settle(&mut self) -> Checked {
+    pub fn settle(&mut self) -> Checked {
         let (exit, filled) = self.lost.remove(0);
         if is_by_hand(&exit) {
             return self.settle_by_hand(&exit, filled);
         }
-        let id = place(&exit);
-        let mut lost = self.positions[&id].lost.iter();
-        if !lost.any(|lost| lost.id == exit.id) {
+        if !self.is_in_doubt(&exit) {
             // Its units are written off.
             return Ok(());
         }
@@ -374,11 +382,14 @@ impl World {
 
     fn fill_late(&mut self) -> Checked {
         let entry = self.late.remove(0);
+        if self.is_short_of(place(&entry), entry.side) {
+            return Ok(());
+        }
         let (price, one, day) = (dec!(100), dec!(1), today());
         self.book = on_late_fill(&self.book, &entry, entry.units, price, one, day).book;
         let units = entry.side.sign() * entry.units;
         let id = place(&entry);
-        *self.copied.get_mut(&id).unwrap() += units;
+        self.buys(id, units);
         let aside = self.asides.get_mut(&id).unwrap();
         let by_hand = entry.units.min(aside.against(entry.side));
         aside.close(by_hand);
@@ -402,6 +413,7 @@ impl World {
             let (follower, id) = *at;
             let account = account(follower);
             self.check_by_hand(*at)?;
+            self.check_account(*at)?;
             let book = without_hand(&self.book);
             let open = open_units(&book, Some(&self.setup), &account, &key(id));
             let all = position.not_of_the_lead(&self.leads[id]);
@@ -468,5 +480,6 @@ proptest! {
             world.event(at, event)?;
             world.check()?;
         }
+        world.check_the_end()?;
     }
 }

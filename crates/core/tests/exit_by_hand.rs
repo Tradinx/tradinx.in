@@ -245,8 +245,8 @@ fn the_book_waits_for_doubt_that_is_not_due() {
 fn the_book_waits_for_an_exit_that_is_not_due() {
     let sold = step(&both_hold(), &one_to_one(), &order("B", Sell, 3));
     let (planned, _) = plan_exit(&sold.book, &sold.copies[0]);
-    // The user has sold 3, and the exit is still on its way.
-    let book = on_units_gone(&planned, &account("F"), &i1(), 7);
+    // The user has sold 3, and the exit its own 3, of which nobody has heard.
+    let book = on_units_gone(&planned, &account("F"), &i1(), 4);
     let book = Book {
         held: vec![tradinx_core::Held {
             shares: vec![("A".into(), 7.into())],
@@ -256,6 +256,60 @@ fn the_book_waits_for_an_exit_that_is_not_due() {
     };
 
     assert_eq!(take_lead_position(&book, &i1(), 0), Err(NotYet::OnItsWay));
+}
+
+/// What the account still has does not have the units of an exit that has filled
+/// and that nobody has heard of. The book still counts them, so they must not be
+/// taken off twice.
+#[test]
+fn units_of_a_lost_exit_are_not_taken_off_twice() {
+    let sold = step(&both_hold(), &one_to_one(), &order("B", Sell, 4));
+    let (planned, units) = plan_exit(&sold.book, &sold.copies[0]);
+    let lost = Copy {
+        units,
+        ..sold.copies[0].clone()
+    };
+    let book = taken(&on_exit_unknown(&planned, &lost), 0);
+    assert_eq!(parts(&book), (4, 6));
+    let seen = |book: &Book, left| on_units_gone(book, &account("F"), &i1(), left);
+
+    // It had filled, so the account has 6.
+    let (book, exit) = pressed(&seen(&book, 6), "hand");
+    assert_eq!(exit.units, 6);
+    // The same while the exit is on its way: 2 of it have filled.
+    assert_eq!(parts(&seen(&book, 4)), (4, 6));
+    let book = on_copy_ended(&fill(&book, &exit, 6), &exit.id);
+    assert_eq!(parts(&book), (4, 0));
+    let book = on_copy_ended(&fill(&book, &lost, 4), &lost.id);
+    assert_eq!((parts(&book), left(&book)), ((0, 0), 0));
+}
+
+#[test]
+fn units_of_a_lost_exit_by_hand_are_not_taken_off_twice() {
+    let (book, exit) = pressed(&four_and_six(), "hand");
+    let lost = on_exit_unknown(&book, &exit);
+
+    // It had filled, and the lead and the account both hold 4.
+    let seen = on_units_gone(&lost, &account("F"), &i1(), 4);
+
+    assert_eq!(parts(&seen), (4, 6));
+    let known = on_copy_ended(&fill(&seen, &exit, 6), &exit.id);
+    assert_eq!((parts(&known), left(&known)), ((4, 0), 0));
+    // Those that it can't have sold are gone.
+    let seen = on_units_gone(&lost, &account("F"), &i1(), 1);
+    assert_eq!(parts(&seen), (4, 3));
+}
+
+/// A lost exit that buys can't be why units are missing that were bought.
+#[test]
+fn a_lost_exit_of_the_other_side_does_not_explain_what_is_missing() {
+    let (book, exit) = pressed(&four_and_six(), "hand");
+    let mut lost = on_exit_unknown(&book, &exit);
+    lost.in_doubt[0].side = Buy;
+
+    let seen = on_units_gone(&lost, &account("F"), &i1(), 5);
+
+    assert_eq!(parts(&seen), (4, 1));
 }
 
 /// "Done" is for the units that the alert names, and those are not on their way.
@@ -290,11 +344,12 @@ fn an_exit_that_sells_too_much_takes_them_before_those_of_the_lead() {
     assert_eq!([too_many(3), too_many(5), too_many(6)], [0, 0, 1]);
 }
 
-/// The user sold some while the exit was on its way, and it fills all the same.
+/// The user sold 2 while the exit was on its way, and it fills all the same. The
+/// account has 2 by then, and the 6 of the exit are not counted yet.
 #[test]
 fn an_exit_by_hand_that_sells_too_much_takes_what_is_owed_next() {
     let (book, exit) = pressed(&four_and_six(), "hand");
-    let book = on_units_gone(&book, &account("F"), &i1(), 8);
+    let book = on_units_gone(&book, &account("F"), &i1(), 2);
     assert_eq!((parts(&book), units_due(&book, &exit)), ((4, 4), 4));
 
     assert_eq!(units_too_many(&book, &exit, 4), 0);

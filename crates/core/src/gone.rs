@@ -31,10 +31,18 @@ pub struct HoldsLess {
 /// would be too small. What goes only by hand goes first, and then a lot that
 /// was due.
 ///
+/// Units of an exit that is on its way or in doubt may be missing from `left`
+/// already. They stay counted, because they go when it is known what that exit
+/// has filled. So when it was the user who sold them, the book has too many
+/// until then, and never too few.
+///
 /// With nothing left, nothing is in doubt either. When one of those exits is
 /// found later, it changes nothing here.
 pub fn on_units_gone(book: &Book, account: &AccountId, key: &PositionKey, left: i64) -> Book {
-    let left = left.max(0);
+    let left = match left.max(0) {
+        0 => 0,
+        left => left + book.maybe_sold(account, key),
+    };
     let held = book.held_by(account, key).map_or(0, |row| row.units.abs());
     let book = &book.with_less_aside(account, key, (left - held).max(0));
     let book = match left {
@@ -53,6 +61,22 @@ pub fn on_units_gone(book: &Book, account: &AccountId, key: &PositionKey, left: 
             })
         }
         None => book,
+    }
+}
+
+impl Book {
+    /// Units that open exits may have closed without anybody knowing it yet.
+    fn maybe_sold(&self, account: &AccountId, key: &PositionKey) -> i64 {
+        let units = [self.held_by(account, key), self.aside(account, key)];
+        let units: i64 = units.into_iter().flatten().map(|row| row.units).sum();
+        let is_own = |of: (&AccountId, &PositionKey, Side)| {
+            of.0 == account && of.1 == key && of.2.sign() * units < 0
+        };
+        let lost = self.in_doubt.iter();
+        let lost = lost.filter(|row| is_own((&row.account, &row.key, row.side)));
+        let exiting = self.exiting.iter();
+        let exiting = exiting.filter(|row| is_own((&row.account, &row.key, row.side)));
+        lost.map(|row| row.units).sum::<i64>() + exiting.map(|row| row.units).sum::<i64>()
     }
 }
 

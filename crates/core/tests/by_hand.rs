@@ -392,10 +392,11 @@ fn an_exit_of_another_position_does_not_matter() {
     let both = run(&both_hold(), &one_to_one(), &[ended(i2("X", Buy, 5))]);
     let sold = step(&both, &one_to_one(), &i2("Y", Sell, 3));
     let (planned, _) = plan_exit(&sold.book, &sold.copies[0]);
-    let gone = on_units_gone(&planned, &account("F"), &key("I2"), 2);
-    let mut book = gone.clone();
+    // The user has sold 3 of the 5, so the exit of 3 is for more than is due.
+    let mut book = planned.clone();
     book.held.iter_mut().for_each(|row| {
         if row.key == key("I2") {
+            row.units = 2;
             row.shares = vec![("X".into(), 2.into())];
         }
     });

@@ -7,8 +7,8 @@
 use proptest::prelude::*;
 use tradinx_core::{
     done_by_hand, exit_by_hand, on_copy_ended, on_exit_dropped, on_exit_failed, on_exit_unknown,
-    on_units_gone, open_units, plan_exit, take_lead_position, units_by_hand, units_too_many, Book,
-    Copy, CopyKind, NotYet, OpenUnits, Side,
+    on_units_gone, open_units, plan_exit, take_lead_position, units_by_hand, units_due,
+    units_too_many, Book, Copy, CopyKind, FollowerState, NotYet, OpenUnits, Side,
 };
 
 use crate::common::*;
@@ -17,6 +17,8 @@ use crate::position::LOT;
 use crate::world::Checked;
 
 const ID: &str = "hand:";
+/// What is left after an exit needs another one, and there can be two kinds.
+const ROUNDS: usize = 4;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Hand {
@@ -93,6 +95,11 @@ impl Aside {
         self.units = 0;
         self.lost.clear();
     }
+}
+
+/// So many tenths of the units, in whole lots.
+pub fn part(units: i64, tenths: i64) -> i64 {
+    units / LOT * tenths / 10 * LOT
 }
 
 pub fn is_by_hand(copy: &Copy) -> bool {
@@ -183,20 +190,149 @@ impl World {
         let aside = self.asides.get_mut(&at).unwrap();
         let left = aside.open().left;
         aside.close(left);
+        let missing = self.missing(at);
         self.goes(at, left);
+        // They are gone, or they are the user's own from now on.
+        self.leaves(at, (left - missing).max(0));
     }
 
     fn user_sells(&mut self, at: Place, units: i64) {
-        let (held, aside) = (self.positions[&at].net.abs(), self.asides[&at].units.abs());
-        let units = units.min(aside);
-        let left = held + aside - units;
-        // Nothing is in doubt when the account is empty, see `Fate::Gone`.
-        if units == 0 || left == 0 {
+        let there = self.accounts[&at].abs();
+        let left = there - units.min(there);
+        if there == 0 {
+            return;
+        }
+        let (all, open) = (self.copied[&at].abs(), self.may_have_sold(at));
+        // When nobody can say who has sold them, they still count.
+        let gone = (all - left - open).max(0);
+        if left > 0 && gone > self.asides[&at].units.abs() {
+            // Those of the lead are tested in `gone`.
             return;
         }
         self.book = on_units_gone(&self.book, &account(at.0), &key(at.1), left);
-        self.asides.get_mut(&at).unwrap().close(units);
-        self.goes(at, units);
+        if left == 0 {
+            return self.all_gone(at);
+        }
+        self.asides.get_mut(&at).unwrap().close(gone);
+        self.goes(at, gone);
+        self.leaves(at, there - left);
+    }
+
+    /// All units of exits that are on their way or lost.
+    fn may_have_sold(&self, at: Place) -> i64 {
+        let is_own = |exit: &&Copy| place(exit) == at && exit.side.sign() * self.copied[&at] < 0;
+        let is_exit = |copy: &&Copy| matches!(copy.kind, CopyKind::Exit { .. });
+        let line = self.line.iter().filter(is_exit).filter(is_own);
+        let lost = self.lost.iter().map(|(exit, _)| exit).filter(is_own);
+        let lost = lost.filter(|exit| self.is_in_doubt(exit));
+        line.chain(lost).map(|exit| exit.units).sum()
+    }
+
+    /// False once its units are written off.
+    pub fn is_in_doubt(&self, exit: &Copy) -> bool {
+        let at = place(exit);
+        let mut by_hand = self.asides[&at].lost.iter();
+        let mut lost = self.positions[&at].lost.iter();
+        by_hand.any(|(id, _)| *id == exit.id) || lost.any(|lost| lost.id == exit.id)
+    }
+
+    /// Units that count as copied and that are not in the account, without what
+    /// the lost exits have filled. The user has sold them. Below 0 there are more
+    /// in the account.
+    fn missing(&self, at: Place) -> i64 {
+        let lost = self.lost.iter().filter(|(exit, _)| place(exit) == at);
+        let lost = lost.filter(|(exit, _)| self.is_in_doubt(exit));
+        let lost: i64 = lost.map(|(exit, filled)| exit.side.sign() * filled).sum();
+        let missing = self.copied[&at] - self.accounts[&at] + lost;
+        match self.copied[&at] {
+            0 => -missing.abs(),
+            copied => missing * copied.signum(),
+        }
+    }
+
+    /// True when some are missing that an order of `side` would close.
+    pub fn is_short_of(&self, at: Place, side: Side) -> bool {
+        self.copied[&at] * side.sign() < 0 && self.missing(at) > 0
+    }
+
+    pub fn buys(&mut self, at: Place, units: i64) {
+        *self.copied.get_mut(&at).unwrap() += units;
+        *self.accounts.get_mut(&at).unwrap() += units;
+    }
+
+    /// So many units are gone from the account, whoever knows it.
+    fn leaves(&mut self, at: Place, units: i64) {
+        let account = self.accounts.get_mut(&at).unwrap();
+        *account -= account.signum() * units.min(account.abs());
+    }
+
+    /// What becomes of an exit that is sent, and how many units fill. It never
+    /// sells more than the account has.
+    pub fn really(&mut self, exit: &Copy, fate: Fate) -> Result<(Fate, i64), TestCaseError> {
+        let at = place(exit);
+        // One for the other side closes nothing that was copied, see `closes`.
+        let there = match self.copied[&at] * exit.side.sign() < 0 {
+            true => (-self.accounts[&at] * exit.side.sign()).max(0),
+            false => exit.units,
+        };
+        if self.missing(at) == 0 && !self.positions[&at].is_open_to_doubt() {
+            // A late fill can have closed some of its units, so it is asked again.
+            let units = exit.units.min(units_due(&self.book, exit));
+            prop_assert!(units <= there, "{units} of {there} at {at:?}");
+        }
+        let (fate, filled) = match fate {
+            Fate::Fills if there == 0 => (Fate::Gone, 0),
+            Fate::Fills => (fate, exit.units.min(there)),
+            Fate::Lost(tenths) => (fate, part(exit.units, tenths).min(there)),
+            Fate::Fails | Fate::Gone => (fate, 0),
+        };
+        *self.accounts.get_mut(&at).unwrap() += exit.side.sign() * filled;
+        Ok((fate, filled))
+    }
+
+    /// The book never has less than the account, or somebody would hold units
+    /// that nobody knows of. It can have more for a while.
+    pub fn check_account(&self, at: Place) -> Checked {
+        let missing = self.missing(at);
+        prop_assert!(missing >= 0, "{missing} too few at {at:?}");
+        Ok(())
+    }
+
+    /// Everybody copies again, the lead closes everything, it becomes known what
+    /// was lost, and the user presses "Exit now" wherever something is left. Then
+    /// neither the book nor the account has anything.
+    pub fn check_the_end(&mut self) -> Checked {
+        let followers = self.setup.followers.iter_mut();
+        followers.for_each(|row| row.state = FollowerState::On);
+        for id in KEYS {
+            let net = self.leads[id].net;
+            let side = if net > 0 { Side::Sell } else { Side::Buy };
+            if net != 0 {
+                self.lead(&format!("end:{id}"), id, side, net.abs())?;
+            }
+        }
+        for _ in 0..ROUNDS {
+            self.work_all()?;
+            while !self.lost.is_empty() {
+                self.settle()?;
+            }
+            self.work_all()?;
+            for at in 0..FOLLOWERS.len() * KEYS.len() {
+                self.hand(Hand::Login(at))?;
+                self.hand(Hand::Press(at))?;
+            }
+        }
+        for (at, account) in &self.accounts {
+            prop_assert_eq!((self.copied[at], *account), (0, 0), "at {:?}", at);
+        }
+        Ok(())
+    }
+
+    fn work_all(&mut self) -> Checked {
+        while !self.line.is_empty() {
+            self.work(Fate::Fills, false)?;
+        }
+        Ok(())
     }
 
     fn login(&mut self, at: Place) -> Checked {
@@ -206,12 +342,15 @@ impl World {
         Ok(())
     }
 
-    /// An exit has filled. One for the other side closes nothing.
-    pub fn closes(&mut self, exit: &Copy, units: i64) {
+    /// An exit has filled. What it closes beyond the copied units is not of them,
+    /// and an alert names it: `too_many` are the units of that.
+    pub fn closes(&mut self, exit: &Copy, units: i64, too_many: i64) {
         let at = place(exit);
-        if self.copied[&at] * exit.side.sign() < 0 {
-            self.goes(at, units);
-        }
+        let against = (-self.copied[&at] * exit.side.sign()).max(0);
+        let beyond = (units - against).max(0);
+        assert!(too_many >= beyond, "{beyond} that no alert names");
+        self.goes(at, units - beyond);
+        *self.accounts.get_mut(&at).unwrap() -= exit.side.sign() * beyond;
     }
 
     /// So many units have left the account.
@@ -239,18 +378,18 @@ impl World {
 
     pub fn send_by_hand(&mut self, exit: Copy, fate: Fate) -> Checked {
         let at = place(&exit);
+        let (fate, filled) = self.really(&exit, fate)?;
         if matches!(fate, Fate::Fills) {
-            self.fill_by_hand(&exit, exit.units)?;
+            self.fill_by_hand(&exit, filled)?;
         }
         let aside = self.asides.get_mut(&at).unwrap();
         aside.exit = None;
         match fate {
             Fate::Fills => self.book = on_copy_ended(&self.book, &exit.id),
             Fate::Fails => self.book = on_exit_failed(&self.book, &exit),
-            Fate::Lost(tenths) => {
+            Fate::Lost(_) => {
                 self.book = on_exit_unknown(&self.book, &exit);
                 aside.lost.push((exit.id.clone(), exit.units));
-                let filled = exit.units / LOT * tenths / 10 * LOT;
                 self.lost.push((exit, filled));
                 return Ok(());
             }
@@ -267,6 +406,7 @@ impl World {
         self.asides.get_mut(&at).unwrap().is_gone();
         self.positions.get_mut(&at).unwrap().is_gone();
         *self.copied.get_mut(&at).unwrap() = 0;
+        *self.accounts.get_mut(&at).unwrap() = 0;
     }
 
     /// Those that go by hand first, and then what the rules may exit.
@@ -282,19 +422,19 @@ impl World {
             let beyond = (units - by_hand - due).max(0);
             prop_assert_eq!(units_too_many(&self.book, exit, units), beyond);
         }
+        let too_many = units_too_many(&self.book, exit, units);
         self.book = fill(&self.book, exit, units);
         self.asides.get_mut(&at).unwrap().close(by_hand);
         let position = self.positions.get_mut(&at).unwrap();
         position.close(exit, units - by_hand, &self.leads[at.1]);
-        self.closes(exit, units);
+        self.closes(exit, units, too_many);
         Ok(())
     }
 
     /// It becomes known what a lost exit has filled.
     pub fn settle_by_hand(&mut self, exit: &Copy, filled: i64) -> Checked {
         let at = place(exit);
-        let lost = &self.asides[&at].lost;
-        if !lost.iter().any(|(id, _)| *id == exit.id) {
+        if !self.is_in_doubt(exit) {
             // Its units are written off.
             return Ok(());
         }

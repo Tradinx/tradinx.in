@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use tradinx_core::{on_units_gone, plan_exit, Book, Held, Side};
+use tradinx_core::{on_exit_failed, on_units_gone, plan_exit, Book, Held, Side};
 use Side::{Buy, Sell};
 
 /// F holds 60 of order A and 40 of order B, or the same short.
@@ -66,8 +66,9 @@ fn what_is_left_keeps_its_parts() {
 fn units_that_are_owed_go_first() {
     let closed = step(&holding(Buy), &one_to_one(), &order("C", Sell, 50));
     let (planned, units) = plan_exit(&closed.book, &closed.copies[0]);
-    let before = shares(&planned);
-    let book = gone(&planned, 70);
+    let failed = on_exit_failed(&planned, &closed.copies[0]);
+    let before = shares(&failed);
+    let book = gone(&failed, 70);
     assert_eq!((units, held_by_f(&book)), (50, 70));
     assert_eq!(shares(&book), before);
 }
