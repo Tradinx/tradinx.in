@@ -7,8 +7,9 @@ use crate::alerts::{Alert, AlertKind};
 
 /// TradinX does not see what is exited by hand, so only this ends the alert.
 const MARK: &str = "Mark this as done once you have exited them.";
-/// Other alerts have asked for that while the setup was off.
-const EXITED: &str = "If you have exited them yourself already, only mark this as done.";
+/// For every text that names units which an earlier alert can have named: nobody
+/// but the user knows that they are the same ones.
+pub const EXITED: &str = "If you have exited them yourself already, only mark this as done.";
 
 /// Why nothing may be exited by hand in a setup that is on.
 pub const UNSEEN: &str = "this service does not see what you exit, and would otherwise exit as \
@@ -21,11 +22,16 @@ pub fn off_first(which: &str) -> String {
     format!("make sure first that {which} turned off: {UNSEEN}")
 }
 
-/// For units that nothing exits any more. An order from before can still be open
-/// at the broker, and it would exit as many again.
+/// An order from before can still be open at the broker, and it would exit as many
+/// again.
 pub const CANCEL_AND_EXIT: &str =
     "If you do not want them, first cancel every open order for them in \
                             your broker's app, and then exit them there.";
+
+/// For units that nothing exits any more.
+fn only_by_the_user() -> String {
+    format!("{EXITED} {CANCEL_AND_EXIT} {MARK}")
+}
 
 /// `units` of the instrument in the account.
 pub fn units_at(account: &AccountId, key: &PositionKey, units: i64) -> String {
@@ -134,7 +140,8 @@ impl Place<'_> {
             }
             false => format!(
                 "They may still be open, and nothing exits them now, because copying was stopped. \
-                 Check the position in your broker's app. {CANCEL_AND_EXIT}"
+                 Check the position in your broker's app. {}",
+                only_by_the_user()
             ),
         };
         let text = format!(
@@ -312,8 +319,9 @@ fn failed(open: &str, why: &str) -> String {
 fn failed_at_last(open: &str, why: &str) -> String {
     format!(
         "The exit did not go through: {} {open} are still to be exited, and nothing exits them \
-         now, because copying was stopped. {CANCEL_AND_EXIT} But {}",
+         now, because copying was stopped. {} But {}",
         sentence(why),
+        only_by_the_user(),
         off_first("the setup is")
     )
 }
@@ -356,7 +364,8 @@ fn some_by_hand(units: i64) -> String {
 fn stopped(open: &str) -> String {
     format!(
         "Copying was stopped before everything was exited. {open} are still to be exited, and \
-         nothing exits them now. {CANCEL_AND_EXIT} But {}",
+         nothing exits them now. {} But {}",
+        only_by_the_user(),
         off_first("the setup is")
     )
 }
@@ -373,8 +382,8 @@ fn no_exit(open: &str) -> String {
 fn late(open: &str) -> String {
     format!(
         "{open} are still open after this account has stopped copying, because an order filled \
-         late. Nothing exits them now. Exit them in your broker's app if you do not want them. But \
-         {}",
+         late. Nothing exits them now. {} But {}",
+        only_by_the_user(),
         off_first("the setup is")
     )
 }

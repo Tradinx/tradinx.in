@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use tradinx_core::{AccountId, Book, Follower, LeadDiffers, PositionKey, Setup};
 
 use crate::alerts::{Alert, AlertKind};
-use crate::open::{copied_units, off_first, units_at, CANCEL_AND_EXIT, UNSEEN};
+use crate::open::{copied_units, off_first, units_at, CANCEL_AND_EXIT, EXITED, UNSEEN};
 
 /// About the whole account, so there is one however many exits wait.
 pub fn exit_waits(account: &AccountId, key: &PositionKey) -> Alert {
@@ -44,7 +44,7 @@ pub fn access_removed(held: &[String]) -> Alert {
         true => "No copied units are open.".to_string(),
         false => format!(
             "These copied units still count as open, and nothing closes them now: {}. \
-             {CANCEL_AND_EXIT} {LOOK_FIRST}",
+             {EXITED} {EXITED_SOME} {CANCEL_AND_EXIT} {LOOK_FIRST}",
             held.join(", ")
         ),
     };
@@ -61,12 +61,15 @@ pub fn access_is_back(open: &[String]) -> Alert {
         "{BACK}, but the setups that were turned off with the old login stay off. What their leads \
          did meanwhile was not copied, and that includes exits. These copied units still count as \
          open, and nothing closes them now: {}. Compare them with the positions of the leads in \
-         your broker's app. {CANCEL_AND_EXIT} {LOOK_FIRST} Then mark this as done. A setup that you \
+         your broker's app. {EXITED} {EXITED_SOME} {CANCEL_AND_EXIT} {LOOK_FIRST} Then mark this as done. A setup that you \
          turn on again does not know them any more, and never exits them.",
         open.join(", ")
     );
     of_the_user(AlertKind::AccessRemoved, text)
 }
+
+/// These alerts can name units of more than one account.
+const EXITED_SOME: &str = "If you have exited some of them, exit only the others.";
 
 /// Whoever exits what an exit of before has sold sells units of their own.
 const LOOK_FIRST: &str = "Before you exit any, look first how many are still there: an exit that \

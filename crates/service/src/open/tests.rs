@@ -668,7 +668,9 @@ fn whoever_is_told_to_exit_units_is_told_to_turn_the_setup_off_first() {
     };
     let failed = stopped.left(Cause::Failed("Why.".into()), ALL, None);
     for told in [failed, stopped.in_doubt("C1", 75)] {
-        assert!(told.text.contains(CANCEL_AND_EXIT), "{}", told.text);
+        for part in [EXITED, CANCEL_AND_EXIT, "Mark this as done once"] {
+            assert!(told.text.contains(part), "{}", told.text);
+        }
         assert!(told.text.ends_with(&rule), "{}", told.text);
         assert!(!told.text.contains("by themselves"), "{}", told.text);
     }
