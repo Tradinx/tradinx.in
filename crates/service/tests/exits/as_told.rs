@@ -1,9 +1,10 @@
 //! The user does what an alert says, while the service goes on. Units of their
 //! own must still be there afterwards.
 
+use mongodb::bson::{doc, Document};
 use tradinx::alerts::AlertKind;
 use tradinx::run::exits::run_copies;
-use tradinx_core::{Setup, SetupState, Side};
+use tradinx_core::{FollowerState, Setup, SetupState, Side};
 use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::by_hand::{fills, is_marked_as_done, names, only_the_sale_is_told};
@@ -248,6 +249,50 @@ async fn what_was_told_changes_as_soon_as_the_follower_gets_no_exits() {
             assert_eq!(room.alert_kinds().await, kinds, "none is new");
         }
     }
+}
+
+/// F1 is started again in the same book, so its exits go again. Whoever still reads
+/// that nothing exits the units would exit them too.
+#[tokio::test]
+async fn what_was_told_changes_back_when_the_follower_gets_exits_again() {
+    for left in ["failed", "held_back", "in_doubt"] {
+        let (room, kind) = left_open(&format!("{left}:again")).await;
+        room.desk.change_setup(crate::owed::stop).await;
+        let stopped = names(&room, kind, 75).await;
+        assert!(stopped.contains("nothing exits them now"), "{stopped}");
+        let kinds = room.alert_kinds().await;
+
+        let start = |setup: &mut Setup| setup.followers[0].state = FollowerState::On;
+        room.desk.change_setup(start).await;
+
+        let text = names(&room, kind, 75).await;
+        for old in ["nothing exits them now", "yourself already"] {
+            assert!(!text.contains(old), "{text}");
+        }
+        let when = match kind {
+            AlertKind::UnknownResult => "the units are exited by themselves",
+            _ => "They go with a later one",
+        };
+        assert!(text.contains(when), "{text}");
+        assert!(text.contains(OFF_FIRST), "{text}");
+        assert_eq!(room.alert_kinds().await, kinds, "none is new");
+    }
+}
+
+/// Whoever starts F1 again is not held up by it.
+#[tokio::test]
+async fn a_book_that_cannot_be_read_changes_nothing_that_was_told() {
+    let (room, kind) = left_open("failed:unread").await;
+    room.desk.change_setup(crate::owed::stop).await;
+    let before = room.text_of(kind).await;
+    let books = room.desk.world.db.raw.collection::<Document>("books");
+    let broken = doc! { "$set": { "book": 9 } };
+    books.update_many(doc! {}, broken).await.unwrap();
+
+    let start = |setup: &mut Setup| setup.followers[0].state = FollowerState::On;
+    room.desk.change_setup(start).await;
+
+    assert_eq!(room.text_of(kind).await, before);
 }
 
 /// The setup is saved with another change, and F1 still gets its exits.

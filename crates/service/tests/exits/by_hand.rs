@@ -50,7 +50,7 @@ pub async fn fills(room: &Room, units: i64) {
 pub async fn names(room: &Room, kind: AlertKind, units: i64) -> String {
     let text = room.text_of(kind).await;
     let units = format!(" {units} units of I1 in account F1");
-    assert!(text.contains(&units), "{text}");
+    assert!(format!(" {text}").contains(&units), "{text}");
     text
 }
 

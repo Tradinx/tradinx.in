@@ -27,7 +27,7 @@ pub use behind::{
 use cause::cause_and_units;
 pub use cause::Cause;
 pub use late::{late, own_units, units_left, Late};
-pub use stop::of_a_stop;
+pub use stop::{of_a_start, of_a_stop, started};
 pub use texts::{off_first, too_much, units_at, TooMany, CANCEL_AND_EXIT, EXITED, UNSEEN};
 use texts::{Left, Place};
 
