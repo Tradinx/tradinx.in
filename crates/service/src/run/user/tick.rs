@@ -66,9 +66,10 @@ impl UserLoop {
         self.remember_failing(&told, &found);
         self.tell_unreadable_setups(&found).await;
         self.tell_unreadable_copies(&copies.unreadable, &told).await;
-        let failed = told
-            .into_iter()
-            .filter(|alert| alert.kind == AlertKind::ExitNeeded);
+        // One without units is about some that no exit is for.
+        let failed = alerts.iter().flat_map(|row| &row.parts);
+        let failed =
+            failed.filter(|alert| alert.kind == AlertKind::ExitNeeded && alert.units.is_some());
         let failed = failed.filter_map(|alert| alert.account.clone().zip(alert.key.clone()));
         self.exits_due = open.chain(failed).collect();
         let of_copies = copies.rows.iter().map(|copy| copy.follower.clone());

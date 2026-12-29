@@ -6,8 +6,9 @@ use tradinx_core::{
     plan_exit, units_due, Book, CatchUp, Copy, CopyState, Setup,
 };
 
-use super::super::entries::save::Tries;
+use super::super::entries::save::{find, Tries};
 use super::super::Ctx;
+use super::converted::{look_beside, Beside};
 use super::count::count_exit;
 use super::ending::{ended_in_book, ended_without_book, is_exiting, is_seen_as_now, Ending};
 use super::resting::{others_with_old_orders, units_resting};
@@ -28,12 +29,13 @@ pub enum Finished {
 /// filled is counted first, so that it is not told as open.
 pub async fn finish(ctx: &Ctx, copy_id: &str, ending: Ending) -> Result<Finished, StoreError> {
     let mut tries = Tries::default();
+    let beside = look_beside(ctx, &find(ctx, copy_id).await?, &ending).await;
     loop {
         let copy = count_exit(ctx, copy_id).await?.copy;
         if !matches!(copy.state, CopyState::Pending | CopyState::Sent) {
             return ended_before(ctx, &copy).await;
         }
-        match finish_once(ctx, &copy, &ending).await {
+        match finish_with(ctx, &copy, &ending, &beside).await {
             Err(error) if tries.go_on(ctx, &error).await => {}
             result => return result,
         }
@@ -57,7 +59,17 @@ pub fn id_after(ctx: &Ctx, copy: &Copy, book: &Book) -> String {
     format!("{}:after:{}:{now}", copy.id, book.version)
 }
 
+/// For an exit that was not sent.
 pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Finished, StoreError> {
+    finish_with(ctx, copy, ending, &Beside::NotAsked).await
+}
+
+async fn finish_with(
+    ctx: &Ctx,
+    copy: &Copy,
+    ending: &Ending,
+    beside: &Beside,
+) -> Result<Finished, StoreError> {
     // The last units can fill while it is given up.
     let is_done = copy.units > 0 && copy.filled_units >= copy.units;
     let ending = if is_done { &Ending::Done } else { ending };
@@ -81,6 +93,10 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
         true => others_that_can_fill(ctx, copy, is_write_off).await?,
         false => Vec::new(),
     };
+    let beside = match is_done {
+        true => Vec::new(),
+        false => beside.alerts(copy, book.as_ref()),
+    };
     let (book, next) = match book {
         Some(book) => next_of(ctx, copy, ending, book, setup.as_ref()),
         None => (None, None),
@@ -89,7 +105,10 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
     let open = others.iter().map(|(before, after)| told(before, after));
     let raised = alerts.raised.into_iter();
     let alerts = AlertChanges {
-        raised: raised.chain(open.flat_map(|told| told.raised)).collect(),
+        raised: raised
+            .chain(open.flat_map(|told| told.raised))
+            .chain(beside)
+            .collect(),
         ..alerts
     };
     let cause = ending.cause();

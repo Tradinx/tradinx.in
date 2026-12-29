@@ -195,6 +195,8 @@ fn is_change(alert: &Alert, open: &[Alert]) -> bool {
 pub(crate) fn is_about_the_same(one: &Alert, other: &Alert) -> bool {
     let is_same = match one.kind.about() {
         _ if one.kind == AlertKind::LeftBehind && one.is_sold != other.is_sold => false,
+        // Units that no book has may be told beside those that one has.
+        _ if one.is_worked_out() != other.is_worked_out() => false,
         About::Copy => one.copy_id == other.copy_id && one.setup_id == other.setup_id,
         About::Setup => one.setup_id == other.setup_id,
         About::Account => true,

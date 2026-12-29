@@ -9,6 +9,7 @@ mod behind;
 #[path = "../login/browser.rs"]
 mod browser;
 mod by_hand;
+mod converted;
 #[allow(dead_code)]
 #[path = "../entries/desk.rs"]
 mod desk;

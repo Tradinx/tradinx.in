@@ -161,11 +161,12 @@ impl UserLoop {
             matches!(
                 alert.kind,
                 AlertKind::ExitNeeded | AlertKind::LateFillNotExited
-            ) && alert.setup_id.as_deref() == Some(setup_id)
+            ) && alert.units.is_some()
+                && alert.setup_id.as_deref() == Some(setup_id)
                 && alert.account.as_ref() == Some(account)
                 && alert.key.as_ref() == Some(key)
         };
-        let mut open = open.iter().map(|row| &row.alert);
+        let mut open = open.iter().flat_map(|row| &row.parts);
         let named = open.find(|alert| is_meant(alert));
         Ok(named.and_then(|alert| alert.units).unwrap_or(0))
     }

@@ -14,7 +14,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use tradinx_core::{AccountId, Copy, PositionKey};
 
 use super::super::entries::feed::read_orders;
-use super::super::known::nets_of;
+use super::super::known::{nets_of, Nets};
 use super::super::login::with_login;
 use super::super::Ctx;
 use super::told::nothing_left_behind;
@@ -81,21 +81,38 @@ pub async fn new_net(ctx: &Ctx, account: &AccountId, key: &PositionKey) -> Optio
 
 async fn net_of(ctx: &Ctx, place: Place<'_>, is_asked_anew: bool) -> Option<i64> {
     let filled_at = last_fill(ctx, place).await?;
+    let nets = nets_since(ctx, place.0, filled_at, is_asked_anew).await?;
+    Some(nets.get(place.1).copied().unwrap_or(0))
+}
+
+/// All positions of the follower, read from the broker after the last try of this
+/// exit was sent.
+pub async fn nets_since_try(ctx: &Ctx, copy: &Copy) -> Option<Nets> {
+    let sent_at = copy.tries.last()?.sent_at;
+    nets_since(ctx, &copy.follower, sent_at, false).await
+}
+
+async fn nets_since(
+    ctx: &Ctx,
+    account: &AccountId,
+    since: DateTime<Utc>,
+    is_asked_anew: bool,
+) -> Option<Nets> {
     let began = ctx.clock.steady();
     let mut first = None;
     // The time of the position after which a new one was asked for last.
     let mut asked_after = None;
     loop {
-        let (read_at, net) = read(ctx, place).await;
+        let (read_at, nets) = read(ctx, account).await;
         let is_new = !is_asked_anew || read_at > *first.get_or_insert(read_at);
-        if is_new && read_at.is_some_and(|at| at - filled_at > LONGEST_READ) {
-            return Some(net);
+        if is_new && read_at.is_some_and(|at| at - since > LONGEST_READ) {
+            return Some(nets);
         }
         if asked_after != Some(read_at) {
             asked_after = Some(read_at);
             // The answer can take long, and the new position can be there
             // before it.
-            tokio::spawn(refresh(ctx.clone(), place.0.clone()));
+            tokio::spawn(refresh(ctx.clone(), account.clone()));
         }
         if ctx.clock.steady().saturating_sub(began) >= LONGEST_LOOK {
             return None;
@@ -111,19 +128,16 @@ async fn end_left_behind(ctx: &Ctx, copy: &Copy) {
     }
 }
 
-/// The position as Cirrus has it, and when that was read from the broker.
-async fn read(ctx: &Ctx, (account, key): Place<'_>) -> (Option<DateTime<Utc>>, i64) {
+/// The positions as Cirrus has them, and when they were read from the broker.
+async fn read(ctx: &Ctx, account: &AccountId) -> (Option<DateTime<Utc>>, Nets) {
     let cirrus = &ctx.cirrus;
     let call = |token| async move { cirrus.positions(&token, account).await };
     match with_login(ctx, call).await {
-        Ok(Some(positions)) => {
-            let net = nets_of(&positions.data).get(key).copied();
-            (positions.updated_at, net.unwrap_or(0))
-        }
-        Ok(None) => (None, 0),
+        Ok(Some(positions)) => (positions.updated_at, nets_of(&positions.data)),
+        Ok(None) => (None, Nets::new()),
         Err(error) => {
-            tracing::warn!(account = account.0, %error, "the position was not read");
-            (None, 0)
+            tracing::warn!(account = account.0, %error, "the positions were not read");
+            (None, Nets::new())
         }
     }
 }

@@ -20,7 +20,9 @@ async fn already_flat_clears_what_is_held() {
 
         let exit = room.sell("2", 75).await.remove(0);
 
-        assert_eq!((room.exits().len(), room.refreshes()), (1, 0));
+        // The positions are read once more, because the units can be there under
+        // another product.
+        assert_eq!((room.exits().len(), room.refreshes()), (1, 2));
         assert_eq!(end(&exit), (CopyState::Skipped, 75, 0));
         assert_eq!(exit.reason, Some(SkipReason::AlreadyFlat));
         let held = room.desk.book().await.held.remove(0);
