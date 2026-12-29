@@ -5,7 +5,7 @@ use tradinx_core::{AccountId, Copy, CopyKind, CopyState};
 use super::super::entries::follow::read_when_due;
 use super::super::Ctx;
 use super::after_all::search_settled;
-use super::run::start_exit;
+use super::run::start_exits;
 use super::search::search_given_up;
 use super::settle::settle_when_due;
 use super::still_open::follow_still_open;
@@ -35,9 +35,8 @@ pub async fn follow_exits(ctx: &Ctx, account: &AccountId, is_feed_ready: bool) {
     let (unknown, open): (Vec<_>, Vec<_>) =
         exits.partition(|copy| copy.state == CopyState::Unknown);
     // In the order in which they were given.
-    for exit in open.iter().filter(|exit| !ctx.lanes.is_running(&exit.id)) {
-        start_exit(ctx, exit);
-    }
+    let waiting = open.iter().filter(|exit| !ctx.lanes.is_running(&exit.id));
+    start_exits(ctx, waiting);
     if !unknown.is_empty() && !is_feed_ready {
         read_when_due(ctx, account).await;
     }

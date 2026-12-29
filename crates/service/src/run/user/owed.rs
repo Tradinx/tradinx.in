@@ -1,13 +1,21 @@
 //! Exits that are owed without a new fill of the lead: after a stop, after a
 //! login, and when a market opens.
 
-use tradinx_core::{catch_up, plan_exit, AccountId, CatchUp, Exiting, SetupState, Step};
+use tradinx_core::{catch_up, plan_exit, AccountId, CatchUp, Copy, Exiting, SetupState, Step};
 
 use super::super::calendar::is_open;
 use super::super::hours::Purpose;
 use super::super::market::market_now;
 use super::state::{Owed, UserLoop};
 use crate::store::StoreError;
+
+/// What became of the question whether an exit is owed.
+enum Given {
+    /// It must be asked again.
+    Later,
+    /// With the exit that is saved and not started yet.
+    Done(Option<Box<Copy>>),
+}
 
 impl UserLoop {
     /// From now on it is asked for everything that is held, of one account or of
@@ -66,16 +74,19 @@ impl UserLoop {
     }
 
     /// Looks at each of them once. One that has to wait stays for the next look.
+    /// The exits start together, because those that buy back go first.
     pub(super) async fn give_what_is_owed(&mut self) -> Result<(), StoreError> {
+        let mut exits = Vec::new();
         for row in self.owed.clone() {
             if self.has_to_wait(&row) {
                 continue;
             }
             match self.give_one(&row).await {
-                Ok(true) => {
+                Ok(Given::Done(exit)) => {
                     self.owed.remove(&row);
+                    exits.extend(exit.map(|exit| *exit));
                 }
-                Ok(false) | Err(StoreError::Conflict) => {}
+                Ok(Given::Later) | Err(StoreError::Conflict) => {}
                 Err(error @ StoreError::LeaseLost) => return Err(error),
                 Err(error) => {
                     let (setup, account) = (&row.0, &row.1 .0);
@@ -83,6 +94,7 @@ impl UserLoop {
                 }
             }
         }
+        self.start(&exits);
         Ok(())
     }
 
@@ -93,17 +105,16 @@ impl UserLoop {
         is_closed || !self.is_logged_in(account)
     }
 
-    /// False when it must be asked again later.
-    async fn give_one(&mut self, (setup_id, account, key): &Owed) -> Result<bool, StoreError> {
+    async fn give_one(&self, (setup_id, account, key): &Owed) -> Result<Given, StoreError> {
         let (store, user, now) = (&self.ctx.store, &self.ctx.user, self.ctx.clock.now());
         let setup = self.ctx.setup(setup_id).await?;
         let Some((setup, book)) = setup.zip(store.book(user, setup_id).await?) else {
-            return Ok(true);
+            return Ok(Given::Done(None));
         };
         // Until it is worked out, nobody knows what it leaves for the next one.
         let is_own = |exit: &Exiting| exit.account == *account && exit.key == *key;
         if book.exiting.iter().any(is_own) {
-            return Ok(false);
+            return Ok(Given::Later);
         }
         // Never the same twice: the version changes with every save, and the time
         // when a deleted setup comes back under its old name.
@@ -116,21 +127,20 @@ impl UserLoop {
             now.timestamp_millis()
         );
         let (after, exit) = match catch_up(&book, &setup, account, key, &id, now) {
-            CatchUp::Nothing => return Ok(true),
-            CatchUp::Later => return Ok(false),
+            CatchUp::Nothing => return Ok(Given::Done(None)),
+            CatchUp::Later => return Ok(Given::Later),
             CatchUp::Exit(exit) => *exit,
         };
         if plan_exit(&after, &exit).1 == 0 {
-            return Ok(true);
+            return Ok(Given::Done(None));
         }
         let step = Step {
             book: after,
             fill: None,
-            copies: vec![exit],
+            copies: vec![exit.clone()],
             late_price: None,
         };
         self.ctx.save_step(&setup, book.version, &step).await?;
-        self.start(&step.copies);
-        Ok(true)
+        Ok(Given::Done(Some(Box::new(exit))))
     }
 }
