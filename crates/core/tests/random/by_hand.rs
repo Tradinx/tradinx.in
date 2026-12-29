@@ -234,7 +234,7 @@ impl World {
     fn put_aside(&mut self, at: Place, is_all: bool) -> Checked {
         let whose = match is_all {
             true => Whose::All,
-            false => Whose::NotOfTheLead,
+            false => Whose::AtLeast(0),
         };
         let is_on_its_way = self.line.iter().any(|copy| place(copy) == at);
         let put = put_aside(&self.book, &account(at.0), &key(at.1), whose);

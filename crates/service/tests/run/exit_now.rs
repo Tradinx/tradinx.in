@@ -185,6 +185,43 @@ async fn no_more_goes_than_the_account_holds() {
     }
 }
 
+/// An entry fills after the follower has stopped. The lead still holds its own, and
+/// the alert names those units all the same.
+#[tokio::test]
+async fn units_that_filled_late_go_and_are_not_named_again() {
+    let (house, service) = House::holding("now_late", &["F1"], 75).await;
+    let state = OrderState::Unknown;
+    house.fake().script(Behaviour::UnknownSlice { state });
+    house.lead(Side::Buy, 75);
+    house
+        .until("the entry was not sent", || async {
+            house.orders_of("F1").len() == 2
+        })
+        .await;
+    house
+        .change_setup(|setup| setup.followers[0].state = FollowerState::Stopped)
+        .await;
+    let is_over = || async { house.open_copies().await.is_empty() };
+    house.pass_until("the entry is not given up", is_over).await;
+    let tag = house.orders_of("F1")[1].order_tag.clone();
+    house.fake().settle(&tag, Settlement::Filled);
+    let is_told = || async { house.alert(AlertKind::LateFillNotExited).await.is_some() };
+    house.pass_until("nobody is told", is_told).await;
+    let told = house.until_alert(AlertKind::LateFillNotExited).await.alert;
+    assert_eq!((told.units, house.position("F1")), (Some(75), 150));
+
+    let answer = pressed(&house, &service).await;
+
+    assert_eq!(units(&answer), Some(75));
+    until_position(&house, 75).await;
+    all_is_over(&house, 75, 75).await;
+    assert!(house.alert(AlertKind::LateFillNotExited).await.is_none());
+    assert_eq!(
+        pressed(&house, &service).await,
+        Err(ExitNowError::NothingOpen)
+    );
+}
+
 /// It waits for the user again, whatever asks for exits.
 #[tokio::test]
 async fn one_that_fails_is_not_tried_again_by_itself() {

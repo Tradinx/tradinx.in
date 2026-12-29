@@ -82,7 +82,7 @@ impl Book {
 
 /// The row with its shares, each made smaller by the same part when they are
 /// more than `most` together.
-fn with_shares_within(row: &Held, most: Decimal) -> Held {
+pub(crate) fn with_shares_within(row: &Held, most: Decimal) -> Held {
     let sum = shares_sum(row);
     if sum <= most && !most.is_zero() {
         return row.clone();

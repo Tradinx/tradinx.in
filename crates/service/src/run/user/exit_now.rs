@@ -16,6 +16,7 @@ use super::super::market::market_now;
 use super::begin::NotReady;
 use super::conflicts::Conflicts;
 use super::state::UserLoop;
+use crate::alerts::{Alert, AlertKind};
 use crate::store::StoreError;
 
 /// The exit is on its way. What becomes of it is told later: it ends the alert, or
@@ -120,7 +121,8 @@ impl UserLoop {
             return Ok(Err(ExitNowError::NothingOpen));
         };
         let place = (&request.account, &request.key);
-        let (after, exit) = match self.exit_of(&setup, &book, place, Whose::NotOfTheLead) {
+        let named = self.named_as_open(&setup.id, place).await?;
+        let (after, exit) = match self.exit_of(&setup, &book, place, Whose::AtLeast(named)) {
             Ok(exit) => exit,
             Err(why) => return Ok(Err(why)),
         };
@@ -145,6 +147,26 @@ impl UserLoop {
         self.ctx.save_step(&setup, book.version, &step).await?;
         self.start(&step.copies);
         Ok(Ok(asked))
+    }
+
+    /// The units of the alert that offers this. It changes only with the book.
+    async fn named_as_open(
+        &self,
+        setup_id: &str,
+        (account, key): (&AccountId, &PositionKey),
+    ) -> Result<i64, StoreError> {
+        let open = self.ctx.store.open_alerts(&self.ctx.user).await?;
+        let is_meant = |alert: &Alert| {
+            matches!(
+                alert.kind,
+                AlertKind::ExitNeeded | AlertKind::LateFillNotExited
+            ) && alert.setup_id.as_deref() == Some(setup_id)
+                && alert.account.as_ref() == Some(account)
+                && alert.key.as_ref() == Some(key)
+        };
+        let mut open = open.iter().map(|row| &row.alert);
+        let named = open.find(|alert| is_meant(alert));
+        Ok(named.and_then(|alert| alert.units).unwrap_or(0))
     }
 
     /// An exit that cannot be sent now would only fail.

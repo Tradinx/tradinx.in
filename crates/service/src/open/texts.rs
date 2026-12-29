@@ -102,6 +102,7 @@ impl Place<'_> {
             | Cause::HeldBack
             | Cause::Stopped
             | Cause::NoExit
+            | Cause::Asked
             | Cause::StillHeld(_) => AlertKind::ExitNeeded,
         };
         let text = match &cause {
@@ -109,9 +110,9 @@ impl Place<'_> {
             Cause::Failed(why) if is_all => failed_by_hand(&open, why),
             // Nothing exits the others either.
             Cause::Failed(why) if !self.is_copying => failed_at_last(&open, why, words),
-            Cause::NoExit | Cause::StillHeld(_) if is_all => only_by_hand(&open),
+            Cause::NoExit | Cause::Asked | Cause::StillHeld(_) if is_all => only_by_hand(&open),
             Cause::Failed(why) => failed(&open, why, words) + &some_by_hand(left.by_hand),
-            Cause::NoExit | Cause::StillHeld(_) => {
+            Cause::NoExit | Cause::Asked | Cause::StillHeld(_) => {
                 no_exit(&open, words) + &some_by_hand(left.by_hand)
             }
             Cause::Stopped => stopped(&open, words),

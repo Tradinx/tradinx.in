@@ -148,9 +148,13 @@ fn of_place(
     let doubted: i64 = units.in_doubt.iter().map(|(_, units)| *units).sum();
     let copied = copied_units(book, place.account, place.key).abs();
     let most = copied - doubted - units.exiting;
+    // All that was named goes with the exit that the user has just asked for.
+    let is_asked = news.is_some_and(|news| *news.cause == Cause::Asked);
     let causes = (
         news.map(|news| news.cause),
-        named.and_then(|named| named.cause.as_ref().zip(named.units)),
+        named
+            .filter(|_| !is_asked)
+            .and_then(|named| named.cause.as_ref().zip(named.units)),
     );
     let is_copying = setup.is_some_and(|setup| setup.is_copying(place.account));
     let place = Place {

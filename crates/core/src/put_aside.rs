@@ -7,6 +7,7 @@ use rust_decimal::Decimal;
 use crate::book::{Book, Held};
 use crate::by_hand::NotYet;
 use crate::doubt::InDoubt;
+use crate::gone::with_shares_within;
 use crate::held::{shares_of_the_lead, without_shares};
 use crate::lot_due::is_of;
 use crate::open::{open_by_hand, open_units};
@@ -15,8 +16,10 @@ use crate::types::{AccountId, PositionKey};
 /// Which units the user wants to exit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Whose {
-    /// Those that the lead does not hold any more.
-    NotOfTheLead,
+    /// Those that the lead does not hold any more, and at least so many: units that
+    /// filled after the follower had stopped are named to the user also while the lead
+    /// still holds its own.
+    AtLeast(i64),
     /// Those of the lead too. The follower goes on without them.
     All,
 }
@@ -44,16 +47,24 @@ pub fn put_aside(
     let Some(row) = row else {
         return Ok(book.clone());
     };
+    let doubted = book.in_doubt.iter().filter(|lost| is_of(lost, row));
+    let doubted: i64 = doubted.map(|lost| lost.units).sum();
+    let free = row.units.abs() - doubted;
     Ok(match whose {
-        Whose::NotOfTheLead => {
+        Whose::AtLeast(most) => {
             let by_hand = open_by_hand(book, account, key).left;
             let units = open_units(book, None, account, key).left - by_hand;
-            book.with_aside(&without_free_lot(book, &without_missed(row)), units)
+            let left = without_free_lot(book, &without_missed(row));
+            let more = (most - by_hand).min(free) - units;
+            if more <= 0 {
+                return Ok(book.with_aside(&left, units));
+            }
+            let units = units + more;
+            let left = with_shares_within(&left, Decimal::from(row.units.abs() - units));
+            book.with_aside(&left, units)
         }
         Whose::All => {
-            let doubted = book.in_doubt.iter().filter(|lost| is_of(lost, row));
-            let doubted: i64 = doubted.map(|lost| lost.units).sum();
-            let units = row.units.abs() - doubted;
+            let units = free;
             let left = without_free_lot(book, &without_shares(row));
             book.with_all_doubt_due(row).with_aside(&left, units)
         }

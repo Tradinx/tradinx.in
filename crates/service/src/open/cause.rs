@@ -17,6 +17,9 @@ pub enum Cause {
     /// So many units have filled after their entry was given up, and the
     /// follower had stopped by then.
     Late(i64),
+    /// The user has asked for the exit of all that was named. It is only news, and in
+    /// no alert.
+    Asked,
     /// Only of `LeftBehind`. So many of the units were not to be exited yet,
     /// because the lead still held its own when the book ended.
     StillHeld(i64),

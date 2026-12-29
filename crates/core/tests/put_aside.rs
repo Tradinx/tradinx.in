@@ -11,6 +11,8 @@ use tradinx_core::{
 };
 use Side::{Buy, Sell};
 
+const NOT_OF_THE_LEAD: Whose = Whose::AtLeast(0);
+
 fn aside(book: &Book, whose: Whose) -> Book {
     put_aside(book, &account("F"), &i1(), whose).expect("nothing is on its way")
 }
@@ -37,7 +39,7 @@ fn units_without_an_exit_go_and_those_of_the_lead_stay() {
     let before = missed_four();
     assert_eq!((parts(&before), left(&before)), ((10, 0), 4));
 
-    let book = aside(&before, Whose::NotOfTheLead);
+    let book = aside(&before, NOT_OF_THE_LEAD);
 
     assert_eq!((parts(&book), left(&book)), ((6, 4), 4));
     let (book, exit) = pressed(&book, "now");
@@ -51,6 +53,25 @@ fn units_without_an_exit_go_and_those_of_the_lead_stay() {
     assert_eq!(parts(&run(&book, &one_to_one(), &all)), (0, 0));
 }
 
+/// They filled after F had stopped, and the lead still holds its own.
+#[test]
+fn units_that_were_named_go_although_the_lead_holds_them() {
+    assert_eq!(left(&both_hold()), 0);
+
+    let book = aside(&both_hold(), Whose::AtLeast(4));
+
+    assert_eq!((parts(&book), left(&book)), ((6, 4), 4));
+    // They are among those that are named, and none goes twice.
+    let missed = aside(&missed_four(), Whose::AtLeast(4));
+    assert_eq!((parts(&missed), left(&missed)), ((6, 4), 4));
+    assert_eq!(aside(&book, Whose::AtLeast(4)), book);
+    // What is left is exited with the lead's own, and never more.
+    let half = [ended(order("B", Sell, 5))];
+    assert_eq!(parts(&run(&book, &one_to_one(), &half)), (3, 4));
+    let all = aside(&both_hold(), Whose::AtLeast(99));
+    assert_eq!(parts(&all), (0, 10));
+}
+
 /// Otherwise the next login would sell them once more.
 #[test]
 fn an_exit_that_failed_goes_by_hand_and_no_rule_has_it_any_more() {
@@ -58,7 +79,7 @@ fn an_exit_that_failed_goes_by_hand_and_no_rule_has_it_any_more() {
     let failed = on_exit_failed(&step.book, &step.copies[0]);
     assert!(matches!(asked(&failed), CatchUp::Exit(_)));
 
-    let book = aside(&failed, Whose::NotOfTheLead);
+    let book = aside(&failed, NOT_OF_THE_LEAD);
 
     assert_eq!(parts(&book), (0, 10));
     let (given, exit) = pressed(&book, "now");
@@ -89,7 +110,7 @@ fn what_may_be_sold_already_stays_where_it_is() {
     };
     let lost = on_exit_unknown(&book, &exit);
     let doubted = open(&lost, &one_to_one()).in_doubt;
-    for whose in [Whose::NotOfTheLead, Whose::All] {
+    for whose in [NOT_OF_THE_LEAD, Whose::All] {
         let book = aside(&lost, whose);
         let open = open_units(&book, None, &account("F"), &i1());
         assert_eq!(open.in_doubt, doubted, "{whose:?}");
@@ -106,7 +127,7 @@ fn it_is_refused_while_an_order_is_on_its_way() {
     let entering = step(&both_hold(), &one_to_one(), &ended(order("B", Buy, 4))).book;
     let by_hand = pressed(&taken(&both_hold(), 4), "now").0;
     for book in [exiting, entering, by_hand] {
-        for whose in [Whose::NotOfTheLead, Whose::All] {
+        for whose in [NOT_OF_THE_LEAD, Whose::All] {
             let refused = put_aside(&book, &account("F"), &i1(), whose);
             assert_eq!(refused, Err(NotYet::OnItsWay));
             // Another account or contract has nothing to do with it.
@@ -154,10 +175,10 @@ fn a_halt_grows_from_a_stop_to_off() {
 
 #[test]
 fn an_exit_in_doubt_by_hand_stays_in_doubt() {
-    let (book, exit) = pressed(&aside(&missed_four(), Whose::NotOfTheLead), "now");
+    let (book, exit) = pressed(&aside(&missed_four(), NOT_OF_THE_LEAD), "now");
     let lost = on_exit_unknown(&book, &exit);
 
-    let again = aside(&lost, Whose::NotOfTheLead);
+    let again = aside(&lost, NOT_OF_THE_LEAD);
 
     assert_eq!(again, lost);
     let press = tradinx_core::exit_by_hand(&again, &account("F"), &i1(), "x", now());
