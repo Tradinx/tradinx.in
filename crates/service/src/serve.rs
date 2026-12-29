@@ -24,6 +24,9 @@ use crate::run::{Notice, Runner, RunnerParts, Timings};
 use crate::store::Store;
 use crate::tokens::Tokens;
 
+/// The parts that can break off.
+const WEB: &str = "the web server";
+const COPYING: &str = "the copying";
 /// For the web requests that have begun. The end of a login asks Cirrus twice, for
 /// at most 10 seconds each.
 const WEB_STOP: Duration = Duration::from_secs(25);
@@ -40,6 +43,8 @@ pub enum ServeError {
     DatabaseAddress,
     Key,
     Https,
+    /// A part of it ended by itself, so all of it ends. Docker starts it again.
+    Broken(&'static str),
 }
 
 impl fmt::Display for ServeError {
@@ -55,6 +60,7 @@ impl fmt::Display for ServeError {
                 write!(f, "TRADINX_MONGODB_URI is no address of a MongoDB.")
             }
             ServeError::Key => write!(f, "TRADINX_TOKEN_KEY is not valid."),
+            ServeError::Broken(part) => write!(f, "The service has ended: {part} broke off."),
             ServeError::Https => write!(
                 f,
                 "The certificates of this computer cannot be read, so Cirrus cannot be reached."
@@ -95,7 +101,7 @@ pub async fn serve(config: Config, stop: CancellationToken) -> Result<(), ServeE
         let service = Service::new(&config, store)?;
         // Nobody else sets it.
         let _ = desk.set(service.desk(&config));
-        service.run(listener, &stop, control_stop.clone()).await;
+        service.run(listener, &stop, control_stop.clone()).await?;
     }
     control_stop.cancel();
     if timeout(CONTROL_STOP, commands).await.is_err() {
@@ -197,28 +203,39 @@ impl Service {
         listener: TcpListener,
         stop: &CancellationToken,
         control_stop: CancellationToken,
-    ) {
+    ) -> Result<(), ServeError> {
         let runner_stop = CancellationToken::new();
         let (runner, copying_stop) = (self.runner.clone(), runner_stop.clone());
-        let copying = tokio::spawn(async move { runner.run_all(copying_stop).await });
+        let mut copying = tokio::spawn(async move { runner.run_all(copying_stop).await });
         let telling = tokio::spawn(log_notices(self.notices));
         let web = web::serve(listener, self.login, self.runner, stop.clone());
         let mut web = tokio::spawn(web);
-        tokio::select! {
-            () = stop.cancelled() => tracing::info!("the service is asked to stop"),
-            _ = &mut web => tracing::error!("the web server has ended, so the service stops"),
+        // The web server ends at a stop too, so the stop is looked at first.
+        let broken = tokio::select! {
+            biased;
+            () = stop.cancelled() => None,
+            _ = &mut web => Some(WEB),
+            _ = &mut copying => Some(COPYING),
+        };
+        if broken.is_none() {
+            tracing::info!("the service is asked to stop");
         }
         control_stop.cancel();
-        if !web.is_finished() && timeout(WEB_STOP, web).await.is_err() {
+        // One that has ended must not be waited for again.
+        if broken.is_none() && timeout(WEB_STOP, web).await.is_err() {
             tracing::warn!("the stop did not wait for all web requests");
         }
         runner_stop.cancel();
-        if copying.await.is_err() {
-            tracing::error!("the copying broke off");
-        }
+        // Whatever broke, the lease is given up when that is still possible.
+        let is_whole = broken == Some(COPYING) || copying.await.is_ok();
         telling.abort();
         if let Some(recorder) = self.parts.recorder {
             recorder.stop();
+        }
+        match broken {
+            Some(part) => Err(ServeError::Broken(part)),
+            None if !is_whole => Err(ServeError::Broken(COPYING)),
+            None => Ok(()),
         }
     }
 }

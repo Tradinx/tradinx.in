@@ -8,6 +8,7 @@ use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use tokio::runtime::Runtime;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio_util::sync::CancellationToken;
 use tradinx::config::{control_socket, variable, Config};
@@ -19,8 +20,21 @@ use args::{parse, Command, HELP};
 const HEALTH_LIMIT: Duration = Duration::from_secs(3);
 
 /// 0 only when it worked, and 2 when the command was not understood.
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    let runtime = match Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("The program cannot start: {error}.");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = runtime.block_on(run());
+    // A question for an address on the network can hang long after the stop.
+    runtime.shutdown_background();
+    code
+}
+
+async fn run() -> ExitCode {
     // One that is no text fits to nothing, and is refused like any other.
     let args = std::env::args_os().skip(1);
     let args = args.map(|arg| arg.to_string_lossy().into_owned());
