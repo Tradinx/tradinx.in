@@ -67,6 +67,7 @@ impl From<ChangeError> for Refusal {
             ChangeError::NotFound => Reason::NotFound,
             ChangeError::HoldsCopied(_) => Reason::HoldsCopied,
             ChangeError::NotOff => Reason::NotOff,
+            ChangeError::Changed => Reason::Changed,
             ChangeError::OtherLead(_) | ChangeError::Store(StoreError::OtherLead) => {
                 Reason::OtherLead
             }

@@ -55,10 +55,11 @@ pub(super) enum Request {
     Apply(Apply),
 }
 
-pub(super) use access_back::{held_places, waiting_places};
+pub(crate) use access_back::Place;
+pub(super) use access_back::{held_places, lot_size, waiting_places};
 pub use begin::NotReady;
 pub use changing::{Applied, ChangeError, TurnedOff};
-pub(super) use changing::{Apply, TurnOff};
+pub(super) use changing::{Apply, How, TurnOff};
 pub(super) use deleting::Deletion;
 pub use deleting::{DeleteError, Deleted};
 pub(super) use state::{Source, UserLoop};

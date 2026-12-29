@@ -3,8 +3,9 @@
 
 use tradinx_core::Setup;
 
-use super::user::{Applied, Apply, ChangeError, Request, TurnOff, TurnedOff};
-use super::Runner;
+use super::user::{Applied, Apply, ChangeError, How, Request, TurnOff, TurnedOff};
+use super::{Now, Runner};
+use crate::store::SavedSetup;
 
 impl Runner {
     /// Ends copying for a setup, with the exits too. One that is off already
@@ -40,9 +41,48 @@ impl Runner {
     /// turned on or off by this, and a follower that is paused or stopped stays
     /// so. While it is on, only sizes and limits can change.
     pub async fn apply(&self, user: &str, wanted: &Setup) -> Result<Applied, ChangeError> {
+        self.save(user, wanted, (How::Either, None)).await
+    }
+
+    /// The same for a setup that must not be there yet.
+    pub(crate) async fn create(
+        &self,
+        user: &str,
+        wanted: &Setup,
+        name: &str,
+    ) -> Result<Applied, ChangeError> {
+        self.save(user, wanted, (How::Create, Some(name))).await
+    }
+
+    /// The same for one that must still be as the user has seen it.
+    pub(crate) async fn change(
+        &self,
+        user: &str,
+        (seen, wanted): (SavedSetup, &Setup),
+        name: &str,
+    ) -> Result<Applied, ChangeError> {
+        self.save(user, wanted, (How::Change(Box::new(seen)), Some(name)))
+            .await
+    }
+
+    /// What the task of the user knows and nothing saves. Nothing is known while
+    /// nobody is in charge.
+    pub(crate) fn shown(&self, user: &str) -> Now {
+        let term = self.term();
+        term.and_then(|term| term.shown(user)).unwrap_or_default()
+    }
+
+    async fn save(
+        &self,
+        user: &str,
+        wanted: &Setup,
+        (how, name): (How, Option<&str>),
+    ) -> Result<Applied, ChangeError> {
         let request = |answer| {
             Request::Apply(Apply {
                 wanted: wanted.clone(),
+                name: name.map(String::from),
+                how: how.clone(),
                 answer,
             })
         };

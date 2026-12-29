@@ -72,6 +72,7 @@ impl UserLoop {
     fn not_ready(&mut self) {
         self.is_ready.store(false, Ordering::SeqCst);
         self.heard.clear();
+        self.ctx.shown.not_ready();
         forget_all_positions(&self.ctx);
     }
 

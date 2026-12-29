@@ -7,8 +7,7 @@ use serde::{Deserialize, Serialize};
 use tradinx_core::{AccountId, Book, Copy, ExitTry, Exiting, Held, InDoubt, PositionKey, Side};
 
 use super::exits::is_part_unknown;
-use super::user::{held_places, waiting_places};
-use crate::open::units_at;
+use super::user::{held_places, lot_size, waiting_places, Place};
 use crate::store::{Store, StoreError};
 
 /// An exit can end between the two reads. After so many of them its units are named
@@ -40,6 +39,40 @@ pub struct LeftOpen {
     pub waiting: Vec<String>,
     /// True when it could not be read, so there may be others.
     pub is_unknown: bool,
+}
+
+/// The same as data.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LeftPlaces {
+    pub open: Vec<Place>,
+    pub leaving: Vec<Place>,
+    pub waiting: Vec<Place>,
+    pub is_unknown: bool,
+}
+
+impl LeftPlaces {
+    pub fn unknown() -> LeftPlaces {
+        LeftPlaces {
+            is_unknown: true,
+            ..LeftPlaces::default()
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == LeftPlaces::default()
+    }
+}
+
+impl From<LeftPlaces> for LeftOpen {
+    fn from(places: LeftPlaces) -> LeftOpen {
+        let texts = |places: &[Place]| places.iter().map(Place::text).collect();
+        LeftOpen {
+            open: texts(&places.open),
+            leaving: texts(&places.leaving),
+            waiting: texts(&places.waiting),
+            is_unknown: places.is_unknown,
+        }
+    }
 }
 
 impl LeftOpen {
@@ -93,24 +126,33 @@ impl LeftOpen {
 
 /// An error only when the database does not answer.
 pub async fn left_open(store: &Store, user: &str, setup_id: &str) -> Result<LeftOpen, StoreError> {
+    Ok(left_places(store, user, setup_id).await?.into())
+}
+
+/// The same as data.
+pub(crate) async fn left_places(
+    store: &Store,
+    user: &str,
+    setup_id: &str,
+) -> Result<LeftPlaces, StoreError> {
     match read(store, user, setup_id).await {
         Err(error @ (StoreError::Unavailable | StoreError::LeaseLost)) => Err(error),
         Err(error) => {
             tracing::error!(setup_id, %error, "nobody can say what is open");
-            Ok(LeftOpen::unknown())
+            Ok(LeftPlaces::unknown())
         }
         found => found,
     }
 }
 
-async fn read(store: &Store, user: &str, setup_id: &str) -> Result<LeftOpen, StoreError> {
+async fn read(store: &Store, user: &str, setup_id: &str) -> Result<LeftPlaces, StoreError> {
     let mut reads = 0;
     loop {
         reads += 1;
         // In this order: an exit that waits in the second read had not left by the
         // first one.
         let Some(book) = store.book(user, setup_id).await? else {
-            return Ok(LeftOpen::default());
+            return Ok(LeftPlaces::default());
         };
         let copies = match book.exiting.is_empty() {
             true => Vec::new(),
@@ -134,7 +176,13 @@ struct MayBeGone<'a> {
 }
 
 /// `copies` were read after the book.
-fn of(book: &Book, copies: &[Copy]) -> LeftOpen {
+fn of(book: &Book, copies: &[Copy]) -> LeftPlaces {
+    let place = |account: &AccountId, key: &PositionKey, units| Place {
+        account: account.clone(),
+        key: key.clone(),
+        units,
+        lot_size: lot_size(book, account, key),
+    };
     let only_waits = |exit: &&Exiting| {
         let copy = copies.iter().find(|copy| copy.id == exit.copy_id);
         copy.is_some_and(|copy| !has_left(copy))
@@ -151,7 +199,7 @@ fn of(book: &Book, copies: &[Copy]) -> LeftOpen {
     let doubts = book.in_doubt.iter();
     let doubted = doubts
         .clone()
-        .map(|row| units_at(&row.account, &row.key, -row.units * row.side.sign()));
+        .map(|row| place(&row.account, &row.key, -row.units * row.side.sign()));
     let known = Book {
         in_doubt: Vec::new(),
         ..book.clone()
@@ -162,10 +210,10 @@ fn of(book: &Book, copies: &[Copy]) -> LeftOpen {
     );
     let (rest, leaving) = left.fold(start, |(rest, named), gone| {
         let (rest, units) = without(&rest, &gone);
-        let text = (units != 0).then(|| units_at(gone.account, gone.key, units));
-        (rest, named.into_iter().chain(text).collect())
+        let left = (units != 0).then(|| place(gone.account, gone.key, units));
+        (rest, named.into_iter().chain(left).collect())
     });
-    LeftOpen {
+    LeftPlaces {
         open: held_places(&rest),
         leaving,
         waiting: waiting_places(book),

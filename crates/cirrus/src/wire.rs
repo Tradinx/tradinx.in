@@ -307,6 +307,9 @@ pub struct PartResult {
 pub struct Profile {
     /// Never changes, unlike the email address.
     pub username: String,
+    /// Only to be shown.
+    #[serde(default)]
+    pub email: Option<String>,
 }
 
 /// Where a user logs in and where tokens are given out.

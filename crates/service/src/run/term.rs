@@ -11,6 +11,7 @@ use super::again::Restarts;
 use super::broken::why;
 use super::failures::{has_failed, Failures};
 use super::removed::Removed;
+use super::shown::{Now, Shown};
 use super::user::{Request, Source, UserLoop};
 use super::{Ctx, Parts};
 
@@ -27,6 +28,8 @@ pub struct Term {
     failures: Mutex<Vec<Failures>>,
     /// What each of them could not turn off.
     removed: Mutex<BTreeMap<String, Removed>>,
+    /// What each of them knows, to be shown.
+    shown: Mutex<BTreeMap<String, Shown>>,
     tasks: TaskTracker,
 }
 
@@ -39,6 +42,7 @@ impl Term {
             users: Mutex::default(),
             failures: Mutex::default(),
             removed: Mutex::default(),
+            shown: Mutex::default(),
             tasks: TaskTracker::new(),
         })
     }
@@ -88,6 +92,11 @@ impl Term {
             .is_some_and(|row| row.is_not_off(setup_id))
     }
 
+    pub fn shown(&self, user: &str) -> Option<Now> {
+        let shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        shown.get(user).map(Shown::now)
+    }
+
     /// However the task of a user ends, it starts again, and nobody else notices
     /// it. What the user's feed has said and what is under way is kept: there is
     /// one context for the whole term.
@@ -95,10 +104,16 @@ impl Term {
         let ctx = Ctx::for_user(&self.parts, user);
         self.failures().push(ctx.failures.clone());
         self.removed().insert(user.to_string(), ctx.removed.clone());
+        self.shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(user.to_string(), ctx.shown.clone());
         let (mut restarts, mut requests) = (Restarts::new(&ctx.clock), requests);
         while !self.stop.is_cancelled() {
             let work = UserLoop::new(&ctx, &self.source, &self.stop);
             let ended = tokio::spawn(work.run(requests)).await;
+            // Nobody follows what goes on until it runs again.
+            ctx.shown.not_ready();
             if self.stop.is_cancelled() {
                 return;
             }

@@ -112,6 +112,13 @@ impl Store {
         Ok(())
     }
 
+    /// In all browsers of this user.
+    pub(crate) async fn delete_sessions_of(&self, user: &str) -> Result<(), StoreError> {
+        let rows = self.sessions();
+        limited(async { rows.delete_many(doc! { "user": user }).await }).await?;
+        Ok(())
+    }
+
     fn logins(&self) -> Collection<LoginRow> {
         self.db.collection(LOGINS)
     }

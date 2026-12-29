@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{doc, Document};
 use mongodb::ClientSession;
-use tradinx_core::{validate, Setup, SetupState};
+use tradinx_core::{validate, Follower, FollowerState, Setup, SetupState};
 
 use crate::alerts::Alert;
 use crate::open::{bare, holds_copied, of_a_start, of_a_stop, started};
@@ -15,12 +15,38 @@ use super::rows::{by_id, AccountRow, BookRow, RowId, SetupRow};
 use super::transaction::{Failure, Work};
 use super::{all, limited, names, Found, Store, StoreError, Unreadable};
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SavedSetup {
+    pub setup: Setup,
+    /// None for a setup from before there were names, and for one of a command.
+    pub name: Option<String>,
+}
+
+impl SavedSetup {
+    /// Only what a user writes: the name, the accounts, the sizes and the limits. Two
+    /// that are the same in it differ at most in what is on, paused or stopped.
+    pub fn as_written(&self) -> SavedSetup {
+        let followers = self.setup.followers.iter().map(|row| Follower {
+            state: FollowerState::On,
+            ..row.clone()
+        });
+        SavedSetup {
+            setup: Setup {
+                state: SetupState::Off,
+                followers: followers.collect(),
+                ..self.setup.clone()
+            },
+            name: self.name.clone(),
+        }
+    }
+}
+
 impl Store {
     /// Checks a new setup against the user's other ones and saves it together
     /// with the list of its accounts. It has to be off: only turning on begins the
     /// book that it needs.
     pub async fn create_setup(&self, user: &str, setup: &Setup) -> Result<(), StoreError> {
-        self.save_setup(user, None, setup).await
+        self.save_setup(user, None, setup, None).await
     }
 
     /// The same for a changed setup. `before` is what the caller read. When the
@@ -36,14 +62,17 @@ impl Store {
         before: &Setup,
         after: &Setup,
     ) -> Result<(), StoreError> {
-        self.save_setup(user, Some(before), after).await
+        self.save_setup(user, Some(before), after, None).await
     }
 
-    async fn save_setup(
+    /// Creates it when there is no `before`, and otherwise changes it. Without a name
+    /// it keeps the one that it has.
+    pub(crate) async fn save_setup(
         &self,
         user: &str,
         before: Option<&Setup>,
         after: &Setup,
+        name: Option<&str>,
     ) -> Result<(), StoreError> {
         if after.user != user {
             return Err(StoreError::OtherUser);
@@ -52,9 +81,42 @@ impl Store {
             user,
             before,
             after,
+            name,
             write: ObjectId::new(),
         };
         self.transact(None, &work).await
+    }
+
+    /// The setup and its name, read together.
+    pub(crate) async fn saved_setup(
+        &self,
+        user: &str,
+        setup_id: &str,
+    ) -> Result<Option<SavedSetup>, StoreError> {
+        let setups = self.setup_rows();
+        let find = setups.find_one(by_id(user, setup_id));
+        let row = limited(async { find.await }).await?;
+        Ok(row.map(|row| SavedSetup {
+            setup: row.setup,
+            name: row.name,
+        }))
+    }
+
+    /// The names that the setups of a user have, by ID, also of those that cannot be
+    /// read otherwise.
+    pub(crate) async fn setup_names(
+        &self,
+        user: &str,
+    ) -> Result<BTreeMap<String, String>, StoreError> {
+        let rows = self.setup_rows().clone_with_type::<Document>();
+        let find = rows.find(doc! { "user": user });
+        let find = find.projection(doc! { "setup_id": 1, "name": 1 });
+        let rows = limited(async { all(find.await?).await }).await?;
+        let text = |row: &Document, name: &str| row.get_str(name).ok().map(String::from);
+        let names = rows
+            .iter()
+            .filter_map(|row| text(row, "setup_id").zip(text(row, "name")));
+        Ok(names.collect())
     }
 
     pub async fn setups(&self, user: &str) -> Result<Vec<Setup>, StoreError> {
@@ -181,6 +243,8 @@ struct SaveSetup<'a> {
     /// None for a new setup.
     before: Option<&'a Setup>,
     after: &'a Setup,
+    /// None keeps the saved one.
+    name: Option<&'a str>,
     write: ObjectId,
 }
 
@@ -269,13 +333,15 @@ impl SaveSetup<'_> {
         Ok(validate(self.after, &others).map_err(StoreError::Invalid)?)
     }
 
-    fn row(&self) -> SetupRow {
+    fn row(&self, saved: Option<SetupRow>) -> SetupRow {
+        let name = self.name.map(String::from);
         SetupRow {
             id: RowId::new(self.user, &self.after.id),
             user: self.user.to_string(),
             setup_id: self.after.id.clone(),
             state: self.after.state.clone(),
             write: self.write,
+            name: name.or_else(|| saved?.name),
             setup: self.after.clone(),
         }
     }
@@ -322,7 +388,7 @@ impl Work for SaveSetup<'_> {
         self.check_book(store, session).await?;
         self.check_accounts(store, session).await?;
         let setups = store.setup_rows();
-        let replace = setups.replace_one(by_id(user, id), self.row());
+        let replace = setups.replace_one(by_id(user, id), self.row(saved));
         replace.upsert(true).session(&mut *session).await?;
         let saved = store.alerts_about_units(user, id, session).await?;
         let open = bare(&saved);

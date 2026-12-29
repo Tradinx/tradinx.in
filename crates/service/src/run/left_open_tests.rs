@@ -44,7 +44,7 @@ fn book(units: i64, exiting: i64) -> Book {
 }
 
 fn named(book: &Book, copies: &[Copy]) -> (Vec<String>, Vec<String>) {
-    let found = of(book, copies);
+    let found = LeftOpen::from(of(book, copies));
     let short = |texts: Vec<String>| {
         let texts = texts.into_iter();
         let texts = texts.map(|text| text.replace(" of I1 in account F", ""));
@@ -173,7 +173,7 @@ fn units_that_are_not_there_yet_are_named_apart() {
         waiting: vec![row],
         ..open
     };
-    let found = of(&book, &[]);
+    let found = LeftOpen::from(of(&book, &[]));
     assert!(found.open.len() == 1 && found.open[0].starts_with("25 units"));
     assert!(found.waiting.len() == 1 && found.waiting[0].starts_with("50 units"));
     assert!(found.leaving.is_empty());

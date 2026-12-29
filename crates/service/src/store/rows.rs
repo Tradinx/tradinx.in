@@ -156,6 +156,10 @@ pub(super) struct SetupRow {
     pub setup_id: String,
     pub state: SetupState,
     pub write: ObjectId,
+    /// What the user calls it. Missing in a row from before there were names, and in
+    /// one that a command made. Nothing is copied by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub setup: Setup,
 }
 

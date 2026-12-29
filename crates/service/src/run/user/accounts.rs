@@ -102,6 +102,7 @@ impl UserLoop {
         let Some(views) = views else {
             return Ok(());
         };
+        self.ctx.shown.take_accounts(&views);
         self.tell_left_out(&views).await;
         let refused = self.refused_accounts().await;
         for account in self

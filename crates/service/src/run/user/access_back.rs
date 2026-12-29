@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use tradinx_core::{AccountId, Book, InDoubt, Setup, SetupState};
+use tradinx_core::{AccountId, Book, InDoubt, PositionKey, Setup, SetupState};
 
 use super::lead::Waits;
 use super::state::UserLoop;
@@ -182,35 +182,69 @@ fn name_of(setup_id: &str, lead: Option<&AccountId>) -> String {
 /// doubt stay in the book. An exit without an answer may have sold them, so whoever
 /// sells them once more would sell units of their own.
 fn open_places(book: &Book) -> Vec<String> {
-    let waiting = waiting_places(book).into_iter();
+    let waiting = waiting_places(book).into_iter().map(|place| place.text());
     let waiting = waiting.map(|units| format!("{units} that an open order may still add"));
-    held_places(book).into_iter().chain(waiting).collect()
+    held_and_doubted(book).into_iter().chain(waiting).collect()
+}
+
+/// Copied units of one position.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub account: AccountId,
+    pub key: PositionKey,
+    /// With their sign.
+    pub units: i64,
+    /// None when the book does not know it any more.
+    pub lot_size: Option<i64>,
+}
+
+impl Place {
+    pub fn text(&self) -> String {
+        units_at(&self.account, &self.key, self.units)
+    }
 }
 
 /// Units that an open order of an entry may still add.
-pub(in crate::run) fn waiting_places(book: &Book) -> Vec<String> {
-    let rows = book.waiting.iter();
-    rows.map(|row| units_at(&row.account, &row.key, row.units * row.side.sign()))
-        .collect()
+pub(in crate::run) fn waiting_places(book: &Book) -> Vec<Place> {
+    let rows = book.waiting.iter().map(|row| Place {
+        account: row.account.clone(),
+        key: row.key.clone(),
+        units: row.units * row.side.sign(),
+        lot_size: Some(row.lot_size),
+    });
+    rows.collect()
+}
+
+/// What the book counts as held, also what goes only by hand.
+pub(in crate::run) fn held_places(book: &Book) -> Vec<Place> {
+    let rows = book.held.iter().chain(&book.by_hand);
+    let places: BTreeSet<_> = rows.map(|row| (&row.account, &row.key)).collect();
+    let held = places.into_iter().map(|(account, key)| Place {
+        account: account.clone(),
+        key: key.clone(),
+        units: copied_units(book, account, key),
+        lot_size: lot_size(book, account, key),
+    });
+    held.filter(|place| place.units != 0).collect()
+}
+
+pub(in crate::run) fn lot_size(book: &Book, account: &AccountId, key: &PositionKey) -> Option<i64> {
+    let mut rows = book.held.iter().chain(&book.by_hand);
+    let row = rows.find(|row| (&row.account, &row.key) == (account, key));
+    row.map(|row| row.lot_size)
 }
 
 /// The same as `open_places` without those.
-pub(in crate::run) fn held_places(book: &Book) -> Vec<String> {
-    let rows = book.held.iter().chain(&book.by_hand);
-    let places: BTreeSet<_> = rows.map(|row| (&row.account, &row.key)).collect();
-    let held = places.into_iter().map(|(account, key)| {
-        let units = copied_units(book, account, key);
-        (account, key, units)
-    });
-    let held: Vec<_> = held.filter(|(_, _, units)| *units != 0).collect();
-    let is_held = |doubt: &&InDoubt| {
-        let mut held = held.iter();
-        held.any(|(account, key, _)| (*account, *key) == (&doubt.account, &doubt.key))
+fn held_and_doubted(book: &Book) -> Vec<String> {
+    let held = held_places(book);
+    let is_of = |place: &Place, doubt: &InDoubt| {
+        (&place.account, &place.key) == (&doubt.account, &doubt.key)
     };
-    let named = held.iter().map(|(account, key, units)| {
-        let units = units_at(account, key, *units);
+    let is_held = |doubt: &&InDoubt| held.iter().any(|place| is_of(place, doubt));
+    let named = held.iter().map(|place| {
+        let units = place.text();
         let doubts = book.in_doubt.iter();
-        let of_it = doubts.filter(|doubt| (&doubt.account, &doubt.key) == (*account, *key));
+        let of_it = doubts.filter(|doubt| is_of(place, doubt));
         match of_it.map(|doubt| doubt.units).sum::<i64>() {
             0 => units,
             sold => format!("{units}, of which {sold} {MAY_BE_GONE}"),
@@ -229,7 +263,7 @@ const MAY_BE_GONE: &str = "may have been exited already";
 
 #[cfg(test)]
 mod tests {
-    use tradinx_core::{InstrumentId, PositionKey, Product, Side, Waiting};
+    use tradinx_core::{InstrumentId, Product, Side, Waiting};
 
     use super::*;
     use crate::samples::held;

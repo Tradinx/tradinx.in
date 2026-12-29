@@ -18,6 +18,7 @@ use super::market::Markets;
 use super::paper::Papers;
 use super::quotes::Quotes;
 use super::removed::Removed;
+use super::shown::Shown;
 use crate::alerts::Alert;
 use crate::clock::Clock;
 use crate::days::Day;
@@ -123,6 +124,7 @@ pub struct Ctx {
     pub(super) lanes: Arc<Lanes>,
     pub(super) failures: Failures,
     pub(super) removed: Removed,
+    pub(super) shown: Shown,
     /// Held while it is decided which request of a fill is the first.
     pub(super) first_request: Arc<Mutex<()>>,
 }
@@ -139,6 +141,7 @@ impl Ctx {
             lanes: Arc::default(),
             failures: Failures::default(),
             removed: Removed::default(),
+            shown: Shown::default(),
             first_request: Arc::default(),
         }
     }

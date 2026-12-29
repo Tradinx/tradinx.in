@@ -177,8 +177,9 @@ pub fn answers() -> Vec<Sample> {
         success("Success_PortfolioResponse", stream_samples::positions),
         success("Success_AmendResult", amend),
         success("Success_PortfolioRefresh", |_| Refreshing { requested: 1 }),
-        success("Success_UserProfile", |_| Profile {
+        success("Success_UserProfile", |full| Profile {
             username: "x".into(),
+            email: full.then(|| "x".into()),
         }),
         [failure(true), failure(false)],
         login_answers(),

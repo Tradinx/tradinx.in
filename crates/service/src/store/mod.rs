@@ -4,6 +4,7 @@
 
 mod alerts;
 mod books;
+mod browse;
 mod connections;
 mod copies;
 mod days;
@@ -34,7 +35,9 @@ use mongodb::{Client, Collection, Cursor, Database, IndexModel};
 use serde::de::DeserializeOwned;
 use tradinx_core::Secret;
 
+pub(crate) use alerts::ShownAlert;
 pub use books::{Begun, UserBook};
+pub(crate) use browse::{Asked, OfTheLead, Page, Place};
 pub(crate) use connections::{Connection, Marks, SealedTokens};
 pub use copies::CopyChange;
 pub use deleting::LastDays;
@@ -42,6 +45,7 @@ pub use error::StoreError;
 pub use found::{Found, Unreadable};
 pub use lease::{Lease, LEASE_LOST_AFTER, LEASE_RENEW_EVERY};
 pub(crate) use logins::LoginRow;
+pub(crate) use setups::SavedSetup;
 pub use steps::Saved;
 
 use alerts::AlertRow;
@@ -136,6 +140,7 @@ impl Store {
         self.copies().create_index(open).await?;
         for field in [
             "copy.client_tag",
+            "copy.follower",
             "copy.fill_id",
             "copy.tries.order_tags",
             "copy.tries.order_ids",

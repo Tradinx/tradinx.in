@@ -118,6 +118,8 @@ pub enum Reason {
     HoldsCopied,
     BadSetup,
     OtherLead,
+    /// Somebody else has changed it since it was read.
+    Changed,
     /// Nobody can say whether it was done.
     NoAnswerInTime,
     Failed,

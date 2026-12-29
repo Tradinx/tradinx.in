@@ -16,6 +16,7 @@ use tradinx_core::{
 };
 
 use super::super::quotes::Prices;
+use super::super::shown::Followed;
 use super::kept_prices::Keeping;
 use super::lead_position::Differs;
 use super::state::UserLoop;
@@ -126,6 +127,7 @@ impl UserLoop {
             let looked = self.look_at_book(setup, &alerts, today).await;
             self.unless_lost(&setup.id, looked)?;
         }
+        self.show(&setups.rows, today).await?;
         self.look_at_leads(&setups, &alerts, today).await
     }
 
@@ -359,6 +361,47 @@ impl UserLoop {
         }
         let store = &self.ctx.store;
         store.change_setup(&self.ctx.user, setup, &after).await
+    }
+}
+
+impl UserLoop {
+    /// Tells whoever shows it what is known now. An account of which something is not
+    /// known has no result at all.
+    async fn show(&mut self, setups: &[Setup], today: NaiveDate) -> Result<(), StoreError> {
+        let days = self.days_of(today).await?;
+        let results = setups.iter().flat_map(|setup| {
+            let known = self.known_results(setup, (today, &days)).into_iter();
+            known.map(|(account, result)| ((setup.id.clone(), account), result))
+        });
+        let on = setups.iter().filter(|setup| setup.state != SetupState::Off);
+        let followers = on.flat_map(|setup| &setup.followers);
+        let away = followers
+            .map(|row| &row.account)
+            .filter(|id| !self.is_logged_in(id));
+        self.ctx.shown.follows(Followed {
+            heard: self.heard.clone(),
+            not_logged_in: away.cloned().collect(),
+            results: results.collect(),
+        });
+        Ok(())
+    }
+
+    fn known_results(
+        &self,
+        setup: &Setup,
+        (today, days): (NaiveDate, &Days),
+    ) -> BTreeMap<AccountId, Decimal> {
+        if self.is_failing(&setup.id) {
+            return BTreeMap::new();
+        }
+        let none_yet = || Book::begin(&setup.id, &[], &[]);
+        let book = self.daily.book(&setup.id).cloned().unwrap_or_else(none_yet);
+        let book = book_of_today(&book, &contracts_of(&self.ctx, &book), today);
+        let unknown = without_price(&book, &self.ctx.quotes.last(), today);
+        let results = self.day_results(setup, &book, (today, days)).into_iter();
+        results
+            .filter(|(id, _)| !unknown.contains(id) && !days.is_unreadable(id))
+            .collect()
     }
 }
 

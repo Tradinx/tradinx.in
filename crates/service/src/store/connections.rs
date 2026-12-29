@@ -187,6 +187,14 @@ impl Store {
         Ok(done.matched_count == 1)
     }
 
+    /// The user has taken the login back. Whoever asks for a token then hears that
+    /// the access was removed.
+    pub(crate) async fn delete_connection(&self, user: &str) -> Result<(), StoreError> {
+        let rows = self.connections();
+        limited(async { rows.delete_one(doc! { "_id": user }).await }).await?;
+        Ok(())
+    }
+
     fn connections(&self) -> Collection<Connection> {
         self.db.collection(COLLECTION)
     }

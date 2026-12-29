@@ -10,7 +10,7 @@ use super::super::{left_open, LeftOpen};
 use super::begin::NotReady;
 use super::conflicts::Conflicts;
 use super::state::UserLoop;
-use crate::store::StoreError;
+use crate::store::{SavedSetup, StoreError};
 
 /// The setup is off.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +44,8 @@ pub enum ChangeError {
     NotOff,
     /// Everything that is saved for a setup is about one lead, which is this.
     OtherLead(AccountId),
+    /// It is not what the user has seen any more.
+    Changed,
     Invalid(SetupError),
     Store(StoreError),
 }
@@ -74,6 +76,10 @@ impl fmt::Display for ChangeError {
                  another id.",
                 lead.0
             ),
+            ChangeError::Changed => write!(
+                f,
+                "The setup was changed meanwhile. Look at it as it is now before you change it."
+            ),
             ChangeError::Invalid(error) => error.fmt(f),
             ChangeError::Store(StoreError::OtherLead) => write!(
                 f,
@@ -103,10 +109,24 @@ pub struct TurnOff {
     pub answer: oneshot::Sender<Result<TurnedOff, ChangeError>>,
 }
 
-/// Creates the setup, or changes the one with its ID. Its state and those of its
-/// followers are not looked at.
+/// Whether the setup may be there already.
+#[derive(Clone, Debug, PartialEq)]
+pub enum How {
+    /// It is created, or the one with its ID is changed.
+    Either,
+    /// It must be a new one.
+    Create,
+    /// It must be there, as the user has seen it. What is on, paused or stopped can be
+    /// different by now.
+    Change(Box<SavedSetup>),
+}
+
+/// The state of the setup and those of its followers are not looked at.
 pub struct Apply {
     pub wanted: Setup,
+    /// None keeps the name that it has.
+    pub name: Option<String>,
+    pub how: How,
     pub answer: oneshot::Sender<Result<Applied, ChangeError>>,
 }
 
@@ -203,7 +223,7 @@ impl UserLoop {
         }
         let mut conflicts = Conflicts::default();
         let answer = loop {
-            let answer = self.apply(&request.wanted).await;
+            let answer = self.apply(&request).await;
             if !is_to_repeat(&answer, &mut conflicts).await? {
                 break answer;
             }
@@ -213,24 +233,40 @@ impl UserLoop {
         Ok(())
     }
 
-    async fn apply(&self, wanted: &Setup) -> Result<Applied, ChangeError> {
+    async fn apply(&self, request: &Apply) -> Result<Applied, ChangeError> {
         let (store, user) = (&self.ctx.store, &self.ctx.user);
+        let (wanted, name) = (&request.wanted, request.name.as_deref());
         self.is_saved_as_it_counts(&wanted.id)?;
-        let Some(saved) = store.setup(user, &wanted.id).await? else {
-            store.create_setup(user, &like(None, wanted)).await?;
+        let saved = match request.how {
+            How::Create => None,
+            How::Either | How::Change(_) => store.saved_setup(user, &wanted.id).await?,
+        };
+        let Some(saved) = saved else {
+            if matches!(request.how, How::Change(_)) {
+                return Err(ChangeError::NotFound);
+            }
+            let new = like(None, wanted);
+            store.save_setup(user, None, &new, name).await?;
             return Ok(Applied::Created);
         };
+        if matches!(&request.how, How::Change(seen) if seen.as_written() != saved.as_written()) {
+            return Err(ChangeError::Changed);
+        }
+        let SavedSetup {
+            setup: saved,
+            name: saved_name,
+        } = saved;
         if saved.lead != wanted.lead {
             return Err(ChangeError::OtherLead(saved.lead));
         }
         let after = like(Some(&saved), wanted);
-        if after == saved {
+        if after == saved && (name.is_none() || name == saved_name.as_deref()) {
             return Ok(Applied::Same);
         }
         if saved.state != SetupState::Off && accounts(&saved) != accounts(&after) {
             return Err(ChangeError::NotOff);
         }
-        store.change_setup(user, &saved, &after).await?;
+        store.save_setup(user, Some(&saved), &after, name).await?;
         Ok(Applied::Changed)
     }
 }

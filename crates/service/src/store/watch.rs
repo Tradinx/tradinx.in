@@ -37,5 +37,6 @@ impl Store {
 }
 
 fn newest_first() -> Document {
-    doc! { "user": 1, "created_at": -1, "version": -1, "position": -1 }
+    // The last field, because two setups can have the same version at one moment.
+    doc! { "user": 1, "created_at": -1, "version": -1, "position": -1, "setup_id": -1 }
 }

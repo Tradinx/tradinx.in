@@ -28,12 +28,14 @@ pub async fn take_orders(ctx: &Ctx, account: &AccountId, orders: &[OrderData], i
 pub fn take_positions(ctx: &Ctx, account: &AccountId, rows: &[PositionRow]) {
     ctx.known.take_positions(account, rows);
     ctx.quotes.take(rows, ctx.clock.now());
+    ctx.shown.take_positions(account, rows, ctx.clock.now());
 }
 
 /// Cirrus does not know the positions of this account now. Call it when the feed
 /// says that an account is missing, or that its positions are.
 pub fn forget_positions(ctx: &Ctx, account: &AccountId) {
     ctx.known.forget_positions(account);
+    ctx.shown.forget_positions(account);
 }
 
 /// What was told of all positions may be over. Call it when the connection of

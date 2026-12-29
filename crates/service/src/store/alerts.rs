@@ -1,7 +1,8 @@
 use chrono::{DateTime, Utc};
 use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{
-    deserialize_from_bson, doc, serialize_to_bson, Bson, DateTime as BsonDateTime, Document,
+    deserialize_from_bson, deserialize_from_document, doc, serialize_to_bson, Bson,
+    DateTime as BsonDateTime, Document,
 };
 use mongodb::ClientSession;
 use serde::{Deserialize, Serialize};
@@ -13,7 +14,7 @@ use crate::open::{is_about_the_same, KINDS};
 use super::error::DUPLICATE_KEY;
 use super::rows::{bson_date, date};
 use super::transaction::{Failure, Work};
-use super::{error, limited, names, Store, StoreError};
+use super::{all, error, limited, names, Store, StoreError};
 
 /// One of the texts of an alert.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -47,6 +48,32 @@ pub(super) struct AlertRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     closed_at: Option<BsonDateTime>,
     write: ObjectId,
+}
+
+/// An open alert as it is shown.
+pub(crate) struct ShownAlert {
+    pub id: String,
+    pub first_at: Option<DateTime<Utc>>,
+    pub at: Option<DateTime<Utc>>,
+    /// None when it cannot be read.
+    pub saved: Option<SavedAlert>,
+}
+
+impl ShownAlert {
+    fn new(row: Document) -> ShownAlert {
+        let id = row.get_object_id("_id");
+        let id = id.map_or_else(|_| "unreadable".to_string(), |id| id.to_hex());
+        let time = |name| row.get_datetime(name).ok().map(|at| date(*at));
+        let (first_at, at) = (time("first_at"), time("at"));
+        let saved = deserialize_from_document::<AlertRow>(row)
+            .inspect_err(|_| tracing::error!(id, "an alert cannot be read"));
+        ShownAlert {
+            id,
+            first_at,
+            at,
+            saved: saved.ok().map(self::saved),
+        }
+    }
 }
 
 impl Store {
@@ -96,6 +123,15 @@ impl Store {
             self.found(("alerts", &["account"]), cursor).await
         });
         Ok(found.await?.rows.into_iter().map(saved).collect())
+    }
+
+    /// The same with their IDs, and with what is known of those that cannot be read.
+    pub(crate) async fn shown_alerts(&self, user: &str) -> Result<Vec<ShownAlert>, StoreError> {
+        let alerts = self.alerts().clone_with_type::<Document>();
+        let find = alerts.find(doc! { "user": user, "is_open": true });
+        let find = find.sort(doc! { "first_at": 1, "_id": 1 });
+        let rows = limited(async { all(find.await?).await }).await?;
+        Ok(rows.into_iter().map(ShownAlert::new).collect())
     }
 
     /// Closes first, so that a problem that is over and one that begins can be
