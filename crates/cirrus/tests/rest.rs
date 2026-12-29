@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use common::*;
 use rust_decimal_macros::dec;
-use tradinx_cirrus::{AccountReadiness, AccountUpdates, CirrusError, SliceStatus};
+use tradinx_cirrus::{AccountReadiness, AccountUpdates, AccountView, CirrusError, SliceStatus};
 use tradinx_core::{AccountId, InstrumentId, OrderState, Product, Secret, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeAccount, Gate};
 
@@ -260,6 +260,41 @@ async fn polling_accounts_cannot_lead() {
     let find = |id: &str| accounts.iter().find(|a| a.account.0 == id).unwrap();
     assert_eq!(find("A-new").updates, Some(AccountUpdates::Other));
     assert_eq!(find("A-login").status, AccountReadiness::LoginRequired);
+}
+
+/// Whatever is not said to be a paper account is one with real money.
+#[tokio::test]
+async fn only_the_exact_word_makes_a_paper_account() {
+    let fake = fake().await;
+    let brokers = [
+        ("A-paper", Some("paper")),
+        ("A-real", Some("some-broker")),
+        ("A-upper", Some("Paper")),
+        ("A-longer", Some("paper ")),
+        ("A-empty", Some("")),
+        ("A-missing", None),
+    ];
+    for (id, broker) in brokers {
+        let account = FakeAccount {
+            broker: broker.map(String::from),
+            ..FakeAccount::ready(id)
+        };
+        fake.add_account(USER, account);
+    }
+
+    let accounts = client(fake.url()).accounts(&token()).await.unwrap();
+
+    let papers = accounts.iter().filter(|row| row.is_paper());
+    let papers: Vec<_> = papers.map(|row| row.account.0.as_str()).collect();
+    assert_eq!(papers, ["A-paper", "F1", "L1"]);
+    let nobody = AccountView {
+        broker: None,
+        ..accounts[0].clone()
+    };
+    let mut row = serde_json::to_value(&nobody).unwrap();
+    assert_eq!(row["broker"], serde_json::Value::Null);
+    row.as_object_mut().unwrap().remove("broker");
+    assert_eq!(serde_json::from_value::<AccountView>(row).unwrap(), nobody);
 }
 
 #[tokio::test]

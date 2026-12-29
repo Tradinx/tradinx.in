@@ -156,10 +156,14 @@ pub struct MissingField {
     pub required: bool,
 }
 
+/// What Cirrus names as the broker of a paper account.
+const PAPER_BROKER: &str = "paper";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountView {
     pub account: AccountId,
-    pub broker: String,
+    /// None when Cirrus does not say it.
+    pub broker: Option<String>,
     pub broker_name: Option<String>,
     /// The user's own label.
     pub tag: Option<String>,
@@ -173,6 +177,11 @@ pub struct AccountView {
 }
 
 impl AccountView {
+    /// Only the exact word counts. Any other account can hold real money.
+    pub fn is_paper(&self) -> bool {
+        self.broker.as_deref() == Some(PAPER_BROKER)
+    }
+
     /// A lead must tell of its orders at once, so polling is not enough.
     pub fn can_lead(&self) -> bool {
         self.supported
