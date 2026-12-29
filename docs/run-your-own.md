@@ -199,6 +199,10 @@ docker compose exec tradinx tradinx setup off first
 
 When copied units are still open, it refuses and says which. You can close the position in the lead, and the exit is copied. Or you turn the setup off all the same and exit these units yourself. For that, add `--leave-open` to the command.
 
+- **Units whose exit has left are named apart.** That exit may have closed them already, so look at the position in your broker's app before you exit any of them. An alert says what became of it.
+- TradinX does not see what you exit by hand. Such units go on to count as open in `tradinx setups` until the setup is turned on again.
+- If you press Ctrl-C, only the command ends. The setup is still turned off. In the same way `setup apply` still saves the setup. `tradinx setups` shows how it stands.
+
 Stop everything, and start it again:
 
 ```sh
