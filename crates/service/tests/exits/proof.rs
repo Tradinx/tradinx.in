@@ -65,14 +65,18 @@ async fn a_price_that_moves_does_not_turn_a_position() {
 }
 
 /// One broker has sent times that were 5.5 hours ahead, and others send none. The
-/// position cannot be newer than that for hours.
+/// position cannot be newer than that for hours. A clock can also be a bit ahead, and
+/// then its time is one that can be.
 #[tokio::test]
 async fn a_wrong_clock_of_the_broker_holds_up_no_exit() {
+    let ahead = |seconds| BrokerClock::Ahead(chrono::TimeDelta::seconds(seconds));
     let clocks = [
-        BrokerClock::Ahead(chrono::TimeDelta::minutes(330)),
-        BrokerClock::Silent,
+        (ahead(330 * 60), "ahead"),
+        (ahead(20), "ahead_20"),
+        (ahead(55), "ahead_55"),
+        (BrokerClock::Silent, "silent"),
     ];
-    for (clock, name) in clocks.into_iter().zip(["ahead", "silent"]) {
+    for (clock, name) in clocks {
         for is_restarted in [false, true] {
             let mut room = behind_a_turn(&format!("clock_{name}_{is_restarted}")).await;
             room.fake().set_broker_clock(clock);
@@ -114,7 +118,7 @@ async fn too_few_units_on_the_feed_are_no_limit() {
 #[tokio::test]
 async fn a_read_from_just_after_the_fill_proves_nothing() {
     let room = behind_a_turn("stamp").await;
-    let filled_at = room.desk.world.db.clock.now();
+    let filled_at = room.desk.ctx.clock.now();
     let stamp = filled_at + chrono::TimeDelta::seconds(2);
     room.fake().stamp_positions("F1", stamp);
     room.fake().script(Behaviour::LoseRefresh { times: 99 });

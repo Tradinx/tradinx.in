@@ -153,8 +153,8 @@ impl Known {
     }
 
     /// When the last fill of a position was, by the clock of the broker. None
-    /// when none is known. When the broker says no time that can be, the time at
-    /// which we heard of the fill, which was no earlier than that.
+    /// when none is known. It was no later than when we heard of it, so that counts
+    /// when the clock is ahead or says no time that can be.
     pub fn last_fill(
         &self,
         account: &AccountId,
@@ -171,7 +171,8 @@ impl Known {
         let heard = inner.filled_at.get(account);
         let at = |row: &OrderData| {
             let heard = heard.and_then(|heard| heard.get(&row.order_tag));
-            broker_time(row.broker_updated_at, now).unwrap_or(*heard.unwrap_or(&now))
+            let heard = *heard.unwrap_or(&now);
+            broker_time(row.broker_updated_at, now).map_or(heard, |at| at.min(heard))
         };
         filled.map(at).max()
     }
