@@ -20,7 +20,7 @@ use super::kept_prices::Keeping;
 use super::lead_position::Differs;
 use super::state::UserLoop;
 use super::texts;
-use super::today::{book_of_today, contracts_of, prices_that_count};
+use super::today::{book_of_today, contracts_of, has_begun, prices_that_count};
 use crate::alerts::{AlertKind, SavedAlert, Solved};
 use crate::days::{BookId, Day, Days};
 use crate::india;
@@ -247,7 +247,7 @@ impl UserLoop {
             date: today,
             changed: days.changed(&before),
             days,
-            without_price: without_price(&book, &self.ctx.quotes.last()),
+            without_price: without_price(&book, &self.ctx.quotes.last(), today),
         })
     }
 
@@ -362,10 +362,12 @@ impl UserLoop {
     }
 }
 
-/// Accounts with open units of which nobody knows a price.
-fn without_price(book: &Book, prices: &Prices) -> Vec<AccountId> {
+/// Accounts with open units of which nobody knows a price, or from which one their
+/// loss of this day counts.
+fn without_price(book: &Book, prices: &Prices, today: NaiveDate) -> Vec<AccountId> {
+    let is_known = |row: &Held| has_begun(row, today) && prices.contains_key(&row.key.instrument);
     let rows = book.held.iter().chain(&book.by_hand);
-    let rows = rows.filter(|row| row.units != 0 && !prices.contains_key(&row.key.instrument));
+    let rows = rows.filter(|row| row.units != 0 && !is_known(row));
     let accounts: BTreeSet<_> = rows.map(|row| row.account.clone()).collect();
     accounts.into_iter().collect()
 }

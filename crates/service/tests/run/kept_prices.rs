@@ -4,10 +4,12 @@
 use mongodb::bson::{doc, Document};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use tradinx_core::Side;
+use tokio::sync::MutexGuard;
+use tradinx::run::Deleted;
+use tradinx_core::{FollowerState, Side};
 
 use crate::closes::on_friday;
-use crate::daily_loss::{holding, until_paused};
+use crate::daily_loss::{holding, turn_off, until_paused};
 use crate::house::*;
 use crate::world::{DAY, HOUR, MINUTE};
 
@@ -157,4 +159,42 @@ async fn saved_prices_that_cannot_be_read_hold_up_nothing() {
     until_paused(&house, "S1", "F1").await;
     house.lead(Side::Sell, 75);
     house.until_held("F1", 0).await;
+}
+
+/// Monday, 10:10: the service has started, and the saved prices cannot be read.
+async fn start_without_the_saved(name: &str) -> (House, Service, MutexGuard<'static, i64>) {
+    let (house, service) = on_friday(name, dec!(101)).await;
+    service.stop().await;
+    house.world.time.pass(2 * DAY + 10 * HOUR + 10 * MINUTE);
+    let db = &house.world.db;
+    let of_prices = doc! { "errorCode": 96, "namespace": format!("{}.prices", db.raw.name()) };
+    let failing = db.fail("alwaysOn", "find", of_prices).await;
+    let service = start_over_the_opening(&house, dec!(101)).await;
+    house.pass(130).await;
+    house.looked_at().await;
+    (house, service, failing)
+}
+
+/// They are read again until that works. Until then nobody is stopped for what was
+/// lost before today, and no price of today takes the place of the saved ones.
+#[tokio::test]
+async fn saved_prices_that_are_read_late_are_still_the_base() {
+    let (house, _service, failing) = start_without_the_saved("saved_unread").await;
+    assert_eq!(house.state_of("S1", "F1").await, FollowerState::On);
+
+    house.world.db.stop_failing(failing).await;
+
+    until_paused(&house, "S1", "F1").await;
+}
+
+#[tokio::test]
+async fn a_loss_without_a_base_is_not_known() {
+    let (house, service, failing) = start_without_the_saved("saved_deleted").await;
+    turn_off(&house).await;
+
+    let deleted = house.delete(&service, "S1").await;
+
+    house.world.db.stop_failing(failing).await;
+    let without_price = vec![account("F1")];
+    assert_eq!(deleted, Deleted { without_price });
 }

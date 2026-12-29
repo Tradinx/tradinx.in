@@ -90,17 +90,29 @@ fn with_day(book: &Book, closes: &Prices, last_prices: &Prices, today: NaiveDate
     }
 }
 
+/// False for units whose loss of this day has no base yet.
+pub fn has_begun(row: &Held, today: NaiveDate) -> bool {
+    row.units == 0 || row.day >= today
+}
+
 /// The last prices, without those of units from an earlier day whose market has
 /// not opened today. Nothing can be lost with these yet, whatever their price
-/// says. `book` is the one of today.
+/// says. And without those of units that have not begun this day, because nobody
+/// knows yet from which price: an old loss would be one of today. `book` is the
+/// one of today.
 pub fn prices_that_count(ctx: &Ctx, book: &Book) -> Prices {
     let now = ctx.clock.now();
-    let carried = book.held.iter().chain(&book.by_hand);
-    let carried = carried.filter(|row| row.carried.is_some());
-    let carried: BTreeSet<_> = carried.map(|row| &row.key.instrument).collect();
+    let of = |is_it: &dyn Fn(&Held) -> bool| -> BTreeSet<&InstrumentId> {
+        let rows = book.held.iter().chain(&book.by_hand);
+        let rows = rows.filter(|row| is_it(row));
+        rows.map(|row| &row.key.instrument).collect()
+    };
+    let carried = of(&|row| row.carried.is_some());
+    let not_begun = of(&|row| !has_begun(row, india::day(now)));
     let prices = ctx.quotes.last().into_iter();
     let counted = prices.filter(|(id, _)| {
-        !carried.contains(id) || has_opened(market_seldom(ctx, id).as_ref(), now)
+        let is_open = || has_opened(market_seldom(ctx, id).as_ref(), now);
+        !not_begun.contains(id) && (!carried.contains(id) || is_open())
     });
     counted.collect()
 }
