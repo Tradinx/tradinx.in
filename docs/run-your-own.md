@@ -57,7 +57,7 @@ TRADINX_CIRRUS_CLIENT_SECRET=
 TRADINX_TOKEN_KEY=
 ```
 
-The other lines are right as they are. **After every change in `.env`, give the start command of step 4 again.** `docker compose stop` and `start` keep the old settings.
+The other lines are right as they are. **After every change in `.env`, give the start command of step 4 again.** `docker compose stop` and `start` keep the old settings. When the start command ends with an error, the old settings may still be in use too.
 
 Never send `.env` to anybody. Whoever has it and your database can trade in your accounts.
 
@@ -71,12 +71,6 @@ The line `TRADINX_PAPER_ONLY=true` protects you from mistakes. As long as it is 
 - Exits are not held back. A position that was copied into a real account before can still be closed.
 
 The lead may be a real account, because TradinX only reads what you do there. The protection ends only when the line says exactly `false`. Leave it as it is.
-
-Before you turn a setup on, make sure that TradinX runs with it. This must show a line with `paper only` as the last one:
-
-```sh
-docker compose logs tradinx | grep -E "paper only|REAL ACCOUNTS"
-```
 
 ## 4. Start it
 
@@ -92,7 +86,7 @@ curl -fsS http://localhost:8080/health && echo works
 
 `works` means that the program and its database run. It does not mean that trades are copied. When Cirrus cannot be reached for a few minutes, for example, `docker compose exec tradinx tradinx alerts` tells you, see step 9.
 
-If it does not, look at the log:
+If it does not say `works`, look at the log:
 
 ```sh
 docker compose logs --tail 50 tradinx
@@ -164,6 +158,14 @@ It answers that the setup was created and is off. When something in the file is 
 You can change sizes and limits at any time. Followers can only be added or removed while the setup is off. The lead can never be changed: make a new setup with another `id` for that.
 
 ## 7. Turn it on
+
+First make sure that TradinX runs with "paper only". This must show a line with `paper only` as the last one:
+
+```sh
+docker compose logs tradinx | grep -E "paper only|REAL ACCOUNTS"
+```
+
+If it does not, look at `TRADINX_PAPER_ONLY` in `.env` and give the start command of step 4 again. Then turn the setup on:
 
 ```sh
 docker compose exec tradinx tradinx setup on first
