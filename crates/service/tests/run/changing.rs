@@ -1,6 +1,10 @@
 //! Turning a setup off, and creating and changing one.
 
+use std::time::Duration;
+
+use mongodb::bson::doc;
 use rust_decimal_macros::dec;
+use tokio::time::sleep;
 use tradinx::run::{Applied, ChangeError, NotReady, TurnOnError, TurnedOff};
 use tradinx_core::{CopyState, FollowerState, Setup, SetupError, SetupState, Side, Size};
 use tradinx_fake_cirrus::Behaviour;
@@ -55,6 +59,38 @@ async fn open_units_are_named_before_a_setup_is_turned_off() {
     house.lead(Side::Sell, 75);
     house.looked_at().await;
     assert_eq!(house.position("F1"), 75);
+}
+
+/// They were told to look whether it was done, so it must not be done later.
+#[tokio::test]
+async fn nothing_is_changed_for_a_caller_that_has_gone() {
+    let (house, service) = House::on("change_gone", &["F1"]).await;
+    let before = house.setup().await;
+    let slow = doc! { "blockConnection": true, "blockTimeMS": 300 };
+    let slow = house.world.db.fail("alwaysOn", "find", slow).await;
+    let ask = |wanted: Option<Setup>| {
+        let runner = service.runner.clone();
+        tokio::spawn(async move {
+            match wanted {
+                Some(wanted) => drop(runner.apply(USER, &wanted).await),
+                None => drop(runner.turn_off(USER, "S1", true).await),
+            }
+        })
+    };
+    // The task of the user is busy with this one.
+    let first = ask(Some(before.clone()));
+    sleep(Duration::from_millis(50)).await;
+    let mut other = before.clone();
+    other.followers[0].max_lots = 3;
+    let gone = [ask(None), ask(Some(other))];
+    sleep(Duration::from_millis(50)).await;
+    gone.iter().for_each(|asked| asked.abort());
+    in_time(first).await.unwrap();
+    // This one waited behind them.
+    let same = apply(&service, &before).await;
+    house.world.db.stop_failing(slow).await;
+    assert_eq!(same, Ok(Applied::Same));
+    assert_eq!(house.setup().await, before);
 }
 
 /// Its order rests at the broker, and nothing of it has filled by now.

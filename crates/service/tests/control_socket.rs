@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tokio::task::{spawn_blocking, JoinHandle};
 use tokio_util::sync::CancellationToken;
 use tradinx::control::client::{ask, ClientError};
-use tradinx::control::wire::{Answer, Ask, Question, Reason, LONGEST_QUESTION};
+use tradinx::control::wire::{Answer, Ask, Question, Reason, Refusal, LONGEST_QUESTION};
 use tradinx::control::{open, serve, Limits, SocketError};
 
 /// A folder that nobody has used yet. Short, because the path of a socket is.
@@ -56,7 +56,7 @@ fn served(name: &str) -> Served {
 }
 
 /// Sends these bytes as they are, and reads one line.
-async fn raw(path: &Path, bytes: Vec<u8>) -> Reason {
+async fn raw(path: &Path, bytes: Vec<u8>) -> Refusal {
     let path = path.to_path_buf();
     let answer = spawn_blocking(move || {
         let mut stream = UnixStream::connect(path).unwrap();
@@ -67,7 +67,7 @@ async fn raw(path: &Path, bytes: Vec<u8>) -> Reason {
         serde_json::from_str(&line).unwrap()
     });
     match answer.await.unwrap() {
-        Answer::Refused(refusal) => refusal.reason,
+        Answer::Refused(refusal) => refusal,
         other => panic!("{other:?}"),
     }
 }
@@ -132,20 +132,24 @@ async fn a_file_in_its_place_is_never_removed() {
 #[tokio::test]
 async fn what_is_no_question_is_refused() {
     let served = served("bad");
-    let long = vec![b'x'; LONGEST_QUESTION + 1];
     for bytes in [
         b"\n".to_vec(),
         b"hello\n".to_vec(),
         b"{\"ask\":\"sell_all\"}\n".to_vec(),
         b"{\"ask\":\"accounts\",\"usr\":\"x\"}\n".to_vec(),
-        long,
     ] {
-        assert_eq!(raw(&served.path, bytes).await, Reason::BadQuestion);
+        assert_eq!(raw(&served.path, bytes).await.reason, Reason::BadQuestion);
     }
+    // Everything but its length is right.
+    let user = "x".repeat(LONGEST_QUESTION);
+    let long = format!("{{\"ask\":\"accounts\",\"user\":\"{user}\"}}\n");
+    let refusal = raw(&served.path, long.into()).await;
+    assert_eq!(refusal.reason, Reason::BadQuestion);
+    assert!(refusal.text.contains("too long"), "{}", refusal.text);
     // It never ends its line.
     let began = Instant::now();
     let half = b"{\"ask\":".to_vec();
-    assert_eq!(raw(&served.path, half).await, Reason::BadQuestion);
+    assert_eq!(raw(&served.path, half).await.reason, Reason::BadQuestion);
     assert!(began.elapsed() >= Duration::from_millis(300));
 }
 
@@ -170,9 +174,12 @@ async fn too_many_at_once_are_told_to_come_again() {
         .collect();
     tokio::time::sleep(Duration::from_millis(50)).await;
     let question = b"{\"ask\":\"accounts\"}\n".to_vec();
-    assert_eq!(raw(&served.path, question.clone()).await, Reason::Busy);
+    assert_eq!(
+        raw(&served.path, question.clone()).await.reason,
+        Reason::Busy
+    );
     tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(raw(&served.path, question).await, Reason::NotReady);
+    assert_eq!(raw(&served.path, question).await.reason, Reason::NotReady);
     drop(silent);
 }
 
