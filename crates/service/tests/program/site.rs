@@ -20,6 +20,7 @@ use crate::browser::Browser;
 use crate::mongo::TestDb;
 
 pub const USER: &str = "user-a";
+const PUBLIC: &str = "https://copies.example/";
 pub const CLIENT_SECRET: &str = "made-up-client-secret";
 pub const KEY: &str = "0707070707070707070707070707070707070707070707070707070707070707";
 /// A refused token is renewed once a minute at most.
@@ -152,6 +153,14 @@ impl Site {
         self.settings.insert(name, value.to_string());
     }
 
+    /// Others reach it at `PUBLIC`, through a proxy that is not there in the test.
+    pub fn open_to_others(&mut self) {
+        self.set("TRADINX_PUBLIC_URL", PUBLIC);
+        self.set("TRADINX_CLIENT_IP_HEADER", "x-real-ip");
+        let callback = format!("{PUBLIC}auth/callback");
+        self.fake.add_app("client-1", CLIENT_SECRET, &callback);
+    }
+
     pub fn get(&self, name: &str) -> &str {
         &self.settings[name]
     }
@@ -219,7 +228,8 @@ impl Site {
         let mut browser = Browser::new(self.url());
         let login = browser.open("/auth/start").await.to();
         let back = self.fake.approve(USER, &login);
-        let done = browser.open(back.as_str()).await;
+        let back = back.as_str().replace(PUBLIC, self.url().as_str());
+        let done = browser.open(&back).await;
         assert_eq!(done.to(), self.url());
         browser
     }

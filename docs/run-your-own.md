@@ -278,7 +278,7 @@ This is off, and you do not need it. It helps to try new versions of TradinX wit
 TRADINX_RECORD_DIR=/recordings
 ```
 
-There is one file for each day. **These files hold your account numbers and all your trades.** They never hold a password or a token, but do not give them to anybody. TradinX never deletes them. This copies them into the folder `recordings` on your computer:
+There is one file for each day and user. **These files hold your account numbers and all your trades.** They never hold a password or a token, but do not give them to anybody. TradinX never deletes them. This copies them into the folder `recordings` on your computer:
 
 ```sh
 docker compose cp tradinx:/recordings recordings
@@ -287,7 +287,7 @@ docker compose cp tradinx:/recordings recordings
 ## When something does not work
 
 - `docker compose exec tradinx tradinx help` shows all commands.
-- `docker compose logs --tail 50 tradinx` shows the log. There are no passwords and no tokens in it, but there are your account IDs and how many units are open. Think of that before you show it to somebody.
+- `docker compose logs --tail 50 tradinx` shows the log. There are no passwords and no tokens in it, but there are your account IDs, your alerts and how many units are open. Think of that before you show it to somebody. When `TRADINX_PUBLIC_URL` is not this computer, the log shows only the last 4 characters of an account, a code in place of each user, and no text of an alert. `tradinx alerts` shows the text then too.
 - **"There is more than one user."** Somebody else has logged in too. Add `--user` and one of the IDs that it names to the command.
 - **Docker says "variable is not set", "Invalid template" or "unterminated quoted value" and shows a part of a value.** Docker also reads `.env` itself. Only the first one does no harm. For the others, make a new client secret in Cirrus.
 - **The address cannot be used, or "port is already allocated".** Another program uses port 8080. Choose another number in `.env` for `TRADINX_PORT`, and put the same number into `TRADINX_PUBLIC_URL`, `TRADINX_SITE_URL` and the redirect address of the app in Cirrus.

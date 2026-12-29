@@ -4,22 +4,29 @@
 //! through before it is written, for the text of a library that nobody expected.
 
 use std::borrow::Cow;
+use std::fmt::{self, Debug};
 use std::io::{self, Write};
 use std::panic::{self, PanicHookInfo};
 use std::sync::Arc;
 
+use tracing::field::Field;
 use tracing::{Level, Subscriber};
+use tracing_subscriber::field::MakeExt;
 use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::fmt::format::{debug_fn, Writer};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use url::Url;
 
 use crate::config::Config;
+use crate::names::Names;
 
 const HIDDEN: &str = "***";
 /// How the tokens and codes of Cirrus begin.
 const TOKENS: [&str; 3] = ["pa_", "pr_", "oc_"];
+/// Behind these an error of Cirrus goes on with a message.
+const BEFORE_MESSAGES: [&str; 2] = [")", "cancelled all of it"];
 /// A shorter setting could be a part of any word.
 const SHORTEST_SECRET: usize = 6;
 /// What a word of an address cannot hold, or not where it is secret.
@@ -42,7 +49,12 @@ pub fn written_by(
     config: &Config,
     write: impl Fn(&[u8]) + Send + Sync + 'static,
 ) -> impl Subscriber + Send + Sync {
+    let names = Names::new(config);
+    let field = move |line: &mut Writer<'_>, field: &Field, value: &dyn Debug| {
+        write_field(&names, line, field.name(), &format!("{value:?}"))
+    };
     let log = tracing_subscriber::fmt()
+        .fmt_fields(debug_fn(field).delimited(" "))
         .with_max_level(Level::INFO)
         .with_ansi(false)
         .log_internal_errors(false)
@@ -53,6 +65,28 @@ pub fn written_by(
         .finish();
     let own = filter_fn(|event| event.target().starts_with("tradinx"));
     log.with(own)
+}
+
+/// Of a service that others reach, nobody can see in the log who a line is about or
+/// what an alert says. This is the one place for it, so no line can forget it.
+fn write_field(names: &Names, line: &mut Writer<'_>, name: &str, value: &str) -> fmt::Result {
+    let bare = value.trim_matches('"');
+    match name {
+        "message" => write!(line, "{value}"),
+        _ if names.are_open() => write!(line, "{name}={value}"),
+        "user" => write!(line, "{name}={}", names.user(bare)),
+        "account" => write!(line, "{name}={}", names.account(bare)),
+        "text" => write!(line, "{name}={HIDDEN}"),
+        "error" => write!(line, "{name}={}", without_message(value)),
+        _ => write!(line, "{name}={value}"),
+    }
+}
+
+/// An error without what Cirrus or a broker wrote, which can name an account.
+fn without_message(error: &str) -> &str {
+    let ends = BEFORE_MESSAGES.iter();
+    let ends = ends.filter_map(|text| Some(error.find(text)? + text.len()));
+    ends.min().map_or(error, |end| &error[..end])
 }
 
 /// The place and nothing else: the message can hold anything.

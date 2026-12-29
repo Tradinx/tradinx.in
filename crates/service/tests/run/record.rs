@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use tradinx::names::Names;
 use tradinx::record::Recorder;
 use tradinx_core::Side;
 
@@ -24,7 +25,11 @@ fn folder(name: &str) -> PathBuf {
 }
 
 async fn recorded(house: &mut House, folder: &std::path::Path) -> (Service, Arc<Recorder>) {
-    let recorder = Recorder::start(folder.to_path_buf(), house.world.time.still());
+    let recorder = Recorder::start(
+        folder.to_path_buf(),
+        Names::open(),
+        house.world.time.still(),
+    );
     house.recorder = Some(recorder.clone());
     let service = house.start().await;
     in_charge(&service).await;

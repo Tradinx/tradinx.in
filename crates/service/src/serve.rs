@@ -20,6 +20,7 @@ use crate::config::Config;
 use crate::control::{self, Desk, Limits, SocketError};
 use crate::crypto::Sealer;
 use crate::login::{start_of, Login, LoginParts};
+use crate::names::Names;
 use crate::record::Recorder;
 use crate::run::{Notice, Runner, RunnerParts, Timings};
 use crate::store::Store;
@@ -170,7 +171,7 @@ impl Service {
             clock: clock.clone(),
             client_ip_header: config.client_ip_header.clone(),
         });
-        let record = |folder| Recorder::start(folder, clock.clone());
+        let record = |folder| Recorder::start(folder, Names::new(config), clock.clone());
         let recorder = config.record_dir.clone().map(record);
         let (notices, notified) = unbounded_channel();
         let parts = RunnerParts {
@@ -251,8 +252,8 @@ impl Service {
     }
 }
 
-/// Until something else brings them to the user, the log is where they are seen
-/// at once. They are saved too.
+/// Until something else brings them to the user, the log of an own copy is where
+/// they are seen at once. They are saved too.
 async fn log_notices(mut notices: UnboundedReceiver<Notice>) {
     while let Some(Notice { user, alert }) = notices.recv().await {
         let account = alert.account.map(|account| account.0);

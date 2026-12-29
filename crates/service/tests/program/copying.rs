@@ -151,6 +151,46 @@ async fn logs_never_contain_tokens() {
     assert!(recorded.contains("order_update"));
 }
 
+/// With many users, whoever reads the log must not see who they are, what their
+/// accounts are and what became of them.
+#[tokio::test]
+async fn a_service_for_others_names_nobody() {
+    let mut site = recording("prog_others").await;
+    site.open_to_others();
+    let accounts = ["AB1234567", "CD7654321"];
+    for id in accounts {
+        let account = FakeAccount {
+            broker: Some("paper".into()),
+            ..FakeAccount::ready(id)
+        };
+        site.fake.add_account(USER, account);
+    }
+    let service = Inside::started(&site).await;
+    let [lead, follower] = accounts;
+    let setup = write_setup(&site);
+    let text = fs::read_to_string(&setup).unwrap();
+    let text = text.replace("L1", lead).replace("F1", follower);
+    fs::write(&setup, text).unwrap();
+    site.log_in().await;
+    worked(&site, &["setup", "apply", &setup]).await;
+    worked(&site, &["setup", "on", "S1"]).await;
+    access_removed(&site, || service.log()).await;
+    let alerts = worked(&site, &["alerts"]).await.output;
+    let log = service.log();
+    service.stop().await;
+
+    assert!(alerts.contains("Log in with Cirrus again"), "{alerts}");
+    assert!(log.contains("an alert user="), "{log}");
+    for text in [USER, lead, follower, "Log in with"] {
+        assert!(!log.contains(text), "{text} is in {log}");
+    }
+    let files = fs::read_dir(site.get("TRADINX_RECORD_DIR")).unwrap();
+    let files: Vec<_> = files.map(|file| file.unwrap().file_name()).collect();
+    assert_eq!(files.len(), 1);
+    let name = files[0].to_str().unwrap();
+    assert!(!name.contains("user"), "{name}");
+}
+
 /// The same for what the program itself writes, at any hour, so without an order.
 #[tokio::test]
 async fn the_program_writes_no_tokens() {

@@ -10,6 +10,7 @@ pub mod days;
 mod india;
 pub mod login;
 pub mod logs;
+pub mod names;
 mod open;
 pub mod prices;
 mod random;
