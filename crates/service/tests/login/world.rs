@@ -42,9 +42,29 @@ pub struct Time {
     /// Names of functions that break off when they ask for the time next, and
     /// whether they do so each time.
     traps: Arc<Mutex<Vec<(&'static str, bool)>>>,
+    /// How often a function began to wait, once a test counts that.
+    waits: Arc<Mutex<Option<(&'static str, u64)>>>,
 }
 
 impl Time {
+    /// How often a function whose path has this in it has begun to wait since the
+    /// first call. Only for a clock that stands still, and for one function.
+    #[allow(dead_code)]
+    pub fn waits_of(&self, function: &'static str) -> u64 {
+        self.waits.lock().unwrap().get_or_insert((function, 0)).1
+    }
+
+    fn count_wait(waits: &Mutex<Option<(&'static str, u64)>>) {
+        let Some((function, _)) = *waits.lock().unwrap() else {
+            return;
+        };
+        let stack = Backtrace::force_capture().to_string();
+        if stack.contains(function) {
+            let mut waits = waits.lock().unwrap();
+            *waits = waits.map(|(name, count)| (name, count + 1));
+        }
+    }
+
     /// The next time that a function whose path has this in it, or one that it
     /// has called, asks for the time, it panics. Only for a clock that stands
     /// still.
@@ -130,6 +150,7 @@ impl Time {
     pub fn still_and_behind(&self, seconds: i64) -> Clock {
         let (clock, steady) = (self.clock.clone(), self.steady());
         let (of_now, of_steady) = (self.traps.clone(), self.traps.clone());
+        let waits = self.waits.clone();
         Clock::new(
             move || {
                 Time::look_at_traps(&of_now);
@@ -139,7 +160,10 @@ impl Time {
                 Time::look_at_traps(&of_steady);
                 steady()
             },
-            |_| tokio::time::sleep(Duration::from_millis(5)),
+            move |_| {
+                Time::count_wait(&waits);
+                tokio::time::sleep(Duration::from_millis(5))
+            },
         )
     }
 }
@@ -210,6 +234,7 @@ impl World {
             steady: Arc::default(),
             fake: fake.clone(),
             traps: Arc::default(),
+            waits: Arc::default(),
         };
         let clock = clock(&time);
         let tokens = tokens(db.store.clone(), fake.url(), clock.clone());

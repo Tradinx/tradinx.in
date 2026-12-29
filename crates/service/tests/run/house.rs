@@ -343,6 +343,21 @@ impl House {
         }
     }
 
+    /// The service looks at everything in each of these seconds, however slow this
+    /// computer is. Only while it works.
+    pub async fn pass_with_looks(&self, seconds: u64) {
+        let looks = || self.world.time.waits_of("UserLoop>::run::");
+        for _ in 0..seconds {
+            let before = looks();
+            self.pass(1).await;
+            // The first of the two can have begun before that second.
+            self.until("the service does not look", || async {
+                looks() >= before + 2
+            })
+            .await;
+        }
+    }
+
     /// Seconds until the day ends in India.
     pub fn until_midnight(&self) -> u64 {
         let left = midnight() - self.world.db.clock.now();

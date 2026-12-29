@@ -51,11 +51,27 @@ pub(super) struct AlertRow {
 
 impl Store {
     pub async fn raise_alert(&self, user: &str, alert: &Alert) -> Result<(), StoreError> {
+        self.raise_alert_since(user, alert, None).await
+    }
+
+    /// The same for something that began before it can be saved.
+    pub async fn raise_alert_since(
+        &self,
+        user: &str,
+        alert: &Alert,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<(), StoreError> {
         let changes = AlertChanges {
             raised: vec![alert.clone()],
             solved: Vec::new(),
         };
-        self.change_alerts(user, &changes).await
+        let work = SaveAlerts {
+            user,
+            changes: &changes,
+            since,
+            write: ObjectId::new(),
+        };
+        self.transact(None, &work).await
     }
 
     pub async fn solve_alerts(&self, user: &str, solved: &Solved) -> Result<(), StoreError> {
@@ -75,6 +91,7 @@ impl Store {
         let work = SaveAlerts {
             user,
             changes,
+            since: None,
             write: ObjectId::new(),
         };
         self.transact(None, &work).await
@@ -297,6 +314,8 @@ impl Store {
 struct SaveAlerts<'a> {
     user: &'a str,
     changes: &'a AlertChanges,
+    /// When that which is raised began, if it was before now.
+    since: Option<DateTime<Utc>>,
     write: ObjectId,
 }
 
@@ -322,7 +341,14 @@ impl Work for SaveAlerts<'_> {
     ) -> Result<(), Failure> {
         store
             .write_alerts(self.user, self.changes, self.write, now, session)
-            .await
+            .await?;
+        if let Some(since) = self.since {
+            let own = doc! { "user": self.user, "write": self.write };
+            let earlier = doc! { "$min": { "first_at": bson_date(since) } };
+            let alerts = store.alerts();
+            alerts.update_one(own, earlier).session(session).await?;
+        }
+        Ok(())
     }
 }
 

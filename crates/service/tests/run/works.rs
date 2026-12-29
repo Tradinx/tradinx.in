@@ -185,7 +185,7 @@ async fn copying_is_not_said_to_work_while_the_access_is_gone() {
     service.stop().await;
     house.world.logged_in(USER).await;
     let mut service = house.start().await;
-    house.pass(180).await;
+    house.pass_with_looks(180).await;
     assert!(!service.told().contains(&AlertKind::CopyingStopped));
     let after = house.alert(AlertKind::CopyingStopped).await.unwrap().alert;
     assert_eq!(after, alert);
@@ -232,6 +232,36 @@ async fn a_stop_that_the_user_marked_as_done_is_not_saved_again() {
     house.world.time.break_nothing_off();
     db.refuse_inserts("alerts", false).await;
     until_open(&house, AlertKind::CopyingStopped, true).await;
+
+    is_marked_as_done(&house, AlertKind::CopyingStopped).await;
+
+    house.looked_at().await;
+    assert!(house.alert(AlertKind::CopyingStopped).await.is_none());
+}
+
+/// The third failure in a row could not be saved, and the fourth was. The user has
+/// looked before the next try, which then works.
+#[tokio::test]
+async fn a_stop_marked_as_done_before_the_next_try_is_not_saved_again() {
+    let (house, service) = two_setups("done_early").await;
+    house.change_account("L1", |row| row.status = "login_required");
+    let db = &house.world.db;
+    db.refuse_inserts("alerts", true).await;
+    house.world.time.break_off_always("UserLoop>::tick");
+    house
+        .pass_until("the task does not fail", || async {
+            service.runner.health().failing_users == 1
+        })
+        .await;
+    db.refuse_inserts("alerts", false).await;
+    // The next try is after 4 seconds, and the one after that 8 seconds later.
+    house.pass(6).await;
+    house
+        .until("the stop is not saved", || async {
+            house.alert(AlertKind::CopyingStopped).await.is_some()
+        })
+        .await;
+    house.world.time.break_nothing_off();
 
     is_marked_as_done(&house, AlertKind::CopyingStopped).await;
 
@@ -316,6 +346,35 @@ async fn not_saved_before_midnight(name: &str, fails_again: bool) {
     }
 
     service.stop().await;
+    let _service = house.start().await;
+
+    told_as_missed(&house).await;
+}
+
+/// The database is back only after midnight, and the task still fails. So a failure
+/// of the new day is the first that is saved, and no task has worked since.
+#[tokio::test]
+async fn a_stop_that_is_saved_only_after_midnight_still_began_before_it() {
+    let (house, service) = two_setups("saved_failing").await;
+    house.world.time.pass(house.until_midnight() - 120);
+    in_charge(&service).await;
+    house.looked_at().await;
+    let db = &house.world.db;
+    db.refuse_inserts("alerts", true).await;
+    house.world.time.break_off_always("UserLoop>::tick");
+    house
+        .pass_until("the task does not fail", || async {
+            service.runner.health().failing_users == 1
+        })
+        .await;
+    house.lead(Side::Sell, 75);
+    without_the_last_order(&house).await;
+    house.pass(house.until_midnight() + 1).await;
+    db.refuse_inserts("alerts", false).await;
+    until_open(&house, AlertKind::CopyingStopped, true).await;
+    service.stop().await;
+    house.world.time.break_nothing_off();
+
     let _service = house.start().await;
 
     told_as_missed(&house).await;

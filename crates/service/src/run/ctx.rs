@@ -4,7 +4,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use tokio::sync::{mpsc, Mutex};
 use tradinx_cirrus::Cirrus;
 use tradinx_core::{Book, Setup, SetupState, Step};
@@ -154,8 +154,14 @@ impl Ctx {
     /// Saves an alert and tells it. When it cannot be saved, it is still told,
     /// and this is false.
     pub(super) async fn raise(&self, alert: Alert) -> bool {
+        self.raise_since(alert, None).await
+    }
+
+    /// The same for something that began before now.
+    pub(super) async fn raise_since(&self, alert: Alert, since: Option<DateTime<Utc>>) -> bool {
         let (mut tries, mut is_saved) = (Tries::default(), true);
-        while let Err(error) = self.store.raise_alert(&self.user, &alert).await {
+        let (store, user) = (&self.store, &self.user);
+        while let Err(error) = store.raise_alert_since(user, &alert, since).await {
             if !tries.go_on(self, &error).await {
                 tracing::error!(kind = ?alert.kind, %error, "an alert was not saved");
                 is_saved = false;
