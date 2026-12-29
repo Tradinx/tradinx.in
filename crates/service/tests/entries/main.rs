@@ -20,6 +20,7 @@ mod markets;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;
+mod paper;
 mod parts;
 mod pricing;
 mod refusals;

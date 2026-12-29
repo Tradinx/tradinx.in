@@ -146,6 +146,7 @@ impl Drop for Service {
 pub struct House {
     pub world: World,
     pub timings: Timings,
+    pub paper_only: bool,
 }
 
 impl House {
@@ -168,6 +169,7 @@ impl House {
         House {
             world,
             timings: Timings::default(),
+            paper_only: false,
         }
     }
 
@@ -248,7 +250,7 @@ impl House {
             self.world.time.clone(),
             self.fake().url(),
         );
-        let timings = self.timings;
+        let (timings, paper_only) = (self.timings, self.paper_only);
         // What it uses belongs to its own threads too.
         let runner = runtime.spawn(async move {
             let clock = db.clock.clone();
@@ -263,6 +265,7 @@ impl House {
                 clock,
                 own_app: "client-1".into(),
                 timings,
+                paper_only,
                 notices: tell,
             })
         });

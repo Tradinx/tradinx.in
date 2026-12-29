@@ -15,6 +15,7 @@ use super::failures::Failures;
 use super::gate::Gate;
 use super::known::Known;
 use super::market::Markets;
+use super::paper::Papers;
 use super::quotes::Quotes;
 use crate::alerts::Alert;
 use crate::clock::Clock;
@@ -35,6 +36,8 @@ pub struct Parts {
     /// The client ID of this app at Cirrus. Orders that carry it are our own.
     pub own_app: String,
     pub timings: Timings,
+    /// Entries go to paper accounts only.
+    pub paper_only: bool,
     pub notices: mpsc::UnboundedSender<Notice>,
 }
 
@@ -112,6 +115,7 @@ pub struct Ctx {
     pub(super) known: Arc<Known>,
     pub(super) quotes: Arc<Quotes>,
     pub(super) markets: Arc<Markets>,
+    pub(super) papers: Arc<Papers>,
     pub(super) lanes: Arc<Lanes>,
     pub(super) failures: Failures,
     /// Held while it is decided which request of a fill is the first.
@@ -126,6 +130,7 @@ impl Ctx {
             known: Arc::default(),
             quotes: Arc::default(),
             markets: Arc::default(),
+            papers: Arc::default(),
             lanes: Arc::default(),
             failures: Failures::default(),
             first_request: Arc::default(),

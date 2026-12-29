@@ -101,6 +101,7 @@ impl UserLoop {
         let Some(views) = views else {
             return Ok(());
         };
+        self.ctx.papers.learn(&views);
         let refused = self.refused_accounts().await;
         for account in self
             .followed

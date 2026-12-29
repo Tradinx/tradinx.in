@@ -12,12 +12,13 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures_util::future::join_all;
-use tradinx_core::{Copy, CopyKind, CopyState, Secret};
+use tradinx_core::{Copy, CopyKind, CopyState, Secret, SkipReason};
 
 use super::super::hours::Market;
 use super::super::ids::client_tag;
 use super::super::login::Login;
 use super::super::market::{market_by_now, market_of};
+use super::super::paper::{learn_when_needed, may_enter};
 use super::super::Ctx;
 use super::check::Checked;
 use super::request::Request;
@@ -136,6 +137,10 @@ impl<'a> Sending<'a> {
             }
             match login.token(self.ctx).await {
                 Ok(token) => {
+                    if !self.knows_papers(&left).await {
+                        wait = self.ctx.timings.retry_wait;
+                        continue;
+                    }
                     let market = market_by_now(self.ctx, &instrument, market).await;
                     let market = market.as_ref();
                     let (ready, late) = self.check_all(left, market, Duration::ZERO).await;
@@ -151,6 +156,16 @@ impl<'a> Sending<'a> {
             }
         }
         (None, ended)
+    }
+
+    /// False when it must be known who has a paper account, and is not known now.
+    async fn knows_papers(&self, copies: &[Copy]) -> bool {
+        let accounts = copies.iter().map(|copy| &copy.follower).collect();
+        let learnt = learn_when_needed(self.ctx, &accounts).await;
+        let learnt = learnt.inspect_err(|error| {
+            tracing::warn!(fill = self.fill_id, %error, "the accounts were not read");
+        });
+        learnt.is_ok()
     }
 
     /// Those that may be sent after `wait`, and those that were ended because
@@ -184,7 +199,13 @@ impl<'a> Sending<'a> {
     /// Reads the clock. Gives the ended copy when it may not be sent `wait` from
     /// now.
     pub(super) async fn in_time(&self, checked: Checked, wait: Duration) -> Result<Checked, Ended> {
-        match checked.allows(self.filled_at, self.ctx.clock.now(), wait) {
+        // Who has a paper account can become known during a wait.
+        let is_kept_out = wait.is_zero() && !may_enter(self.ctx, &checked.copy.follower);
+        let allowed = match is_kept_out {
+            true => Err(SkipReason::OnlyPaper),
+            false => checked.allows(self.filled_at, self.ctx.clock.now(), wait),
+        };
+        match allowed {
             Ok(()) => Ok(checked),
             Err(reason) => Err(Box::new(skip(self.ctx, &checked.copy, reason).await)),
         }

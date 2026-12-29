@@ -41,6 +41,8 @@ pub struct RunnerParts {
     pub clock: Clock,
     pub own_app: String,
     pub timings: Timings,
+    /// Entries go to paper accounts only.
+    pub paper_only: bool,
     pub notices: mpsc::UnboundedSender<Notice>,
 }
 
@@ -235,6 +237,7 @@ impl Runner {
             clock: parts.clock,
             own_app: parts.own_app,
             timings: parts.timings,
+            paper_only: parts.paper_only,
             notices: parts.notices,
         }
     }

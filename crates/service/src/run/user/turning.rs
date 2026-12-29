@@ -36,6 +36,8 @@ pub enum TurnOnError {
     /// in it.
     CannotLead,
     UnknownFollower(AccountId),
+    /// It is not a paper account, and the service copies to no others.
+    OnlyPaper(AccountId),
     /// Units of the time before are still open, and they would not be copied any
     /// more. The user must know that first.
     HoldsCopied,
@@ -53,6 +55,11 @@ impl fmt::Display for TurnOnError {
             TurnOnError::UnknownFollower(account) => {
                 write!(f, "Account {} is not linked in Cirrus.", account.0)
             }
+            TurnOnError::OnlyPaper(account) => write!(
+                f,
+                "Account {} is not a paper account, and this service copies to paper accounts only.",
+                account.0
+            ),
             TurnOnError::HoldsCopied => write!(f, "Copied units of this setup are still open."),
             TurnOnError::Store(error) => error.fmt(f),
         }
@@ -225,7 +232,9 @@ impl UserLoop {
             return Err(Not::Ever(TurnOnError::NotOff));
         }
         let accounts = read.accounts.as_deref();
-        check_accounts(&setup, accounts.ok_or(NotReady::OrdersNotRead)?)?;
+        let accounts = accounts.ok_or(NotReady::OrdersNotRead)?;
+        check_accounts(&setup, accounts, self.ctx.paper_only)?;
+        self.ctx.papers.learn(accounts);
         let old = store.book(&user, &setup.id).await?;
         if !request.user_knows && old.as_ref().is_some_and(holds_copied) {
             return Err(Not::Ever(TurnOnError::HoldsCopied));
@@ -264,16 +273,22 @@ impl UserLoop {
     }
 }
 
-fn check_accounts(setup: &Setup, accounts: &[AccountView]) -> Result<(), Not> {
+fn check_accounts(setup: &Setup, accounts: &[AccountView], paper_only: bool) -> Result<(), Not> {
     let view = |account: &AccountId| accounts.iter().find(|view| view.account == *account);
     if !view(&setup.lead).is_some_and(AccountView::can_lead) {
         return Err(Not::Ever(TurnOnError::CannotLead));
     }
-    let mut followers = setup.followers.iter().map(|row| &row.account);
-    match followers.find(|account| view(account).is_none()) {
-        Some(unknown) => Err(Not::Ever(TurnOnError::UnknownFollower(unknown.clone()))),
-        None => Ok(()),
+    for follower in setup.followers.iter().map(|row| &row.account) {
+        let error = match view(follower) {
+            None => TurnOnError::UnknownFollower(follower.clone()),
+            Some(view) if paper_only && !view.is_paper() => {
+                TurnOnError::OnlyPaper(follower.clone())
+            }
+            Some(_) => continue,
+        };
+        return Err(Not::Ever(error));
     }
+    Ok(())
 }
 
 async fn read_setup(ctx: &Ctx, setup_id: &str) -> LeadRead {
