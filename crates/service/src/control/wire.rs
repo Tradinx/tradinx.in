@@ -165,6 +165,9 @@ pub struct FollowerRow {
     pub daily_loss: Decimal,
     pub max_delay_secs: u32,
     pub max_gap_pct: Decimal,
+    /// Why it gets no entries whatever its state is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

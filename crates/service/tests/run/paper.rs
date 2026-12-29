@@ -7,6 +7,7 @@ use tradinx_core::{Copy, CopyState, SetupState, Side, SkipReason};
 use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::house::*;
+use crate::logs;
 
 /// A real one, one that nobody knows, almost the right word, and none at all.
 const NOT_PAPER: [Option<&str>; 5] = [
@@ -171,4 +172,26 @@ async fn a_follower_with_two_rows_is_not_turned_on() {
     in_charge(&service).await;
     let error = TurnOnError::OnlyPaper(account("F1"));
     assert_eq!(service.refusal("S1").await, error);
+}
+
+#[tokio::test]
+async fn a_follower_that_is_left_out_is_in_the_log_once() {
+    logs::begin();
+    // No other test has an account with this name.
+    let name = "LEFT-OUT";
+    let (mut house, service) = House::on("paper_told", &[name]).await;
+    use_broker(&house, name, Some("some-broker"));
+    house.looked_at().await;
+    service.stop().await;
+    assert_eq!(logs::with(name).len(), 0);
+    house.paper_only = true;
+    let service = house.start().await;
+    in_charge(&service).await;
+    let is_told = || async { !logs::with(name).is_empty() };
+    house.pass_until("nothing was said", is_told).await;
+    house.looked_at().await;
+    house.looked_at().await;
+    let said = logs::with(name);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("gets no entries") && said[0].contains("S1"));
 }

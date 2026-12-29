@@ -62,7 +62,8 @@ The other lines are right as they are. Never send `.env` to anybody. Whoever has
 The line `TRADINX_PAPER_ONLY=true` protects you from mistakes. As long as it is there, TradinX opens positions in paper accounts and in no others:
 
 - A setup with a real account as a follower cannot be turned on.
-- Even when a setup was on before, no new position is opened in a real account. The list of copies then says why.
+- Even when a setup was on before, no new position is opened in a real account. The list of copies then says why, and `tradinx setups` marks the account.
+- TradinX asks Cirrus before every new position whether the account is a paper account. Without an answer within 3 seconds the trade is not copied.
 - Exits are not held back. A position that was copied into a real account before can still be closed.
 
 The lead may be a real account, because TradinX only reads what you do there. The protection ends only when the line says exactly `false`. Leave it as it is.

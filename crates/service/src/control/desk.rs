@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 use tradinx_cirrus::{AccountView, Cirrus, CirrusError, NoToken, TokenSource};
-use tradinx_core::Setup;
+use tradinx_core::{AccountId, Setup};
 use url::Url;
 
 use super::rows;
@@ -140,10 +140,19 @@ impl Desk {
     }
 
     async fn setups(&self, user: &str) -> Result<Answer, Refusal> {
+        let setups = self.store.found_setups(user).await?.rows;
+        let accounts = match self.paper_only && !setups.is_empty() {
+            true => self.read_accounts(user).await.ok(),
+            false => None,
+        };
+        let left_out = |account: &AccountId| match self.paper_only {
+            true => rows::left_out(accounts.as_deref(), account),
+            false => None,
+        };
         let mut found = Vec::new();
-        for setup in self.store.found_setups(user).await?.rows {
+        for setup in setups {
             let book = self.store.book(user, &setup.id).await?;
-            found.push(rows::setup(&setup, book.as_ref()));
+            found.push(rows::setup(&setup, book.as_ref(), left_out));
         }
         Ok(Answer::Setups(found))
     }
@@ -161,7 +170,7 @@ impl Desk {
     async fn accounts(&self, user: &str) -> Result<Answer, Refusal> {
         let setups = self.store.found_setups(user).await?.rows;
         let accounts = self.read_accounts(user).await?;
-        let row = |view: &AccountView| rows::account(view, &setups, self.paper_only);
+        let row = |view: &AccountView| rows::account(view, &accounts, &setups, self.paper_only);
         Ok(Answer::Accounts(accounts.iter().map(row).collect()))
     }
 

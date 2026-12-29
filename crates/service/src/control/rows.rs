@@ -5,9 +5,14 @@ use tradinx_core::{AccountId, Book, Copy, CopyKind, Follower, Setup, Size};
 
 use super::wire::{AccountRow, AlertRow, CopyRow, FollowerRow, SetupRow};
 use crate::alerts::SavedAlert;
-use crate::run::open_places;
+use crate::run::{is_paper, open_places};
 
-pub fn account(view: &AccountView, setups: &[Setup], paper_only: bool) -> AccountRow {
+pub fn account(
+    view: &AccountView,
+    all: &[AccountView],
+    setups: &[Setup],
+    paper_only: bool,
+) -> AccountRow {
     let is_logged_in = view.status == AccountReadiness::Ready;
     let mut not_a_follower = Vec::new();
     if !view.supported || view.status == AccountReadiness::Unsupported {
@@ -15,7 +20,7 @@ pub fn account(view: &AccountView, setups: &[Setup], paper_only: bool) -> Accoun
     } else if !is_logged_in {
         not_a_follower.push("it is not logged in to its broker".to_string());
     }
-    if paper_only && !view.is_paper() {
+    if paper_only && !is_paper(all, &view.account) {
         not_a_follower.push("it is not a paper account".to_string());
     }
     not_a_follower.extend(use_of(&view.account, setups));
@@ -39,17 +44,33 @@ fn use_of(account: &AccountId, setups: &[Setup]) -> Option<String> {
     Some(format!("it is a follower in setup {}", setup.id))
 }
 
-pub fn setup(setup: &Setup, book: Option<&Book>) -> SetupRow {
+/// Why a follower gets no entries, in a service that copies to paper accounts
+/// only. `accounts` is None when Cirrus did not give them.
+pub fn left_out(accounts: Option<&[AccountView]>, account: &AccountId) -> Option<String> {
+    let why = match accounts {
+        Some(accounts) if is_paper(accounts, account) => return None,
+        Some(_) => "It is not a paper account, so it gets no entries.",
+        None => "Cirrus does not say now whether it is a paper account. It gets no entries then.",
+    };
+    Some(why.to_string())
+}
+
+pub fn setup(
+    setup: &Setup,
+    book: Option<&Book>,
+    left_out: impl Fn(&AccountId) -> Option<String>,
+) -> SetupRow {
+    let row = |row: &Follower| follower(row, left_out(&row.account));
     SetupRow {
         id: setup.id.clone(),
         state: setup.state.clone(),
         lead: setup.lead.0.clone(),
-        followers: setup.followers.iter().map(follower).collect(),
+        followers: setup.followers.iter().map(row).collect(),
         open: book.map(open_places).unwrap_or_default(),
     }
 }
 
-fn follower(row: &Follower) -> FollowerRow {
+fn follower(row: &Follower, left_out: Option<String>) -> FollowerRow {
     let (multiplier, fixed_lots) = match row.size {
         Size::Multiplier(multiplier) => (Some(multiplier), None),
         Size::FixedLots(lots) => (None, Some(lots)),
@@ -63,6 +84,7 @@ fn follower(row: &Follower) -> FollowerRow {
         daily_loss: row.daily_loss,
         max_delay_secs: row.max_delay_secs,
         max_gap_pct: row.max_gap_pct,
+        left_out,
     }
 }
 

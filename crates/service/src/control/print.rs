@@ -115,6 +115,9 @@ fn setup(row: &SetupRow) -> String {
     for follower in &row.followers {
         // Writing to a text always works.
         let _ = write!(text, "\n  follower {}", follower_text(follower));
+        if let Some(why) = &follower.left_out {
+            let _ = write!(text, "\n    {why}");
+        }
     }
     for units in &row.open {
         let _ = write!(text, "\n  copied and open: {units}");

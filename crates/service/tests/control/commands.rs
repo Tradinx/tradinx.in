@@ -5,7 +5,7 @@ use rust_decimal::Decimal;
 use tradinx::alerts::{Alert, AlertKind};
 use tradinx::control::wire::{AccountRow, Answer, Applied, Ask, CopyRow, Reason};
 use tradinx_core::{CopyState, SetupState, Side};
-use tradinx_fake_cirrus::FakeAccount;
+use tradinx_fake_cirrus::{Behaviour, FakeAccount};
 
 use crate::house::{account, in_charge, House, INSTRUMENT, PRICE};
 use crate::world::{MINUTE, USER};
@@ -21,6 +21,14 @@ async fn accounts(office: &Office) -> Vec<AccountRow> {
 async fn copies(office: &Office) -> Vec<CopyRow> {
     match office.ask(Ask::Copies).await {
         Answer::Copies(rows) => rows,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Why the only follower gets no entries.
+async fn left_out(office: &Office) -> Option<String> {
+    match office.ask(Ask::Setups).await {
+        Answer::Setups(mut rows) => rows.remove(0).followers.remove(0).left_out,
         other => panic!("{other:?}"),
     }
 }
@@ -205,4 +213,27 @@ async fn without_the_database_nothing_is_said_to_be_done() {
         );
     }
     house.world.db.stop_failing(failing).await;
+}
+
+/// It was turned on while real accounts were allowed.
+#[tokio::test]
+async fn a_follower_that_gets_no_entries_is_shown() {
+    for paper_only in [true, false] {
+        let mut house = House::new(&format!("ctl_left_{paper_only}"), &["F1"]).await;
+        house.paper_only = paper_only;
+        let service = house.start().await;
+        in_charge(&service).await;
+        let office = Office::open(&house, &service);
+        assert_eq!(left_out(&office).await, None);
+        house.change_account("F1", |row| row.broker = Some("some-broker".into()));
+        let why = left_out(&office).await;
+        assert_eq!(why.is_some(), paper_only, "{why:?}");
+        assert!(why.is_none_or(|why| why.contains("not a paper account")));
+        house.fake().script(Behaviour::RefuseReads {
+            code: "service_unavailable",
+            times: u32::MAX,
+        });
+        let why = left_out(&office).await;
+        assert!(why.is_none_or(|why| why.contains("does not say")));
+    }
 }

@@ -106,6 +106,8 @@ pub struct UserLoop {
     pub(super) exits_due: BTreeMap<AccountId, PositionKey>,
     /// Accounts whose waiting exits the user was told about.
     pub(super) told_waiting: BTreeSet<AccountId>,
+    /// Followers of which the log says that they are no paper accounts.
+    pub(super) told_left_out: BTreeSet<AccountId>,
     pub(super) looked_at_accounts: Option<Duration>,
     pub(super) is_looking_at_accounts: bool,
 
@@ -153,6 +155,7 @@ impl UserLoop {
             away: BTreeMap::new(),
             exits_due: BTreeMap::new(),
             told_waiting: BTreeSet::new(),
+            told_left_out: BTreeSet::new(),
             looked_at_accounts: None,
             is_looking_at_accounts: false,
             owed: BTreeSet::new(),

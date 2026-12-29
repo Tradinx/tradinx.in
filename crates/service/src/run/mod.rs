@@ -24,6 +24,7 @@ mod user;
 pub use ctx::{Ctx, Notice, Parts, Timings};
 pub use gate::{Gate, Permit};
 pub use login::UserTokens;
+pub(crate) use paper::is_paper;
 pub use runner::{Health, Runner, RunnerParts};
 pub(crate) use user::open_places;
 pub use user::{
