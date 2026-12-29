@@ -1,6 +1,7 @@
 //! A session ends with the access that it was made with. Otherwise an old cookie
 //! would open what a later login brings.
 
+use mongodb::bson::{doc, Document};
 use tradinx::tokens::TokenError;
 use tradinx_fake_cirrus::Behaviour;
 
@@ -83,9 +84,15 @@ async fn logging_out_everywhere_ends_all_sessions_of_one_user() {
     let world = World::new("sessions_everywhere").await;
     let own = [world.logged_in(USER).await, world.logged_in(USER).await];
     let other = world.logged_in(OTHER_USER).await;
+    let rows = world.db.raw.collection::<Document>("sessions");
+    let of_user = || rows.find_one(doc! { "user": USER });
+    let row = of_user().await.unwrap().unwrap();
 
     world.login.log_out_everywhere(USER).await.unwrap();
 
+    assert_eq!(of_user().await.unwrap(), None);
+    // A login that was under way saves its session only now.
+    rows.insert_one(row).await.unwrap();
     for browser in &own {
         assert!(!is_open(&world, browser).await);
     }
@@ -121,8 +128,6 @@ async fn a_refresh_that_ends_later_brings_no_session_back() {
 /// then, and after a crash in between, they open nothing.
 #[tokio::test]
 async fn a_session_that_was_left_behind_opens_nothing() {
-    use mongodb::bson::Document;
-
     let world = World::new("sessions_left").await;
     let old = world.logged_in(USER).await;
     let rows = world.db.raw.collection::<Document>("sessions");
