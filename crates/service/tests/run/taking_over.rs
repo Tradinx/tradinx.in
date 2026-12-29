@@ -7,6 +7,7 @@ use tradinx::run::{NotReady, TakeLeadError, TakenOver};
 use tradinx_core::{Copy, NotYet, OrderState, SetupState, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeInstrument, Settlement};
 
+use crate::exit_now::{pressed, until_position};
 use crate::house::*;
 use crate::lead_position::{change_lead, changed, resting, until_told};
 use crate::old_units::old_and_new;
@@ -66,7 +67,7 @@ async fn all_that_asks_for_exits(house: &House, service: Service) -> Service {
 }
 
 /// The lead holds something else than its 150. What followers hold too much stays,
-/// whatever happens.
+/// whatever happens, until the user chooses "Exit now".
 #[tokio::test]
 async fn units_that_the_lead_does_not_hold_any_more_wait_for_the_user() {
     let cases = [
@@ -99,12 +100,26 @@ async fn units_that_the_lead_does_not_hold_any_more_wait_for_the_user() {
         let named = is_named.and_then(|row| row.alert.units);
         assert_eq!(named, Some(too_many).filter(|units| *units > 0), "{name}");
 
-        let _service = all_that_asks_for_exits(&house, service).await;
+        let service = all_that_asks_for_exits(&house, service).await;
 
         assert_eq!((house.sends(), house.position("F1")), (sent, 150), "{name}");
         let now = (house.held("F1").await, by_hand(&house).await);
         assert_eq!(now, (still_copied, too_many), "{name}");
         assert_eq!(changed(&house).await, None, "{name}");
+
+        let answer = pressed(&house, &service).await;
+
+        assert_eq!(answer.is_ok(), too_many > 0, "{name}");
+        until_position(&house, still_copied).await;
+        house
+            .pass_until("units are still counted", || async {
+                by_hand(&house).await == 0
+            })
+            .await;
+        house.looked_at().await;
+        let now = (house.held("F1").await, house.position("F1"));
+        assert_eq!(now, (still_copied, still_copied), "{name}");
+        assert!(house.alert(AlertKind::ExitNeeded).await.is_none(), "{name}");
     }
 }
 

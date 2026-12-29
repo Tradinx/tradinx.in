@@ -52,11 +52,19 @@ fn is_turned(copy: &Copy, net: i64) -> bool {
     net.signum() == copy.side.sign()
 }
 
-/// Reads the position until it is certainly from after the last fill.
+/// Whether an exit can close units of the user now.
 pub async fn prove(ctx: &Ctx, copy: &Copy) -> Proof {
-    let Some(filled_at) = last_fill(ctx, copy).await else {
-        return Proof::None;
-    };
+    match net_now(ctx, copy).await {
+        None => Proof::None,
+        Some(net) if is_turned(copy, net) => Proof::Turned,
+        Some(_) => Proof::NotTurned,
+    }
+}
+
+/// Reads the position until it is certainly from after the last fill. None when
+/// nobody can say.
+pub async fn net_now(ctx: &Ctx, copy: &Copy) -> Option<i64> {
+    let filled_at = last_fill(ctx, copy).await?;
     let began = ctx.clock.steady();
     // The time of the position after which a new one was asked for last.
     let mut asked_after = None;
@@ -66,10 +74,7 @@ pub async fn prove(ctx: &Ctx, copy: &Copy) -> Proof {
             if net == 0 {
                 end_left_behind(ctx, copy).await;
             }
-            return match is_turned(copy, net) {
-                true => Proof::Turned,
-                false => Proof::NotTurned,
-            };
+            return Some(net);
         }
         if asked_after != Some(read_at) {
             asked_after = Some(read_at);
@@ -78,7 +83,7 @@ pub async fn prove(ctx: &Ctx, copy: &Copy) -> Proof {
             tokio::spawn(refresh(ctx.clone(), copy.clone()));
         }
         if ctx.clock.steady().saturating_sub(began) >= LONGEST_LOOK {
-            return Proof::None;
+            return None;
         }
         ctx.clock.pause(READ_EVERY).await;
     }

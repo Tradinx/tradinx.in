@@ -105,7 +105,7 @@ impl UserLoop {
     }
 
     /// Also when the feed has not said it yet.
-    async fn has_no_access(&self) -> bool {
+    pub(super) async fn has_no_access(&self) -> bool {
         self.is_out || self.ctx.tokens.get(&self.ctx.user).await == Err(TokenError::AccessRemoved)
     }
 

@@ -12,13 +12,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tradinx_cirrus::{Cirrus, FeedTimings};
-use tradinx_core::PositionKey;
+use tradinx_core::{AccountId, PositionKey};
 use url::Url;
 
 use super::term::Term;
 use super::user::{
-    DeleteError, Deleted, Deletion, NotReady, Request, Source, TakeLead, TakeLeadError, TakenOver,
-    TurnOn, TurnOnError, TurnedOn,
+    DeleteError, Deleted, Deletion, ExitAsked, ExitNow, ExitNowError, NotReady, Request, Source,
+    TakeLead, TakeLeadError, TakenOver, TurnOn, TurnOnError, TurnedOn,
 };
 use super::{Gate, Notice, Parts, Timings};
 use crate::clock::Clock;
@@ -333,6 +333,33 @@ impl Runner {
             Ok(Some(answer)) => answer,
             Ok(None) => Err(TakeLeadError::GoesOn),
             Err(why) => Err(TakeLeadError::NotReady(why)),
+        }
+    }
+
+    /// "Exit now": exits what the follower holds of this position and the lead does
+    /// not. The follower goes on copying, if it does. Units from before the setup was
+    /// turned on again (`LeftBehind`) are not known here any more.
+    pub async fn exit_now(
+        &self,
+        user: &str,
+        setup_id: &str,
+        account: &AccountId,
+        key: &PositionKey,
+    ) -> Result<ExitAsked, ExitNowError> {
+        let asked_at = self.parts.clock.now();
+        let request = |answer| {
+            Request::ExitNow(ExitNow {
+                setup_id: setup_id.to_string(),
+                account: account.clone(),
+                key: key.clone(),
+                asked_at,
+                answer,
+            })
+        };
+        match self.ask_in_time(user, request).await {
+            Ok(Some(answer)) => answer,
+            Ok(None) => Err(ExitNowError::GoesOn),
+            Err(why) => Err(ExitNowError::NotReady(why)),
         }
     }
 

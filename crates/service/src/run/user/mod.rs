@@ -16,8 +16,10 @@
 //!    event either (`daily`, `lead_position`).
 //! 7. What the user asks for comes as a `Request`: `turning` turns a setup on,
 //!    `taking_over` takes over the position of a lead, and `deleting` deletes a
-//!    setup. The first two need the lead of one moment (`moment`). `access` ends copying when the user has taken
-//!    the access back, and `access_back` tells what is open after the next login.
+//!    setup. The first two need the lead of one moment (`moment`). `exit_now`
+//!    exits what the lead does not hold any more.
+//! 8. `access` ends copying when the user has taken the access back, and
+//!    `access_back` tells what is open after the next login.
 
 mod access;
 mod access_back;
@@ -27,6 +29,7 @@ mod conflicts;
 mod daily;
 mod deleting;
 mod differing;
+mod exit_now;
 mod failing;
 mod feed;
 mod follow;
@@ -53,11 +56,14 @@ pub(super) enum Request {
     TurnOn(TurnOn),
     TakeLead(TakeLead),
     Delete(Deletion),
+    ExitNow(ExitNow),
 }
 
 pub use begin::NotReady;
 pub(super) use deleting::Deletion;
 pub use deleting::{DeleteError, Deleted};
+pub(super) use exit_now::ExitNow;
+pub use exit_now::{ExitAsked, ExitNowError};
 pub(super) use state::{Source, UserLoop};
 pub(super) use taking_over::TakeLead;
 pub use taking_over::{TakeLeadError, TakenOver};

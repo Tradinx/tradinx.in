@@ -1,6 +1,6 @@
 //! Why an exit ends, and what its copy says then.
 
-use tradinx_core::{Book, Copy, CopyState, ExitTry, FollowerState, Setup, SetupState, SkipReason};
+use tradinx_core::{Book, Copy, CopyState, ExitTry, Halt, Setup, SkipReason};
 
 use super::answer::{then, Then};
 use super::progress::Progress;
@@ -77,16 +77,17 @@ pub fn is_seen_as_now(book: &Book, copy: &Copy) -> bool {
 }
 
 /// Why the exits of this copy's follower are not sent any more. A pause only
-/// stops entries.
+/// stops entries. One that the user has asked for goes on as long as copying is
+/// stopped no further than it was then.
 pub fn why_dropped(copy: &Copy, setup: Option<&Setup>) -> Option<SkipReason> {
-    let Some(setup) = setup.filter(|setup| setup.state != SetupState::Off) else {
+    let Some(halt) = setup.map(|setup| setup.halt_of(&copy.follower)) else {
         return Some(SkipReason::SetupPaused);
     };
-    let mut followers = setup.followers.iter();
-    let Some(follower) = followers.find(|row| row.account == copy.follower) else {
-        return Some(SkipReason::FollowerStopped);
-    };
-    (follower.state == FollowerState::Stopped).then_some(SkipReason::FollowerStopped)
+    match halt {
+        halt if halt <= copy.asked_while.unwrap_or(Halt::No) => None,
+        Halt::Off => Some(SkipReason::SetupPaused),
+        _ => Some(SkipReason::FollowerStopped),
+    }
 }
 
 /// What the last try leads to, once its orders are over. None when there is

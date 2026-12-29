@@ -17,6 +17,7 @@ mod day;
 mod deleted_days;
 mod deleting;
 mod differing;
+mod exit_now;
 mod failing;
 mod feed;
 #[allow(dead_code)]
