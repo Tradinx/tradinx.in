@@ -114,6 +114,7 @@ pub struct Alert {
     /// Orders of the lead that could not be saved, by ID, with their filled
     /// units, for `CopyingFailed`. For `CopyUnreadable` the IDs of the copies. It
     /// is open until each of them is saved or read, or the user marks it as done.
+    /// For `AccessRemoved` the setups that are not saved as off, by ID.
     /// Empty for all others.
     #[serde(default)]
     pub unsaved: Vec<(String, i64)>,

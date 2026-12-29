@@ -203,7 +203,6 @@ async fn the_next_login_ends_what_was_told_about_one_account() {
 async fn a_restart_without_a_login_is_not_told_as_one() {
     let (house, service) = two_setups("back_not_yet").await;
     remove(&house).await;
-    let told = house.alert(AlertKind::AccessRemoved).await;
     service.stop().await;
 
     let service = house.start().await;
@@ -221,7 +220,8 @@ async fn a_restart_without_a_login_is_not_told_as_one() {
             })
             .await;
     }
-    assert_eq!(house.alert(AlertKind::AccessRemoved).await, told);
+    let text = house.until_alert(AlertKind::AccessRemoved).await.alert.text;
+    assert!(!text.contains(BACK), "{text}");
 }
 
 /// The service was not there for the login.

@@ -30,7 +30,7 @@ async fn count_once(ctx: &Ctx, copy_id: &str, answer: Option<&Answer>) -> Result
         return Ok(before);
     }
     let answered = answer.map_or_else(|| before.clone(), |answer| answer.on(&before));
-    let setup = ctx.store.setup(&ctx.user, &before.setup_id).await?;
+    let setup = ctx.setup(&before.setup_id).await?;
     let now = ctx.clock.now();
     let after = match match_entry(&answered, &ctx.known.orders(&before.follower)) {
         Some(progress) => {

@@ -266,6 +266,8 @@ pub struct CopyChange<'a> {
     /// What `exit` and `book` were worked out from. When it has changed since,
     /// it is a `Conflict`: the follower may be stopped by now.
     pub setup: Option<&'a Setup>,
+    /// The setup counts as off, although it is saved in another state.
+    pub is_off: bool,
     /// A new copy.
     pub exit: Option<&'a Copy>,
     /// Those about open units are not among them: they are worked out here.
@@ -293,6 +295,7 @@ impl<'a> CopyChange<'a> {
             after,
             book: None,
             setup: None,
+            is_off: false,
             exit: None,
             alerts: None,
             cause: None,
@@ -494,7 +497,8 @@ impl SaveCopy<'_> {
             units => units.min(store.asked_to_exit(self.user, copy, session).await?),
         };
         let news = self.change.cause.map(|cause| News { copy, cause });
-        let units = Units::Book { book, news };
+        let is_off = self.change.is_off;
+        let units = Units::Book { book, news, is_off };
         let told = store.tell_open_units(by, units, session).await?;
         let late = store.tell_named_units(by, (copy, named), session).await?;
         Ok(told.into_iter().chain(late).collect())

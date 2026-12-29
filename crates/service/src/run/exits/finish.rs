@@ -61,7 +61,7 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
     // The last units can fill while it is given up.
     let is_done = copy.units > 0 && copy.filled_units >= copy.units;
     let ending = if is_done { &Ending::Done } else { ending };
-    let setup = ctx.store.setup(&ctx.user, &copy.setup_id).await?;
+    let setup = ctx.setup(&copy.setup_id).await?;
     let book = ctx.store.book(&ctx.user, &copy.setup_id).await?;
     // Another book knows nothing of this exit.
     let book = book.filter(|book| is_exiting(book, copy));

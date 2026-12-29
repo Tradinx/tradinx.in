@@ -51,7 +51,7 @@ impl UserLoop {
             self.keep_for_later(setup, orders).await;
             return Ok(());
         }
-        if self.not_off.contains(&setup.id) {
+        if self.ctx.removed.is_not_off(&setup.id) {
             // It must not copy, and is saved as on. So it has to wait.
             if self.is_failing(&setup.id)
                 || !self

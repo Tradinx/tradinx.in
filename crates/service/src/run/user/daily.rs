@@ -291,7 +291,8 @@ impl UserLoop {
                 true => book,
                 false => prune(&book, today),
             };
-            if book != before {
+            // With a save the alerts would go by the state that is saved.
+            if book != before && !self.ctx.removed.is_not_off(&setup.id) {
                 let step = Step {
                     book: book.clone(),
                     fill: None,
@@ -308,7 +309,7 @@ impl UserLoop {
 
     /// False for a setup that copies nothing and holds nothing.
     pub(super) fn is_counted(&self, setup: &Setup, book: &Book) -> bool {
-        let is_off = setup.state == SetupState::Off || self.not_off.contains(&setup.id);
+        let is_off = setup.state == SetupState::Off || self.ctx.removed.is_not_off(&setup.id);
         !is_off || holds_copied(book)
     }
 

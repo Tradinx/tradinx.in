@@ -130,7 +130,7 @@ async fn work(ctx: &Ctx, id: &str) -> Result<Finished, StoreError> {
     if exit.state == CopyState::Pending {
         // Also before one that is dropped: what still fills would be open too.
         settle_before(ctx, &exit).await?;
-        let setup = ctx.store.setup(&ctx.user, &exit.setup_id).await?;
+        let setup = ctx.setup(&exit.setup_id).await?;
         if let Some(reason) = why_dropped(&exit, setup.as_ref()) {
             return finish(ctx, id, Ending::Dropped(reason)).await;
         }

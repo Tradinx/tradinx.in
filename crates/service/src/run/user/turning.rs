@@ -223,6 +223,10 @@ impl UserLoop {
         if !self.is_ready() {
             return Err(Not::Yet(NotReady::NoFeed));
         }
+        if self.ctx.removed.is_not_off(&request.setup_id) {
+            // It would be turned off once more.
+            return Err(Not::Yet(NotReady::DatabaseAway));
+        }
         let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
         let setup = store.setup(&user, &request.setup_id).await?;
         let setup = setup.ok_or(Not::Ever(TurnOnError::NotFound))?;

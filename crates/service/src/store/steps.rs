@@ -140,6 +140,7 @@ impl Work for SaveStep<'_> {
         let units = Units::Book {
             book: &self.book,
             news: None,
+            is_off: false,
         };
         let raised = store.tell_open_units(by, units, session).await?;
         Ok(Saved::New(raised))

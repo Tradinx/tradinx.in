@@ -103,7 +103,7 @@ impl Request<'_> {
     /// leave, whatever became of the ones before. A new book knows no old exit.
     async fn is_dropped(&self) -> Result<bool, StoreError> {
         let (ctx, copy) = (self.ctx, self.copy);
-        let setup = ctx.store.setup(&ctx.user, &copy.setup_id);
+        let setup = ctx.setup(&copy.setup_id);
         let (setup, book) = tokio::try_join!(setup, book_of(ctx, copy))?;
         Ok(why_dropped(copy, setup.as_ref()).is_some() || !is_exiting(&book, copy))
     }

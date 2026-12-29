@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use tradinx_core::{AccountId, Book, Follower, LeadDiffers, PositionKey, Setup};
 
+use super::access_back::LeftOver;
 use crate::alerts::{Alert, AlertKind};
 use crate::open::{copied_units, off_first, units_at, CANCEL_AND_EXIT, EXITED, UNSEEN};
 
@@ -38,34 +39,66 @@ fn of_the_user(kind: AlertKind, text: String) -> Alert {
     }
 }
 
-/// `held` names the copied units that are open.
-pub fn access_removed(held: &[String]) -> Alert {
-    let open = match held.is_empty() {
-        true => "No copied units are open.".to_string(),
+pub fn access_removed(left: &LeftOver) -> Alert {
+    let off = match left.not_off.is_empty() {
+        true => "so all setups were turned off.".to_string(),
+        false => format!("so copying has stopped. {}", not_off(left)),
+    };
+    let open = match left.open.is_empty() {
+        true => NOTHING_OPEN.to_string(),
         false => format!(
             "These copied units still count as open, and nothing closes them now: {}. \
              {EXITED} {EXITED_SOME} {CANCEL_AND_EXIT} {LOOK_FIRST}",
-            held.join(", ")
+            left.open.join(", ")
         ),
     };
     let text = format!(
-        "Cirrus does not accept the login any more, so all setups were turned off. {open} Log in \
-         with Cirrus again before you turn a setup on."
+        "Cirrus does not accept the login any more, {off} {open} Log in with Cirrus again before \
+         you turn a setup on."
     );
-    of_the_user(AlertKind::AccessRemoved, text)
+    about_the_access(left, text)
 }
 
-/// The next login. `open` names the copied units that the setups still count.
-pub fn access_is_back(open: &[String]) -> Alert {
+/// The next login.
+pub fn access_is_back(left: &LeftOver) -> Alert {
+    let off = match left.not_off.is_empty() {
+        true => String::new(),
+        false => format!(" {}", not_off(left)),
+    };
+    let open = match left.open.is_empty() {
+        true => NOTHING_OPEN.to_string(),
+        false => format!(
+            "These copied units still count as open, and nothing closes them now: {}. Compare them \
+             with the positions of the leads in your broker's app. {EXITED} {EXITED_SOME} \
+             {CANCEL_AND_EXIT} {LOOK_FIRST} Then mark this as done. A setup that you turn on \
+             again does not know them any more, and never exits them.",
+            left.open.join(", ")
+        ),
+    };
     let text = format!(
-        "{BACK}, but the setups that were turned off with the old login stay off. What their leads \
-         did meanwhile was not copied, and that includes exits. These copied units still count as \
-         open, and nothing closes them now: {}. Compare them with the positions of the leads in \
-         your broker's app. {EXITED} {EXITED_SOME} {CANCEL_AND_EXIT} {LOOK_FIRST} Then mark this as done. A setup that you \
-         turn on again does not know them any more, and never exits them.",
-        open.join(", ")
+        "{BACK}, but the setups that were turned off with the old login stay off.{off} What their \
+         leads did meanwhile was not copied, and that includes exits. {open}"
     );
-    of_the_user(AlertKind::AccessRemoved, text)
+    about_the_access(left, text)
+}
+
+/// The setups in `unsaved` are what the next service must know.
+fn about_the_access(left: &LeftOver, text: String) -> Alert {
+    Alert {
+        unsaved: left.ids().into_iter().map(|id| (id, 0)).collect(),
+        ..of_the_user(AlertKind::AccessRemoved, text)
+    }
+}
+
+const NOTHING_OPEN: &str = "No copied units are open.";
+
+fn not_off(left: &LeftOver) -> String {
+    let names: Vec<&str> = left.not_off.values().map(String::as_str).collect();
+    format!(
+        "These setups could not be saved as turned off: {}. They copy and exit nothing all the \
+         same, and it is tried again by itself. Until then this alert comes back.",
+        names.join(", ")
+    )
 }
 
 /// These alerts can name units of more than one account.

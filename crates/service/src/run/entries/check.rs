@@ -48,7 +48,7 @@ impl Checked {
     ) -> Result<Checked, StoreError> {
         Ok(Checked {
             copy: copy.clone(),
-            setup: ctx.store.setup(&ctx.user, &copy.setup_id).await?,
+            setup: ctx.setup(&copy.setup_id).await?,
             book: ctx.store.book(&ctx.user, &copy.setup_id).await?,
             market: market.cloned(),
         })

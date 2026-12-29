@@ -117,7 +117,7 @@ struct News {
 /// alerts. Once it is clear how a lost one ended, the exit for what is owed by
 /// then is saved with it and started.
 pub async fn save_known(ctx: &Ctx, before: &Copy, after: Copy) -> Result<Copy, StoreError> {
-    let setup = ctx.store.setup(&ctx.user, &before.setup_id).await?;
+    let setup = ctx.setup(&before.setup_id).await?;
     let is_of_this_book = ctx.store.is_of_current_book(&ctx.user, before).await?;
     if before.is_written_off || !is_of_this_book {
         count_entries(ctx, before).await?;

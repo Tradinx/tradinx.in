@@ -89,8 +89,6 @@ pub struct UserLoop {
     pub(super) is_out: bool,
     /// The open alerts about that, at the last look.
     pub(super) removals: Vec<Removal>,
-    /// Setups that could not be turned off then. They copy nothing.
-    pub(super) not_off: BTreeSet<String>,
 
     pub(super) rows: OrderRows,
     /// Whose order book was heard in this connection.
@@ -151,7 +149,6 @@ impl UserLoop {
             is_recovered: false,
             is_out: false,
             removals: Vec::new(),
-            not_off: BTreeSet::new(),
             rows: OrderRows::default(),
             heard: BTreeSet::new(),
             failing: BTreeMap::new(),
@@ -181,6 +178,7 @@ impl UserLoop {
         forget_all_positions(&self.ctx);
         // Before anything can sell: what that loses is a loss of today.
         self.try_kept_prices().await?;
+        self.read_not_off().await?;
         self.open_feed();
         let clock = self.ctx.clock.clone();
         let every = self.ctx.timings.look_every;

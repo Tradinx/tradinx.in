@@ -3,76 +3,150 @@
 //! did meanwhile is in no order book of a later day. The alert stays until the
 //! user has looked, or until nothing copied is open any more.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use tradinx_core::{AccountId, Book, InDoubt, SetupState};
+use tradinx_core::{AccountId, Book, InDoubt, Setup, SetupState};
 
+use super::lead::Waits;
 use super::state::UserLoop;
 use super::texts;
 use crate::alerts::{Alert, AlertKind};
 use crate::open::{copied_units, units_at};
 use crate::store::StoreError;
 
-/// An open alert that the access was removed: its account, and what it says. The
-/// one about all setups has no account.
-pub(super) type Removal = (Option<AccountId>, String);
+/// An open alert that the access was removed.
+#[derive(Clone)]
+pub(super) struct Removal {
+    /// None for the one about all setups.
+    account: Option<AccountId>,
+    text: String,
+    /// The setups that it says are not saved as off, by ID.
+    not_off: BTreeSet<String>,
+}
 
 pub(super) fn removals(open: &[&Alert]) -> Vec<Removal> {
     let own = open
         .iter()
         .filter(|alert| alert.kind == AlertKind::AccessRemoved);
-    own.map(|alert| (alert.account.clone(), alert.text.clone()))
-        .collect()
+    let own = own.map(|alert| Removal {
+        account: alert.account.clone(),
+        text: alert.text.clone(),
+        not_off: alert.unsaved.iter().map(|(id, _)| id.clone()).collect(),
+    });
+    own.collect()
+}
+
+/// What nobody copies or exits any more.
+pub(super) struct LeftOver {
+    /// The copied units that are open.
+    pub open: Vec<String>,
+    /// How to name each setup that is not saved as off, by its ID.
+    pub not_off: BTreeMap<String, String>,
+}
+
+impl LeftOver {
+    pub fn ids(&self) -> BTreeSet<String> {
+        self.not_off.keys().cloned().collect()
+    }
 }
 
 impl UserLoop {
+    /// What the service before this one could not turn off. Nothing may be copied
+    /// or exited until that is known.
+    pub(super) async fn read_not_off(&mut self) -> Result<(), StoreError> {
+        let mut waits = Waits::default();
+        let open = loop {
+            match self.ctx.store.open_alerts(&self.ctx.user).await {
+                Err(StoreError::Unavailable) => self.wait(&mut waits).await?,
+                result => break result?,
+            }
+        };
+        let told: Vec<_> = open.iter().map(|row| &row.alert).collect();
+        let named = removals(&told).into_iter().flat_map(|row| row.not_off);
+        self.ctx.removed.add(named);
+        Ok(())
+    }
+
     /// Also after a restart, which knows nothing of the time without a login.
     pub(super) async fn look_at_the_next_login(&mut self) {
-        if self.removals.is_empty() || self.ctx.tokens.get(&self.ctx.user).await.is_err() {
+        let is_in = self.ctx.tokens.get(&self.ctx.user).await.is_ok();
+        let (of_all, of_one): (Vec<_>, Vec<_>) = self
+            .removals
+            .clone()
+            .into_iter()
+            .partition(|row| row.account.is_none());
+        for row in of_one.iter().filter(|_| is_in) {
+            self.solve(AlertKind::AccessRemoved, row.account.as_ref())
+                .await;
+        }
+        let (told, removed) = (of_all.first(), &self.ctx.removed);
+        let is_over = told.is_none() && !removed.is_untold() && removed.not_off().is_empty();
+        // Without a login the loop hears of it first.
+        if is_over || !(is_in || self.is_out) {
             return;
         }
-        for (account, told) in self.removals.clone() {
-            let result = match account {
-                Some(_) => {
-                    self.solve(AlertKind::AccessRemoved, account.as_ref()).await;
-                    Ok(())
-                }
-                None => self.tell_what_is_left(&told).await,
-            };
-            if let Err(error) = result {
-                tracing::error!(%error, "nobody was told what is open after the login");
-            }
+        if let Err(error) = self.tell_what_is_left(told, is_in).await {
+            tracing::error!(%error, "nobody was told what is open since the access was removed");
         }
     }
 
-    /// A setup that is on again has a new book, and an alert names what the old one
-    /// had.
-    async fn tell_what_is_left(&self, told: &str) -> Result<(), StoreError> {
-        let (store, user) = (&self.ctx.store, &self.ctx.user);
-        let setups = store.found_setups(user).await?;
-        let is_off = |id: &String, state: &SetupState| {
-            *state == SetupState::Off || self.not_off.contains(id)
-        };
-        let off = setups.rows.iter().filter(|row| is_off(&row.id, &row.state));
-        let unreadable = setups.unreadable.iter();
-        let unreadable = unreadable.filter_map(|row| row.setup_id.as_ref());
-        let open = self
-            .open_in(off.map(|row| &row.id).chain(unreadable))
-            .await?;
-        if open.is_empty() {
+    /// Saves what has changed since the user was told. A setup that is on again has a
+    /// new book, and an alert names what the old one had.
+    async fn tell_what_is_left(
+        &self,
+        told: Option<&Removal>,
+        is_in: bool,
+    ) -> Result<(), StoreError> {
+        let (removed, left) = (&self.ctx.removed, self.left_over().await?);
+        if is_in && left.open.is_empty() && left.not_off.is_empty() {
             self.solve(AlertKind::AccessRemoved, None).await;
+            removed.is_saved_with(BTreeSet::new());
             return Ok(());
         }
-        let alert = texts::access_is_back(&open);
-        if alert.text != told {
-            store.raise_alert(user, &alert).await?;
+        let alert = match is_in {
+            true => texts::access_is_back(&left),
+            false => texts::access_removed(&left),
+        };
+        let is_told = match told {
+            // Units that change before the next login are told with that.
+            Some(told) => told.not_off == left.ids() && (!is_in || told.text == alert.text),
+            // The user has looked, but it still is not off.
+            None => left.not_off.is_empty(),
+        };
+        if removed.is_untold() || !is_told {
+            self.ctx.store.raise_alert(&self.ctx.user, &alert).await?;
         }
+        removed.is_saved_with(left.ids());
         Ok(())
+    }
+
+    pub(super) async fn left_over(&self) -> Result<LeftOver, StoreError> {
+        let setups = self.ctx.store.found_setups(&self.ctx.user).await?;
+        let not_off = self.ctx.removed.not_off();
+        let is_off = |setup: &Setup| setup.state == SetupState::Off;
+        let on = setups.rows.iter().filter(|setup| !is_off(setup));
+        let on = on.map(|setup| (setup.id.clone(), name_of(&setup.id, Some(&setup.lead))));
+        let unreadable = setups.unreadable.iter();
+        let unreadable = unreadable.filter_map(|row| {
+            let id = row.setup_id.as_ref()?;
+            Some((id.clone(), name_of(id, row.account.as_ref())))
+        });
+        let unreadable: Vec<_> = unreadable.collect();
+        let still = on.chain(unreadable.iter().cloned());
+        let still = still.filter(|(id, _)| not_off.contains(id));
+        let off = setups.rows.iter();
+        let off = off.filter(|setup| is_off(setup) || not_off.contains(&setup.id));
+        let off = off.map(|setup| &setup.id);
+        let open = self.open_in(off.chain(unreadable.iter().map(|(id, _)| id)));
+        Ok(LeftOver {
+            open: open.await?,
+            not_off: still.collect(),
+        })
     }
 
     /// The copied units in the books of these setups. A book that cannot be read
     /// may have some.
-    pub(super) async fn open_in(
+    async fn open_in(
         &self,
         setup_ids: impl Iterator<Item = &String>,
     ) -> Result<Vec<String>, StoreError> {
@@ -93,6 +167,14 @@ impl UserLoop {
             open.push(format!("units of the setup {id}, which cannot be read"));
         }
         Ok(open)
+    }
+}
+
+/// `lead` is None when that cannot be read either.
+fn name_of(setup_id: &str, lead: Option<&AccountId>) -> String {
+    match lead {
+        Some(lead) => format!("the one of lead account {}", lead.0),
+        None => format!("the setup {setup_id}"),
     }
 }
 

@@ -5,6 +5,7 @@ use tradinx_core::{CopyKind, CopyState, Setup, SetupState, SkipReason};
 
 use super::super::entries::save::skip;
 use super::super::hours::{is_open, Purpose};
+use super::access_back::LeftOver;
 use super::conflicts::Conflicts;
 use super::lead::Waits;
 use super::state::UserLoop;
@@ -19,9 +20,9 @@ impl UserLoop {
         self.end_turning();
         let mut waits = Waits::default();
         let (mut was_on, mut conflicts) = (false, Conflicts::default());
-        let held = loop {
+        let left = loop {
             match self.end_copying(&mut was_on, &conflicts).await {
-                Ok(held) => break held,
+                Ok(left) => break left,
                 Err(StoreError::Conflict | StoreError::NotFound) => conflicts.wait().await,
                 Err(StoreError::Unavailable) => self.wait(&mut waits).await?,
                 Err(error) => return Err(error),
@@ -29,29 +30,30 @@ impl UserLoop {
         };
         self.is_copying = false;
         self.owed.clear();
-        if (was_on || !held.is_empty()) && !self.is_removal_told().await {
-            self.ctx.raise(texts::access_removed(&held)).await;
+        if (was_on || !left.open.is_empty()) && !self.is_removal_told().await {
+            match self.ctx.raise(texts::access_removed(&left)).await {
+                true => self.ctx.removed.is_saved_with(left.ids()),
+                false => self.ctx.removed.set_untold(),
+            }
         }
         Ok(())
     }
 
-    /// Turns everything off, ends what waits, and gives the copied units that
-    /// are open.
+    /// Turns everything off, ends what waits, and gives what is left.
     async fn end_copying(
         &mut self,
         was_on: &mut bool,
         conflicts: &Conflicts,
-    ) -> Result<Vec<String>, StoreError> {
+    ) -> Result<LeftOver, StoreError> {
         let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
         let Found {
             rows: setups,
             unreadable,
         } = store.found_setups(&user).await?;
-        let unreadable = unreadable.into_iter().filter_map(|row| row.setup_id);
-        let unreadable: Vec<String> = unreadable.collect();
         // They are turned off as soon as they can be read.
         *was_on |= !unreadable.is_empty();
-        self.not_off.extend(unreadable.iter().cloned());
+        let removed = self.ctx.removed.clone();
+        removed.add(unreadable.into_iter().filter_map(|row| row.setup_id));
         for setup in setups.iter().filter(|setup| setup.state != SetupState::Off) {
             let off = Setup {
                 state: SetupState::Off,
@@ -63,7 +65,8 @@ impl UserLoop {
                 // The others are turned off all the same.
                 Err(error) => {
                     tracing::error!(setup = setup.id, %error, "a setup was not turned off");
-                    self.not_off.insert(setup.id.clone());
+                    removed.add([setup.id.clone()]);
+                    self.stop_in_alerts(&off).await;
                 }
             }
             *was_on = true;
@@ -78,30 +81,39 @@ impl UserLoop {
         // Their setup is off, so they end without a request.
         let exits: Vec<_> = exits.into_iter().cloned().collect();
         self.hand_on(&exits);
-        let ids = setups.iter().map(|setup| &setup.id);
-        self.open_in(ids.chain(&unreadable)).await
+        self.left_over().await
     }
 
+    /// Each stays among them until the alert about them says so too. Otherwise the
+    /// next service would turn it off again, whatever the user has done since.
     pub(super) async fn turn_off_again(&mut self) {
         let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
-        for setup_id in self.not_off.clone() {
+        for setup_id in self.ctx.removed.not_off() {
             let turned_off = match store.setup(&user, &setup_id).await {
                 Ok(Some(setup)) if setup.state != SetupState::Off => {
                     let off = Setup {
                         state: SetupState::Off,
                         ..setup.clone()
                     };
-                    store.change_setup(&user, &setup, &off).await
+                    let saved = store.change_setup(&user, &setup, &off).await;
+                    if saved.is_err() {
+                        self.stop_in_alerts(&off).await;
+                    }
+                    saved
                 }
                 Ok(_) => Ok(()),
                 Err(error) => Err(error),
             };
-            match turned_off {
-                Ok(()) => {
-                    self.not_off.remove(&setup_id);
-                }
-                Err(error) => tracing::error!(setup_id, %error, "a setup was not turned off"),
+            if let Err(error) = turned_off {
+                tracing::error!(setup_id, %error, "a setup was not turned off");
             }
+        }
+    }
+
+    /// The setup is not saved as off, but what is told of its units goes by that.
+    async fn stop_in_alerts(&self, off: &Setup) {
+        if let Err(error) = self.ctx.store.stop_in_alerts(&self.ctx.user, off).await {
+            tracing::error!(setup = off.id, %error, "alerts still tell of later exits");
         }
     }
 

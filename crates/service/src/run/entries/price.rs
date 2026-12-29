@@ -81,7 +81,7 @@ async fn price_once(
     if copy.kind != (CopyKind::Entry { limit: None }) {
         return Ok(Some(copy));
     }
-    let setup = ctx.store.setup(&ctx.user, &copy.setup_id).await?;
+    let setup = ctx.setup(&copy.setup_id).await?;
     let followers = setup.iter().flat_map(|setup| &setup.followers);
     let mut own = followers.filter(|row| row.account == copy.follower);
     let Some(follower) = own.next() else {

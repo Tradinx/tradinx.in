@@ -128,7 +128,7 @@ impl Sending<'_> {
         let resting = units_resting(ctx, &others).await?;
         let copy = &find(ctx, &copy.id).await?;
         let book = book_of(ctx, copy).await?;
-        let setup = ctx.store.setup(&ctx.user, &copy.setup_id).await?;
+        let setup = ctx.setup(&copy.setup_id).await?;
         // Nothing is waited for from here until the try is saved. An order that
         // seemed to be over can have filled since it was counted.
         let now = ctx.clock.now();
