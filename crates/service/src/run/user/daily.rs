@@ -51,6 +51,8 @@ pub struct LastDay {
     pub days: Days,
     pub changed: Vec<Day>,
     pub without_price: Vec<AccountId>,
+    /// Accounts that have made something in this book, and whose row of today is broken.
+    pub day_unreadable: Vec<AccountId>,
 }
 
 impl Daily {
@@ -208,13 +210,16 @@ impl UserLoop {
 
     /// The setup is about to get a new book. What its followers have made in the
     /// old one is kept first. When no new book comes after all, the old one goes
-    /// on counting for itself.
-    pub(super) async fn end_book(&mut self, setup: &Setup) -> Result<(), StoreError> {
+    /// on counting for itself. Gives the accounts of which not all is kept.
+    pub(super) async fn end_book(&mut self, setup: &Setup) -> Result<Vec<AccountId>, StoreError> {
         let last = self.last_day(setup).await?;
         if !last.without_price.is_empty() {
             tracing::warn!(setup = setup.id, "an open loss of today is not known");
         }
-        self.save_days(last.date, last.days).await
+        let accounts = last.without_price.into_iter().chain(last.day_unreadable);
+        let not_kept: BTreeSet<_> = accounts.collect();
+        self.save_days(last.date, last.days).await?;
+        Ok(not_kept.into_iter().collect())
     }
 
     /// What is kept when the book of this setup ends now.
@@ -229,6 +234,7 @@ impl UserLoop {
                 changed: Vec::new(),
                 days: before,
                 without_price: Vec::new(),
+                day_unreadable: Vec::new(),
             });
         };
         let id = BookId {
@@ -239,9 +245,13 @@ impl UserLoop {
         let results = results(&book, &prices_that_count(&self.ctx, &book), today);
         // An account that has left the setup before keeps what it had by then.
         let days = kept_of(before.clone(), &id, results.clone(), Some(setup));
-        let days = kept_of(days, &id, results, None);
+        let days = kept_of(days, &id, results.clone(), None);
+        let has_made_some = results.iter().filter(|(_, result)| !result.is_zero());
+        let broken = has_made_some.filter(|(account, _)| before.has_broken_row(account));
+        let day_unreadable = broken.map(|(account, _)| account.clone()).collect();
         Ok(LastDay {
             book_version: Some(row.book.version),
+            day_unreadable,
             date: today,
             changed: days.changed(&before),
             days,

@@ -16,7 +16,7 @@ use crate::error::CirrusError;
 use crate::wire::ErrorBody;
 
 /// Larger answers are not read.
-const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
 
 /// The longest wait that is believed. No number of a server can overflow then.
 const LONGEST_WAIT_SECONDS: u64 = 24 * 60 * 60;
@@ -173,6 +173,20 @@ fn redact(body: &[u8], token: &Secret) -> Vec<u8> {
         rest = after;
     }
     (clean + rest).into_bytes()
+}
+
+/// The same for a text that may be no JSON. There the token can stand outside of
+/// quotes too.
+pub(crate) fn without_token(text: &str, token: &Secret) -> String {
+    let clean = String::from_utf8(redact(text.as_bytes(), token)).unwrap_or_default();
+    let clean = match clean.is_empty() {
+        true => text.to_string(),
+        false => clean,
+    };
+    match token.expose() {
+        "" => clean,
+        secret => clean.replace(secret, "***"),
+    }
 }
 
 /// The text as it was written, or without the token when that is in it.

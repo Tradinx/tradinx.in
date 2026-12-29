@@ -10,6 +10,7 @@ use crate::closes::on_friday;
 use crate::daily_loss::{holding, until_paused};
 use crate::failing::{holds, two_setups, until_told};
 use crate::house::*;
+use crate::repeats::turn_off;
 use crate::world::USER;
 
 /// `of` is what the ID of the row says after its day.
@@ -113,6 +114,36 @@ async fn only_the_account_whose_day_cannot_be_read_gets_no_entries() {
     until_told(&house, false).await;
     house.lead(Side::Buy, 75);
     house.until_held("F1", 150).await;
+}
+
+/// F1 has lost 20 with each of its 75 units, and nothing can be kept of that.
+#[tokio::test]
+async fn whose_loss_cannot_be_kept_is_said() {
+    for is_deleted in [true, false] {
+        let name = format!("day_not_kept_{is_deleted}");
+        let (house, service) = House::holding(&name, &["F1", "F2"], 75).await;
+        service.stop().await;
+        break_day(&house, "/F1").await;
+        let service = house.start().await;
+        in_charge(&service).await;
+        until_told(&house, true).await;
+        house.price(dec!(80));
+        house.looked_at().await;
+        turn_off(&house).await;
+
+        let named = match is_deleted {
+            true => house.delete(&service, "S1").await.day_unreadable,
+            false => {
+                house
+                    .answered(service.begin(true))
+                    .await
+                    .unwrap()
+                    .loss_not_kept
+            }
+        };
+
+        assert_eq!(named, [account("F1")], "{is_deleted}");
+    }
 }
 
 #[tokio::test]

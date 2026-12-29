@@ -108,7 +108,7 @@ impl UserLoop {
         let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
         let (id, account) = (&request.setup_id, &request.account);
         if self.ctx.removed.is_not_off(id) {
-            return Err(StateError::NotReady(NotReady::DatabaseAway));
+            return Err(StateError::NotReady(NotReady::BeingTurnedOff));
         }
         let setup = store.setup(&user, id).await?.ok_or(StateError::NotFound)?;
         if matches!(state_of(&setup, account)?, FollowerState::Leaving { .. }) {

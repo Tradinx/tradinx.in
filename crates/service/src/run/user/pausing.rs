@@ -143,7 +143,7 @@ impl UserLoop {
 
     async fn change_state(&mut self, request: &ChangeState) -> Result<Resumed, StateError> {
         if self.ctx.removed.is_not_off(&request.setup_id) {
-            return Err(StateError::NotReady(NotReady::DatabaseAway));
+            return Err(StateError::NotReady(NotReady::BeingTurnedOff));
         }
         let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
         let setup = store.setup(&user, &request.setup_id).await?;

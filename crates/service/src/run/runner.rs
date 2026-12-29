@@ -24,6 +24,7 @@ use super::user::{
 use super::{Gate, Notice, Parts, Timings};
 use crate::clock::Clock;
 use crate::random::new_secret;
+use crate::record::Recorder;
 use crate::store::{Lease, Store, StoreError, LEASE_LOST_AFTER, LEASE_RENEW_EVERY};
 use crate::tokens::Tokens;
 
@@ -31,6 +32,8 @@ use crate::tokens::Tokens;
 /// users.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 const USERS_EVERY: Duration = Duration::from_secs(5);
+/// Turning on ends by itself after its own time. The answer needs a moment more.
+const LATER_THAN_A_START: Duration = Duration::from_secs(10);
 
 /// The same as `Parts`, before there is a lease.
 #[derive(Clone)]
@@ -44,6 +47,10 @@ pub struct RunnerParts {
     pub clock: Clock,
     pub own_app: String,
     pub timings: Timings,
+    /// Entries go to paper accounts only.
+    pub paper_only: bool,
+    /// Writes the messages of the feed down, if somebody does.
+    pub recorder: Option<Arc<Recorder>>,
     pub notices: mpsc::UnboundedSender<Notice>,
 }
 
@@ -86,11 +93,19 @@ impl Runner {
     /// Runs until `stop`. While another copy of the service has the lease, it
     /// waits for it.
     pub async fn run_all(&self, stop: CancellationToken) {
+        let mut is_waiting = false;
         while !stop.is_cancelled() {
             let asked_at = self.parts.clock.steady();
             match self.take_lease().await {
-                Ok(Some(lease)) => self.hold(lease, asked_at, &stop).await,
-                Ok(None) => {}
+                Ok(Some(lease)) => {
+                    is_waiting = false;
+                    self.hold(lease, asked_at, &stop).await;
+                }
+                Ok(None) if is_waiting => {}
+                Ok(None) => {
+                    is_waiting = true;
+                    tracing::info!("another copy of the service is in charge, this one waits");
+                }
                 Err(error) => tracing::error!(%error, "the lease was not taken"),
             }
             self.pause(&stop).await;
@@ -238,6 +253,7 @@ impl Runner {
             clock: parts.clock,
             own_app: parts.own_app,
             timings: parts.timings,
+            paper_only: parts.paper_only,
             notices: parts.notices,
         }
     }
@@ -246,10 +262,11 @@ impl Runner {
         Source {
             url: self.parts.feed_url.clone(),
             timings: self.parts.feed_timings,
+            recorder: self.parts.recorder.clone(),
         }
     }
 
-    fn term(&self) -> Option<Arc<Term>> {
+    pub(super) fn term(&self) -> Option<Arc<Term>> {
         let term = self.term.lock().unwrap_or_else(PoisonError::into_inner);
         term.clone()
     }
@@ -279,8 +296,13 @@ impl Runner {
                 answer,
             })
         };
-        let answer = self.ask(user, request).await;
-        answer.unwrap_or_else(|why| Err(TurnOnError::NotReady(why)))
+        // It ends by itself with a reason, and that must come first.
+        let longest = self.parts.timings.turn_on + LATER_THAN_A_START;
+        match self.ask_for(longest, user, request).await {
+            Ok(Some(answer)) => answer,
+            Ok(None) => Err(TurnOnError::GoesOn),
+            Err(why) => Err(TurnOnError::NotReady(why)),
+        }
     }
 
     /// Deletes a setup that is off. What its followers have lost today still
@@ -377,10 +399,22 @@ impl Runner {
         }
     }
 
-    /// Like `ask`, but no longer than a request may wait. None after that: then it
-    /// goes on without the caller.
+    /// Asks no longer than a request may wait.
     pub(super) async fn ask_in_time<T: Send + 'static>(
         &self,
+        user: &str,
+        request: impl FnOnce(oneshot::Sender<T>) -> Request,
+    ) -> Result<Option<T>, NotReady> {
+        self.ask_for(self.parts.timings.turn_on, user, request)
+            .await
+    }
+
+    /// Gives a request to the task of the user, which is started when there is none.
+    /// None when there is no answer after this time: then it goes on without the
+    /// caller. An error says that nobody can work on it now.
+    async fn ask_for<T: Send + 'static>(
+        &self,
+        longest: Duration,
         user: &str,
         request: impl FnOnce(oneshot::Sender<T>) -> Request,
     ) -> Result<Option<T>, NotReady> {
@@ -393,31 +427,17 @@ impl Runner {
         });
         tokio::select! {
             answer = &mut asked => answer.map(Some).ok_or_else(|| self.not_in_charge()),
-            () = self.waited_long() => {
+            () = self.waited(longest) => {
                 tokio::spawn(asked);
                 Ok(None)
             }
         }
     }
 
-    /// Gives a request to the task of the user, which is started when there is
-    /// none. An error says that nobody can work on it now.
-    async fn ask<T>(
-        &self,
-        user: &str,
-        request: impl FnOnce(oneshot::Sender<T>) -> Request,
-    ) -> Result<T, NotReady> {
-        let (answer, answered) = oneshot::channel();
-        let sent = self.task_of(user)?.send(request(answer)).await;
-        sent.map_err(|_| self.not_in_charge())?;
-        answered.await.map_err(|_| self.not_in_charge())
-    }
-
-    /// As long as a request may wait.
-    async fn waited_long(&self) {
+    async fn waited(&self, longest: Duration) {
         let clock = &self.parts.clock;
         let began = clock.steady();
-        while clock.steady().saturating_sub(began) < self.parts.timings.turn_on {
+        while clock.steady().saturating_sub(began) < longest {
             clock.pause(LOOK_EVERY).await;
         }
     }

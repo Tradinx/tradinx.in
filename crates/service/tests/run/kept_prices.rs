@@ -198,7 +198,13 @@ async fn a_loss_without_a_base_is_not_known() {
 
     house.world.db.stop_failing(failing).await;
     let without_price = vec![account("F1")];
-    assert_eq!(deleted, Deleted { without_price });
+    assert_eq!(
+        deleted,
+        Deleted {
+            without_price,
+            day_unreadable: Vec::new()
+        }
+    );
 }
 
 /// 101 was the price a week ago. What was lost since then is no loss of today.

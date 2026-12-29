@@ -7,17 +7,19 @@ mod socket;
 mod waits;
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout, timeout_at, Instant};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_util::sync::CancellationToken;
 use tradinx_core::{AccountId, Secret};
 use url::Url;
 
-use crate::transport::is_safe;
+use crate::budget::{Budget, Held, Need, Pass};
+use crate::transport::{is_safe, without_token};
 use crate::wire::{auth_message, resync_message, subscribe_message, OrderData, PositionRow};
 use reader::{Next, Reader};
 use refusals::{Advice, Refusals};
@@ -87,6 +89,11 @@ pub trait TokenSource: Send + Sync + 'static {
     /// Another token for one that Cirrus refused twice. Asked at most once a
     /// minute.
     fn renew(&self, refused: &Secret) -> impl Future<Output = Result<Secret, NoToken>> + Send;
+
+    /// That of the other calls to Cirrus.
+    fn budget(&self) -> Budget {
+        Budget::default()
+    }
 }
 
 /// How long the feed waits. Tests bring shorter ones.
@@ -106,6 +113,9 @@ pub struct FeedTimings {
     pub login_wait: Duration,
     /// Between two requests for another token.
     pub renew_every: Duration,
+    /// Between two looks whether there is a newer token. The old one lasts for
+    /// about an hour after that.
+    pub token_every: Duration,
 }
 
 impl Default for FeedTimings {
@@ -118,9 +128,33 @@ impl Default for FeedTimings {
             longest_wait: Duration::from_secs(30),
             login_wait: Duration::from_secs(3),
             renew_every: Duration::from_secs(60),
+            token_every: Duration::from_secs(5 * 60),
         }
     }
 }
+
+/// A message of the stream as it came.
+#[derive(Clone)]
+pub struct Heard {
+    text: Utf8Bytes,
+    token: Secret,
+}
+
+impl Heard {
+    /// The text with the access token of this connection taken out, wherever
+    /// Cirrus may repeat it. This reads all of it, so do it where nobody waits.
+    pub fn without_token(&self) -> String {
+        without_token(&self.text, &self.token)
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.text.len()
+    }
+}
+
+/// Gets each message before it is read. The feed waits for it, so it must be
+/// done at once.
+pub type Listener = Arc<dyn Fn(Heard) + Send + Sync>;
 
 /// Opens the feed of the user of these tokens. It ends with `stop`, when the
 /// receiver is dropped, or after `Lost` with `access_removed`.
@@ -138,9 +172,27 @@ pub fn open_feed_with(
     stop: CancellationToken,
     timings: FeedTimings,
 ) -> mpsc::Receiver<FeedEvent> {
+    open_feed_heard(base, tokens, stop, timings, None)
+}
+
+/// The same with somebody who hears every message.
+pub fn open_feed_heard(
+    base: Url,
+    tokens: impl TokenSource,
+    stop: CancellationToken,
+    timings: FeedTimings,
+    listener: Option<Listener>,
+) -> mpsc::Receiver<FeedEvent> {
     let (events, receiver) = mpsc::channel(CHANNEL_SIZE);
     tokio::spawn(async move {
-        let feed = Feed::new(base, tokens, events, timings);
+        let feed = Feed {
+            base,
+            budget: tokens.budget(),
+            tokens,
+            events,
+            timings,
+            listener,
+        };
         let gone = feed.events.clone();
         tokio::select! {
             () = stop.cancelled() => {}
@@ -167,21 +219,14 @@ enum Login {
 
 struct Feed<T> {
     base: Url,
+    budget: Budget,
     tokens: T,
     events: mpsc::Sender<FeedEvent>,
     timings: FeedTimings,
+    listener: Option<Listener>,
 }
 
 impl<T: TokenSource> Feed<T> {
-    fn new(base: Url, tokens: T, events: mpsc::Sender<FeedEvent>, timings: FeedTimings) -> Self {
-        Feed {
-            base,
-            tokens,
-            events,
-            timings,
-        }
-    }
-
     /// Waits while the consumer is slow.
     async fn tell(&self, event: FeedEvent) {
         // When nobody listens any more, the whole task is about to end.
@@ -256,6 +301,10 @@ impl<T: TokenSource> Feed<T> {
 
     /// One connection, from its start to its end.
     async fn follow(&self, http: &reqwest::Client, url: &Url, token: &Secret) -> End {
+        let mut pass = match self.budget.begin(Need::Stream, Some(token)).await {
+            Ok(pass) => pass,
+            Err(held) => return End::early(held == Held::Refused),
+        };
         let opened = timeout(self.timings.connect, connect(http, url)).await;
         let Some(mut socket) = opened.ok().flatten() else {
             return End::early(false);
@@ -265,7 +314,14 @@ impl<T: TokenSource> Feed<T> {
             return End::early(false);
         }
         let mut reader = Reader::new();
-        let is_refused = self.listen(&mut socket, &mut reader).await;
+        let listen = self.listen(&mut socket, &mut reader, token, &mut pass);
+        let is_refused = tokio::select! {
+            is_refused = listen => is_refused,
+            () = self.until_another_token(token) => false,
+        };
+        if is_refused {
+            pass.refused();
+        }
         End {
             is_refused,
             was_logged_in: reader.is_logged_in,
@@ -273,8 +329,27 @@ impl<T: TokenSource> Feed<T> {
         }
     }
 
+    /// Cirrus closes the stream when its token ends, and counts that against all
+    /// users of this computer. So it is opened again with the next one before.
+    async fn until_another_token(&self, token: &Secret) {
+        loop {
+            sleep(self.timings.token_every).await;
+            match self.tokens.token().await {
+                Ok(now) if now == *token => {}
+                Err(NoToken::Unavailable) => {}
+                Ok(_) | Err(NoToken::AccessRemoved) => return,
+            }
+        }
+    }
+
     /// Reads until the connection is over. True when Cirrus refused the login.
-    async fn listen(&self, socket: &mut Socket, reader: &mut Reader) -> bool {
+    async fn listen(
+        &self,
+        socket: &mut Socket,
+        reader: &mut Reader,
+        token: &Secret,
+        pass: &mut Pass,
+    ) -> bool {
         let mut snapshots_end = Instant::now() + self.timings.snapshots;
         loop {
             let silence_end = Instant::now() + self.timings.silence;
@@ -293,8 +368,17 @@ impl<T: TokenSource> Feed<T> {
                 Ok(Some(Ok(_))) => continue,
                 Ok(Some(Err(_)) | None) | Err(_) => return false,
             };
+            if let Some(listener) = &self.listener {
+                listener(Heard {
+                    text: text.clone(),
+                    token: token.clone(),
+                });
+            }
             let was_logged_in = reader.is_logged_in;
             let (events, next) = reader.read(&text);
+            if reader.is_logged_in && !was_logged_in {
+                pass.taken();
+            }
             for event in events {
                 self.tell(event).await;
             }

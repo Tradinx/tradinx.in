@@ -126,6 +126,17 @@ impl FakeCirrus {
         self.world().revoke(token);
     }
 
+    /// From now on Cirrus takes no call any more once it has refused too many.
+    pub fn count_refused_calls(&self) {
+        self.world().counts_refused_calls = true;
+    }
+
+    /// How many calls were refused so far because of their login. A stream that was
+    /// closed for it is one.
+    pub fn refused_calls(&self) -> usize {
+        self.world().refused_calls
+    }
+
     /// Adds an account of that user, or replaces the one with the same ID.
     pub fn add_account(&self, user: &str, account: FakeAccount) {
         self.world().add_account(user, account);

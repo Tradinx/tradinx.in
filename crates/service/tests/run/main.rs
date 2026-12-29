@@ -9,6 +9,7 @@ mod breaking;
 #[allow(dead_code)]
 #[path = "../login/browser.rs"]
 mod browser;
+mod changing;
 mod closes;
 mod conflicts;
 mod copying;
@@ -31,14 +32,17 @@ mod lead_position;
 mod lease;
 mod leaving;
 mod logs;
+mod many_ended;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;
 mod not_off;
 mod old_units;
+mod paper;
 mod partly;
 mod pausing;
 mod reader;
+mod record;
 mod repeats;
 mod stops;
 mod taking_over;

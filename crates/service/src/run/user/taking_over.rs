@@ -119,7 +119,7 @@ impl UserLoop {
             return Err(Not::Yet(NotReady::NoFeed));
         }
         if self.ctx.removed.is_not_off(&request.setup_id) {
-            return Err(Not::Yet(NotReady::DatabaseAway));
+            return Err(Not::Yet(NotReady::BeingTurnedOff));
         }
         let key = &request.key;
         let setup = self.ctx.setup(&request.setup_id).await?;

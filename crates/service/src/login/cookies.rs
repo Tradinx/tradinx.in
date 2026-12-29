@@ -4,6 +4,8 @@ use axum::http::{header, HeaderMap};
 use chrono::TimeDelta;
 use tradinx_core::Secret;
 
+use crate::random::is_secret;
+
 pub struct Cookie {
     name: String,
     attributes: &'static str,
@@ -42,6 +44,7 @@ impl Cookie {
         format!("{name}={value}; {attributes}; Max-Age={seconds}")
     }
 
+    /// None also for a value that this service cannot have given out.
     pub fn read<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         let lines = headers.get_all(header::COOKIE).iter();
         let pairs = lines
@@ -49,6 +52,7 @@ impl Cookie {
             .flat_map(|line| line.split(';'))
             .filter_map(|pair| pair.trim().split_once('='));
         let mut own = pairs.filter(|(name, _)| *name == self.name);
-        own.next().map(|(_, value)| value)
+        let value = own.next().map(|(_, value)| value);
+        value.filter(|value| is_secret(value))
     }
 }

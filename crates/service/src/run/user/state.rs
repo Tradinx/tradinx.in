@@ -9,10 +9,11 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tokio::sync::mpsc;
 use tokio_util::sync::{CancellationToken, DropGuard};
-use tradinx_cirrus::{open_feed_with, AccountView, FeedEvent, FeedTimings, OrderData};
+use tradinx_cirrus::{open_feed_heard, AccountView, FeedEvent, FeedTimings, OrderData};
 use tradinx_core::{AccountId, InstrumentId, PositionKey};
 use url::Url;
 
+use super::super::broken::why;
 use super::super::entries::forget_all_positions;
 use super::super::{Ctx, UserTokens};
 use super::access_back::Removal;
@@ -26,6 +27,7 @@ use super::moment::{Waiting, Wanted};
 use super::rows::OrderRows;
 use super::Request;
 use crate::prices::KeptPrice;
+use crate::record::Recorder;
 use crate::store::StoreError;
 
 /// Where the feed comes from.
@@ -33,6 +35,7 @@ use crate::store::StoreError;
 pub struct Source {
     pub url: Url,
     pub timings: FeedTimings,
+    pub recorder: Option<Arc<Recorder>>,
 }
 
 /// What other tasks tell the loop.
@@ -118,6 +121,8 @@ pub struct UserLoop {
     pub(super) exits_due: BTreeMap<AccountId, PositionKey>,
     /// Accounts whose waiting exits the user was told about.
     pub(super) told_waiting: BTreeSet<AccountId>,
+    /// Followers of which the log says that they are no paper accounts.
+    pub(super) told_left_out: BTreeSet<AccountId>,
     pub(super) looked_at_accounts: Option<Duration>,
     pub(super) is_looking_at_accounts: bool,
 
@@ -172,6 +177,7 @@ impl UserLoop {
             away: BTreeMap::new(),
             exits_due: BTreeMap::new(),
             told_waiting: BTreeSet::new(),
+            told_left_out: BTreeSet::new(),
             looked_at_accounts: None,
             is_looking_at_accounts: false,
             owed: BTreeSet::new(),
@@ -215,7 +221,10 @@ impl UserLoop {
             user: self.ctx.user.clone(),
         };
         let (url, stop) = (self.source.url.clone(), self.stop.child_token());
-        self.feed = Some(open_feed_with(url, tokens, stop, self.source.timings));
+        let recorder = self.source.recorder.as_ref();
+        let listener = recorder.map(|recorder| recorder.listener(&self.ctx.user));
+        let feed = open_feed_heard(url, tokens, stop, self.source.timings, listener);
+        self.feed = Some(feed);
     }
 
     async fn on_report(&mut self, report: Report) -> Result<(), StoreError> {
@@ -246,13 +255,18 @@ impl UserLoop {
     async fn on_request(&mut self, request: Request) -> Result<(), StoreError> {
         match request {
             Request::TurnOn(request) => {
+                // The user may have logged in since the last look.
+                self.look_for_a_login().await;
                 self.wait_for_a_moment(Wanted::TurnOn(request));
                 Ok(())
             }
             Request::TakeLead(request) => {
+                self.look_for_a_login().await;
                 self.wait_for_a_moment(Wanted::TakeLead(request));
                 Ok(())
             }
+            Request::TurnOff(request) => self.on_turn_off(request).await,
+            Request::Apply(request) => self.on_apply(request).await,
             Request::Delete(request) => self.on_deletion(request).await,
             Request::ExitNow(request) => self.on_exit_now(request).await,
             Request::Done(request) => self.on_done(request).await,
@@ -277,7 +291,10 @@ impl UserLoop {
             let over = match tokio::spawn(work).await {
                 Ok(over) => over,
                 Err(error) => {
-                    tracing::error!(%error, "work beside the loop of a user broke off");
+                    tracing::error!(
+                        why = why(&error),
+                        "work beside the loop of a user broke off"
+                    );
                     clock.pause(BROKEN_WAIT).await;
                     broken
                 }

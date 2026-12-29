@@ -240,7 +240,7 @@ impl UserLoop {
                 continue;
             };
             if self.ctx.removed.is_not_off(id) {
-                return Ok(Err(ExitNowError::NotReady(NotReady::DatabaseAway)));
+                return Ok(Err(ExitNowError::NotReady(NotReady::BeingTurnedOff)));
             }
             let Some(setup) = store.setup(user, id).await? else {
                 continue;

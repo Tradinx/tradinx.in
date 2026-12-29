@@ -1,0 +1,112 @@
+# TradinX with its own database, on one computer. docs/run-your-own.md explains
+# every step.
+
+services:
+  tradinx:
+    build: .
+    image: tradinx
+    restart: unless-stopped
+    # The stop lets everything end that has begun, which takes up to 55 seconds.
+    stop_grace_period: 70s
+    # Each connection is a file: 1,000 of visitors, one for the feed of each user,
+    # and those to Cirrus and the database.
+    ulimits:
+      nofile: 65536
+    # A fault in one part must not take the whole computer.
+    mem_limit: 1g
+    pids_limit: 1000
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    # As it is written there: without `raw`, a $ in a value begins a variable.
+    env_file:
+      - path: .env
+        format: raw
+    environment:
+      TRADINX_MONGODB_URI: mongodb://mongodb:27017/?replicaSet=rs
+      TRADINX_LISTEN: 0.0.0.0:8080
+      TRADINX_CONTROL_SOCKET: /run/tradinx/control.sock
+    # Only this computer can reach it.
+    ports:
+      - 127.0.0.1:${TRADINX_PORT:-8080}:8080
+    networks: [outside, database]
+    volumes:
+      - recordings:/recordings
+    tmpfs:
+      - /run/tradinx:uid=10001,gid=10001,mode=0700
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD, tradinx, health]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 60s
+      start_interval: 1s
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+        # Copying never waits for the log. Lines are lost instead when Docker
+        # does not take them.
+        mode: non-blocking
+
+  mongodb:
+    # The tests run with the same version.
+    image: mongo:7.0.48@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1
+    restart: unless-stopped
+    # Its log would hide what the start command says about the service.
+    attach: false
+    stop_grace_period: 30s
+    # A write that nobody ends, because the service has died, keeps a book locked
+    # for this long.
+    command: [--replSet, rs, --bind_ip_all, --setParameter, transactionLifetimeLimitSeconds=5]
+    user: mongodb
+    # It keeps its own memory well below this.
+    mem_limit: 2g
+    pids_limit: 1000
+    environment:
+      HOME: /tmp
+    # No port and no way out: only the service reaches it.
+    networks: [database]
+    volumes:
+      - database:/data/db
+    tmpfs:
+      - /tmp
+      - /data/configdb
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # The first one also makes the replica set of one, which TradinX needs for
+    # its transactions. A restart finds it in the volume.
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - |
+          try {
+            rs.status();
+          } catch (error) {
+            if (error.codeName !== "NotYetInitialized") throw error;
+            rs.initiate({ _id: "rs", members: [{ _id: 0, host: "mongodb:27017" }] });
+          }
+          quit(db.hello().isWritablePrimary ? 0 : 1);
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 90s
+      start_interval: 2s
+    logging: *logging
+
+networks:
+  outside:
+  database:
+    internal: true
+
+volumes:
+  database:
+  recordings:

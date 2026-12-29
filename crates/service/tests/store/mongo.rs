@@ -48,7 +48,7 @@ fn remove_at_the_end(name: &str) -> Child {
 async fn start() -> Server {
     let name = format!("tradinx-store-test-{}", std::process::id());
     let remover = remove_at_the_end(&name);
-    let container = GenericImage::new("mongo", "7")
+    let container = GenericImage::new("mongo", "7.0.48")
         .with_exposed_port(PORT.tcp())
         .with_wait_for(WaitFor::message_on_stdout("Waiting for connections"))
         .with_container_name(&name)
@@ -143,6 +143,12 @@ impl TestDb {
             raw: client(port, "raw").await.database(name),
             uri,
         }
+    }
+
+    /// For a program of its own.
+    #[allow(dead_code)]
+    pub fn uri(&self) -> &str {
+        self.uri.expose()
     }
 
     /// Another store on the same database, like a second copy of the service.

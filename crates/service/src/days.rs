@@ -77,6 +77,12 @@ impl Days {
         self.unreadable.contains(&None) || self.unreadable.contains(&Some(account.clone()))
     }
 
+    /// True when the row of this account is there and broken, so nothing can be kept
+    /// for it.
+    pub fn has_broken_row(&self, account: &AccountId) -> bool {
+        self.unreadable.contains(&Some(account.clone()))
+    }
+
     pub fn has_unreadable(&self) -> bool {
         !self.unreadable.is_empty()
     }
@@ -127,8 +133,8 @@ impl Days {
     /// Those that are not the same as in `before`. One that cannot be read is left
     /// as it is, so that nothing is lost and somebody can look at it.
     pub fn changed(&self, before: &Days) -> Vec<Day> {
-        let is_named = |account: &AccountId| self.unreadable.contains(&Some(account.clone()));
-        let days = self.all.iter().filter(|(account, _)| !is_named(account));
+        let days = self.all.iter();
+        let days = days.filter(|(account, _)| !self.has_broken_row(account));
         let changed = days.filter(|(account, day)| before.all.get(*account) != Some(*day));
         changed.map(|(_, day)| day.clone()).collect()
     }

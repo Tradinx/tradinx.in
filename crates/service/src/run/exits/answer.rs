@@ -77,6 +77,12 @@ pub fn then(code: &str) -> Then {
     }
 }
 
+/// True when nobody knows what became of a part of this try.
+pub fn is_part_unknown(one: &ExitTry) -> bool {
+    let code = one.refusal.as_deref();
+    code.is_some_and(|code| then(code) == Then::NobodyKnows)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub code: String,

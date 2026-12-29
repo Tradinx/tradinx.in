@@ -15,6 +15,7 @@ use super::failures::Failures;
 use super::gate::Gate;
 use super::known::Known;
 use super::market::Markets;
+use super::paper::Papers;
 use super::quotes::Quotes;
 use super::removed::Removed;
 use super::unclear::Unclear;
@@ -37,6 +38,8 @@ pub struct Parts {
     /// The client ID of this app at Cirrus. Orders that carry it are our own.
     pub own_app: String,
     pub timings: Timings,
+    /// Entries go to paper accounts only.
+    pub paper_only: bool,
     pub notices: mpsc::UnboundedSender<Notice>,
 }
 
@@ -59,6 +62,8 @@ pub struct Timings {
     pub market_wait: Duration,
     /// How long nobody asks again for a market after a failure.
     pub market_retry: Duration,
+    /// How long an entry waits to know who has a paper account.
+    pub papers_wait: Duration,
     /// How long an entry waits for the price that the lead has paid.
     pub price_wait: Duration,
     /// Between two looks at everything that is open.
@@ -90,6 +95,7 @@ impl Default for Timings {
             retry_wait: Duration::from_secs(1),
             market_wait: Duration::from_secs(1),
             market_retry: Duration::from_secs(5),
+            papers_wait: Duration::from_secs(3),
             price_wait: Duration::from_secs(10),
             look_every: Duration::from_secs(1),
             accounts_every: Duration::from_secs(30),
@@ -118,6 +124,7 @@ pub struct Ctx {
     pub(super) known: Arc<Known>,
     pub(super) quotes: Arc<Quotes>,
     pub(super) markets: Arc<Markets>,
+    pub(super) papers: Arc<Papers>,
     pub(super) lanes: Arc<Lanes>,
     pub(super) failures: Failures,
     pub(super) removed: Removed,
@@ -134,6 +141,7 @@ impl Ctx {
             known: Arc::default(),
             quotes: Arc::default(),
             markets: Arc::default(),
+            papers: Arc::default(),
             lanes: Arc::default(),
             failures: Failures::default(),
             removed: Removed::default(),

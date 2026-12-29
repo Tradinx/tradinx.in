@@ -228,6 +228,13 @@ pub fn token(
     body: &[u8],
     behaviour: Option<&Behaviour>,
 ) -> Result<Reply, Reply> {
+    let answer = pair(world, body, behaviour);
+    let is_ended = |refusal: &Reply| refusal.body.contains("invalid_grant");
+    world.refused_calls += usize::from(answer.as_ref().is_err_and(is_ended));
+    answer
+}
+
+fn pair(world: &mut World, body: &[u8], behaviour: Option<&Behaviour>) -> Result<Reply, Reply> {
     if let Some(Behaviour::RefuseTokens { error, .. }) = behaviour {
         return Err(refused(error, "refused by the script"));
     }

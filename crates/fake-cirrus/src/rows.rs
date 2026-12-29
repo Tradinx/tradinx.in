@@ -105,7 +105,7 @@ impl World {
             }),
             username: user,
             account: &order.account,
-            broker: &account.broker,
+            broker: account.broker.as_deref().unwrap_or_default(),
             instrument_token: &order.instrument,
             tradingsymbol: &order.instrument,
             instrument_type: Some("OPTIDX"),

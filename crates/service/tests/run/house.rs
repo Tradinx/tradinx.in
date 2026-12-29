@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tradinx::alerts::{AlertKind, SavedAlert};
+use tradinx::record::Recorder;
 use tradinx::run::{Deleted, Notice, Runner, RunnerParts, Timings, TurnOnError, TurnedOn};
 use tradinx::store::Store;
 use tradinx_cirrus::{http_client, Cirrus, FeedTimings, Timeouts};
@@ -146,6 +147,8 @@ impl Drop for Service {
 pub struct House {
     pub world: World,
     pub timings: Timings,
+    pub paper_only: bool,
+    pub recorder: Option<Arc<Recorder>>,
 }
 
 impl House {
@@ -168,6 +171,8 @@ impl House {
         House {
             world,
             timings: Timings::default(),
+            paper_only: false,
+            recorder: None,
         }
     }
 
@@ -248,21 +253,26 @@ impl House {
             self.world.time.clone(),
             self.fake().url(),
         );
-        let timings = self.timings;
+        let (timings, paper_only) = (self.timings, self.paper_only);
+        let recorder = self.recorder.clone();
         // What it uses belongs to its own threads too.
         let runner = runtime.spawn(async move {
             let clock = db.clock.clone();
             let store = db.connect_again().await.with_clock(move || clock.now());
             let clock = time.still();
+            let tokens = tokens(store.clone(), url.clone(), clock.clone());
+            let cirrus = Cirrus::new(url.clone(), http_client(timeouts()).unwrap());
             Runner::new(RunnerParts {
-                tokens: tokens(store.clone(), url.clone(), clock.clone()),
-                cirrus: Cirrus::new(url.clone(), http_client(timeouts()).unwrap()),
+                cirrus: cirrus.with_budget(tokens.budget().clone()),
+                tokens,
                 feed_url: url,
                 feed_timings: feed_timings(),
                 store,
                 clock,
                 own_app: "client-1".into(),
                 timings,
+                paper_only,
+                recorder,
                 notices: tell,
             })
         });

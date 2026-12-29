@@ -15,10 +15,12 @@
 //! 6. A new day, the daily loss and the position of the lead do not need an
 //!    event either (`daily`, `lead_position`).
 //! 7. What the user asks for comes as a `Request`: `turning` turns a setup on,
-//!    `taking_over` takes over the position of a lead, and `deleting` deletes a
-//!    setup. The first two need the lead of one moment (`moment`). `exit_now`
-//!    exits what the lead does not hold any more, and `done` ends an alert when the
-//!    user has taken care of what it names.
+//!    `changing` turns one off, creates or changes one, `taking_over` takes over the
+//!    position of a lead, and `deleting` deletes a setup. Turning on and taking over
+//!    need the lead of one moment (`moment`). `pausing` pauses, resumes and stops, and
+//!    `leaving` exits everything of a follower first. `exit_now` exits what the lead
+//!    does not hold any more, and `done` ends an alert when the user has taken care of
+//!    what it names.
 //! 8. `access` ends copying when the user has taken the access back, and
 //!    `access_back` tells what is open after the next login.
 
@@ -26,6 +28,7 @@ mod access;
 mod access_back;
 mod accounts;
 mod begin;
+mod changing;
 mod conflicts;
 mod daily;
 mod deleting;
@@ -66,9 +69,14 @@ pub(super) enum Request {
     Done(Finish),
     ChangeState(ChangeState),
     ExitAll(ExitAll),
+    TurnOff(TurnOff),
+    Apply(Apply),
 }
 
+pub(super) use access_back::{held_places, waiting_places};
 pub use begin::NotReady;
+pub use changing::{Applied, ChangeError, TurnedOff};
+pub(super) use changing::{Apply, TurnOff};
 pub(super) use deleting::Deletion;
 pub use deleting::{DeleteError, Deleted};
 pub(super) use done::Finish;

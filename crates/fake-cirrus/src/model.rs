@@ -6,7 +6,10 @@ use tradinx_core::{OrderState, Product, Side};
 #[derive(Clone, Debug)]
 pub struct FakeAccount {
     pub id: String,
-    pub broker: String,
+    /// Left out of the answer when it is None.
+    pub broker: Option<String>,
+    /// The account is listed a second time, with this broker.
+    pub second_broker: Option<String>,
     pub supported: bool,
     pub status: &'static str,
     pub updates: Option<&'static str>,
@@ -22,7 +25,8 @@ impl FakeAccount {
     pub fn ready(id: &str) -> Self {
         FakeAccount {
             id: id.into(),
-            broker: "paper".into(),
+            broker: Some("paper".into()),
+            second_broker: None,
             supported: true,
             status: "ready",
             updates: Some("stream"),

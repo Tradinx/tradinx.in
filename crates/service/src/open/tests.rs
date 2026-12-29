@@ -57,7 +57,7 @@ fn copying() -> Setup {
 }
 
 /// An exit of 150 units that nobody knows the end of.
-pub(super) fn exit() -> Copy {
+pub(crate) fn exit() -> Copy {
     Copy {
         id: "C1".into(),
         setup_id: "S1".into(),

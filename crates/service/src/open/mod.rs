@@ -13,7 +13,7 @@ mod cause;
 mod late;
 mod stop;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod text_tests;
 mod texts;

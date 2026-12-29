@@ -80,7 +80,7 @@ impl Checked {
         match is_told_later || is_open(self.market.as_ref(), Purpose::Entry, at) {
             true => Ok(()),
             // Cirrus could keep the order for the next day.
-            false => Err(SkipReason::TooLate),
+            false => Err(SkipReason::MarketClosed),
         }
     }
 

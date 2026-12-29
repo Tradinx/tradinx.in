@@ -15,7 +15,8 @@ use crate::world::World;
 #[derive(Serialize)]
 struct AccountRow<'a> {
     account: &'a str,
-    broker: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    broker: Option<&'a str>,
     broker_name: Option<&'a str>,
     tag: Option<&'a str>,
     #[serde(with = "crate::number")]
@@ -42,9 +43,16 @@ pub fn accounts(world: &World, user: &str) -> Reply {
         .accounts
         .values()
         .filter(|(owner, _)| owner == user)
-        .map(|(_, account)| AccountRow {
+        .flat_map(|(_, account)| {
+            let second = account.second_broker.as_deref();
+            let second = second.map(|broker| (account, Some(broker)));
+            [(account, account.broker.as_deref())]
+                .into_iter()
+                .chain(second)
+        })
+        .map(|(account, broker)| AccountRow {
             account: &account.id,
-            broker: &account.broker,
+            broker,
             broker_name: None,
             tag: None,
             multiplier: account.multiplier,

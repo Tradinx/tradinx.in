@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use tradinx_cirrus::OrderData;
+use tradinx_cirrus::{Need, OrderData};
 use tradinx_core::{Copy, CopyState};
 
 use super::super::entries::feed::read_order_rows;
@@ -90,7 +90,7 @@ async fn settle(ctx: &Ctx, copy_id: &str) -> Result<(), StoreError> {
 /// key. False also when nobody can say.
 async fn is_read_since(ctx: &Ctx, exit: &Copy) -> bool {
     let cirrus = &ctx.cirrus;
-    let call = |token| async move { cirrus.accounts(&token).await };
+    let call = |token| async move { cirrus.accounts_for(Need::Exit, &token).await };
     let accounts = match with_login(ctx, call).await {
         Ok(accounts) => accounts,
         Err(error) => {

@@ -20,6 +20,8 @@ pub struct Deleted {
     /// Followers with open units that nobody knows a price of. What these have
     /// lost today does not count for the daily loss.
     pub without_price: Vec<AccountId>,
+    /// The same for followers whose day cannot be read.
+    pub day_unreadable: Vec<AccountId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -114,6 +116,7 @@ impl UserLoop {
         let Some(setup) = store.setup(&user, &request.setup_id).await? else {
             return Ok(Deleted {
                 without_price: Vec::new(),
+                day_unreadable: Vec::new(),
             });
         };
         if setup.state != SetupState::Off {
@@ -134,6 +137,7 @@ impl UserLoop {
             days,
             changed,
             without_price,
+            day_unreadable,
         } = last;
         let last = LastDays {
             book_version,
@@ -149,6 +153,9 @@ impl UserLoop {
         let delete = self.ctx.delete_setup(&setup, request.user_knows, &last);
         delete.await?;
         self.daily.days = Some((date, days));
-        Ok(Deleted { without_price })
+        Ok(Deleted {
+            without_price,
+            day_unreadable,
+        })
     }
 }

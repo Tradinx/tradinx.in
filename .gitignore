@@ -1,4 +1,7 @@
 target/
 .env
+setup.json
+*.gz
+recordings/
 data/
 .superpowers/

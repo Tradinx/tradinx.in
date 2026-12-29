@@ -143,6 +143,7 @@ impl Desk {
             clock: keeper.clock(&world.time, &world.time.moving(), || async {}),
             own_app: "client-1".into(),
             timings: Timings::default(),
+            paper_only: false,
             notices: tell,
         };
         Desk {
@@ -178,6 +179,21 @@ impl Desk {
     /// The service was started again: nothing of the feed is remembered.
     pub fn restart(&mut self) {
         self.ctx = Ctx::for_user(&self.parts, USER);
+    }
+
+    /// The same with the setting that keeps real money out.
+    pub fn restart_paper_only(&mut self) {
+        self.parts.paper_only = true;
+        self.restart();
+    }
+
+    /// Cirrus names this broker for the account.
+    pub fn use_broker(&self, name: &str, broker: Option<&str>) {
+        let account = FakeAccount {
+            broker: broker.map(String::from),
+            ..FakeAccount::ready(name)
+        };
+        self.fake().add_account(USER, account);
     }
 
     pub fn fake(&self) -> &FakeCirrus {

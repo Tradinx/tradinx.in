@@ -29,7 +29,7 @@ pub fn epoch() -> DateTime<Utc> {
 fn account(full: bool) -> AccountView {
     AccountView {
         account: AccountId("A1".into()),
-        broker: "paper".into(),
+        broker: full.then(|| "paper".into()),
         broker_name: full.then(|| "x".into()),
         tag: full.then(|| "x".into()),
         supported: true,

@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use tradinx_cirrus::{AccountReadiness, AccountView, OrderData};
-use tradinx_core::{AccountId, Seen};
+use tradinx_core::{AccountId, Seen, SetupState};
 
 use super::super::entries::take_orders;
 use super::super::login::with_login;
+use super::super::paper::is_paper;
 use super::rows::oldest_first;
 use super::state::{Report, UserLoop};
 use super::texts;
@@ -101,6 +102,7 @@ impl UserLoop {
         let Some(views) = views else {
             return Ok(());
         };
+        self.tell_left_out(&views).await;
         let refused = self.refused_accounts().await;
         for account in self
             .followed
@@ -117,6 +119,38 @@ impl UserLoop {
             self.on_account(&account, view, refused.contains(&account));
         }
         Ok(())
+    }
+
+    /// A line in the log for each follower that gets no entries because only
+    /// paper accounts do. It is told again only after it has been one.
+    async fn tell_left_out(&mut self, views: &[AccountView]) {
+        if !self.ctx.paper_only {
+            return;
+        }
+        let setups = match self.ctx.store.found_setups(&self.ctx.user).await {
+            Ok(found) => found.rows,
+            // Whoever needs them tells that they cannot be read.
+            Err(_) => return,
+        };
+        let removed = &self.ctx.removed;
+        let on = setups
+            .iter()
+            .filter(|setup| setup.state == SetupState::On && !removed.is_not_off(&setup.id));
+        let rows = on.flat_map(|setup| setup.followers.iter().map(move |row| (setup, row)));
+        let left_out = rows.filter(|(_, row)| !is_paper(views, &row.account));
+        let left_out: BTreeMap<_, _> = left_out
+            .map(|(setup, row)| (row.account.clone(), setup.id.clone()))
+            .collect();
+        for (account, setup) in &left_out {
+            if !self.told_left_out.contains(account) {
+                tracing::warn!(
+                    setup,
+                    account = account.0,
+                    "a follower is not a paper account, so it gets no entries"
+                );
+            }
+        }
+        self.told_left_out = left_out.into_keys().collect();
     }
 
     fn on_account(&mut self, account: &AccountId, view: Option<&AccountView>, is_refused: bool) {

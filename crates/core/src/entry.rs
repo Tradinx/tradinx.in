@@ -25,6 +25,8 @@ pub enum SkipReason {
     ProductOff,
     ProductNotSupported,
     TooLate,
+    /// Its market is closed, or nobody knows that it is open.
+    MarketClosed,
     NoPrice,
     PriceMoved,
     HoldsOtherSide,
@@ -44,6 +46,8 @@ pub enum SkipReason {
     TurnedOnAgain,
     /// Another exit or the user had closed the units before it was sent.
     ClosedBefore,
+    /// The service copies to paper accounts only, and this is not known as one.
+    OnlyPaper,
 }
 
 /// What is true at the moment an entry is checked.

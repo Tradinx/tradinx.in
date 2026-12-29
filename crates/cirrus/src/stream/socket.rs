@@ -5,12 +5,12 @@ use reqwest::header::{CONNECTION, UPGRADE};
 use reqwest::{StatusCode, Upgraded, Version};
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
-use tokio_tungstenite::tungstenite::protocol::Role;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::WebSocketStream;
 use url::Url;
 
 use super::FeedTimings;
-use crate::transport::{client_builder, Timeouts};
+use crate::transport::{client_builder, Timeouts, MAX_ANSWER_BYTES};
 
 pub type Socket = WebSocketStream<Upgraded>;
 
@@ -44,5 +44,8 @@ pub async fn connect(http: &reqwest::Client, url: &Url) -> Option<Socket> {
         return None;
     }
     let line = response.upgrade().await.ok()?;
-    Some(WebSocketStream::from_raw_socket(line, Role::Client, None).await)
+    let limits = WebSocketConfig::default()
+        .max_message_size(Some(MAX_ANSWER_BYTES))
+        .max_frame_size(Some(MAX_ANSWER_BYTES));
+    Some(WebSocketStream::from_raw_socket(line, Role::Client, Some(limits)).await)
 }

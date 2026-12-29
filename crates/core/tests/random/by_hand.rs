@@ -306,14 +306,6 @@ impl World {
             return Ok(());
         };
         let (exit, filled) = self.lost[which].clone();
-        let is_on_its_way = self.line.iter().any(|copy| place(copy) == at);
-        let done = done_in_doubt(&self.book, &exit.id);
-        prop_assert_eq!(done.is_err(), is_on_its_way, "at {:?}", at);
-        let Ok(book) = done else {
-            return Ok(());
-        };
-        self.book = book;
-        self.lost.remove(which);
         // What the alert about this exit names.
         let named = |doubt: Vec<(String, i64)>| {
             let mut doubt = doubt.into_iter();
@@ -322,9 +314,22 @@ impl World {
         let others = self.doubt_beyond(at);
         let of_held = named(self.named_of_held(at));
         let by_hand = named(self.asides[&at].open(&others).in_doubt);
-        let position = self.positions.get_mut(&at).unwrap();
+        let position = &self.positions[&at];
         let all = position.not_of_the_lead(&self.leads[at.1]);
         let of_rules = named(in_doubt(position, all));
+        if of_rules + of_held + by_hand == 0 {
+            // An alert that names nothing has closed by itself.
+            return Ok(());
+        }
+        let is_on_its_way = self.line.iter().any(|copy| place(copy) == at);
+        let done = done_in_doubt(&self.book, &exit.id);
+        prop_assert_eq!(done.is_err(), is_on_its_way, "at {:?}", at);
+        let Ok(book) = done else {
+            return Ok(());
+        };
+        self.book = book;
+        self.lost.remove(which);
+        let position = self.positions.get_mut(&at).unwrap();
         let aside = self.asides.get_mut(&at).unwrap();
         aside.lost.retain(|(id, ..)| *id != exit.id);
         aside.close(by_hand);

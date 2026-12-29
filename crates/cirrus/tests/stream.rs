@@ -11,13 +11,16 @@ use rust_decimal_macros::dec;
 use tokio::sync::mpsc::Receiver;
 use tokio::time::{advance, pause, resume, sleep, timeout};
 use tokio_util::sync::CancellationToken;
-use tradinx_cirrus::{open_feed_with, FeedEvent, FeedTimings, NoToken, TokenSource};
+use tradinx_cirrus::{
+    open_feed_heard, open_feed_with, FeedEvent, FeedTimings, Heard, Listener, NoToken, TokenSource,
+};
 use tradinx_core::{AccountId, OrderState, Product, Secret, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeAccount, FakeCirrus};
 
 /// Far longer than anything here takes.
 const LONGEST: Duration = Duration::from_secs(10);
 const NEW_TOKEN: &str = "token-a2";
+const THIRD_TOKEN: &str = "token-a3";
 const SECOND: Duration = Duration::from_millis(20);
 
 /// One second is 20 ms here, and the silence is short in its own way.
@@ -30,6 +33,7 @@ fn timings() -> FeedTimings {
         longest_wait: 30 * SECOND,
         login_wait: 3 * SECOND,
         renew_every: SECOND,
+        token_every: LONGEST,
     }
 }
 
@@ -544,38 +548,33 @@ async fn a_new_token_that_is_refused_does_not_end_the_feed() {
     assert!(opened[3] - opened[2] >= 3 * SECOND);
 }
 
+/// A token that was refused two times is not sent any more, so until then there is
+/// nothing to log in with.
 #[tokio::test]
 async fn another_token_is_asked_for_once_a_minute_at_most() {
     let fake = fake().await;
-    refuse_logins(&fake, 7);
-    let tokens = Tokens::that_renew_with(&[Ok(NEW_TOKEN)]);
+    refuse_logins(&fake, 4);
+    fake.add_token(USER, THIRD_TOKEN);
+    let tokens = Tokens::that_renew_with(&[Ok(NEW_TOKEN), Ok(THIRD_TOKEN)]);
     let seldom = FeedTimings {
-        renew_every: LONGEST,
+        renew_every: 30 * SECOND,
         ..timings()
     };
+
     let mut feed = open(&fake, &tokens, seldom);
     feed.ready().await;
-    assert_eq!(tokens.renewed(), [TOKEN]);
-    let opened = fake.streams_opened_at();
-    let waits: Vec<_> = opened.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    // After the new one: once more, and then the usual waits.
-    for (wait, seconds) in waits[2..].iter().zip([3, 1, 2, 4, 8]) {
-        assert!(*wait >= seconds * SECOND, "{waits:?}");
-    }
 
-    let fake = common::fake().await;
-    refuse_logins(&fake, 5);
-    let tokens = Tokens::that_renew_with(&[Ok(NEW_TOKEN), Ok(TOKEN)]);
-    let mut feed = open(&fake, &tokens, timings());
-    feed.ready().await;
     assert_eq!(tokens.renewed(), [TOKEN, NEW_TOKEN]);
+    assert_eq!(with_new_token(&fake), [false, false, true, true, false]);
+    let opened = fake.streams_opened_at();
+    assert!(opened[4] - opened[2] >= 30 * SECOND);
 }
 
 /// The service could not reach Cirrus, so nothing was renewed.
 #[tokio::test]
 async fn a_renewal_that_failed_is_tried_again_after_the_usual_wait() {
     let fake = fake().await;
-    refuse_logins(&fake, 3);
+    refuse_logins(&fake, 2);
     let failed = Err(NoToken::Unavailable);
     let tokens = Tokens::that_renew_with(&[failed, Ok(NEW_TOKEN)]);
     let seldom = FeedTimings {
@@ -585,7 +584,7 @@ async fn a_renewal_that_failed_is_tried_again_after_the_usual_wait() {
     let mut feed = open(&fake, &tokens, seldom);
     feed.ready().await;
     assert_eq!(tokens.renewed(), [TOKEN, TOKEN]);
-    assert_eq!(with_new_token(&fake), [false, false, false, true]);
+    assert_eq!(with_new_token(&fake), [false, false, true]);
 }
 
 #[tokio::test]
@@ -618,6 +617,56 @@ async fn a_new_token_goes_on() {
     assert_eq!(tokens.renewed(), [TOKEN, TOKEN]);
     // Asked again at each connect, unless `renew` just gave one.
     assert_eq!(tokens.asked(), 3);
+}
+
+/// As large as an answer to another call may be. The rest would only fill the
+/// memory.
+#[tokio::test]
+async fn a_message_that_is_too_large_ends_the_connection() {
+    const MIB: usize = 1024 * 1024;
+    let fake = fake().await;
+    let timings = FeedTimings {
+        silence: 2 * LONGEST,
+        ..timings()
+    };
+    let mut feed = open(&fake, &Tokens::default(), timings);
+    feed.ready().await;
+    let note = |bytes: usize| format!(r#"{{"type":"note","text":"{}"}}"#, "x".repeat(bytes));
+
+    fake.send_message(USER, &note(3 * MIB));
+    sleep(20 * SECOND).await;
+    assert_eq!(fake.streams_opened_at().len(), 1);
+    fake.send_message(USER, &note(4 * MIB));
+
+    assert_eq!(feed.next().await, lost(false));
+    feed.ready().await;
+}
+
+/// Cirrus closes a stream when its token ends, and counts that as a refused call.
+/// Each token ends after a day, so the feed changes to the next one before.
+#[tokio::test]
+async fn the_feed_does_not_wait_for_the_end_of_its_token() {
+    let fake = fake().await;
+    let tokens = Tokens::default();
+    let often = FeedTimings {
+        token_every: 5 * SECOND,
+        silence: 2 * LONGEST,
+        ..timings()
+    };
+    let mut feed = open(&fake, &tokens, often);
+    feed.ready().await;
+    sleep(20 * SECOND).await;
+    assert_eq!(fake.streams_opened_at().len(), 1, "the token is the same");
+
+    fake.add_token(USER, NEW_TOKEN);
+    *tokens.current.lock().unwrap() = Some(NEW_TOKEN);
+    assert_eq!(feed.next().await, lost(false));
+    feed.ready().await;
+    fake.revoke_token(TOKEN);
+    sleep(20 * SECOND).await;
+
+    assert_eq!(with_new_token(&fake), [false, true]);
+    assert_eq!(fake.refused_calls(), 0);
 }
 
 #[tokio::test]
@@ -693,4 +742,39 @@ async fn the_token_never_goes_to_an_unsafe_address() {
     assert_eq!(events.recv().await, Some(lost(false)));
     assert_eq!(events.recv().await, None);
     assert_eq!(tokens.asked(), 0);
+}
+
+/// Also those that cannot be read, and never with the token.
+#[tokio::test]
+async fn whoever_listens_hears_every_message_as_it_came() {
+    let fake = fake().await;
+    let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+    let kept = heard.clone();
+    let listener: Listener = Arc::new(move |message: Heard| {
+        kept.lock().unwrap().push(message.without_token());
+    });
+    let stop = CancellationToken::new();
+    let tokens = Tokens::default();
+    let events = open_feed_heard(fake.url(), tokens, stop.clone(), timings(), Some(listener));
+    let mut feed = Feed { events, stop };
+    feed.ready().await;
+    let odd = format!(r#"{{ "type":"x",  "price":1.10, "note":"say {TOKEN}" }}"#);
+    fake.send_raw(USER, &odd);
+    fake.send_raw(USER, &format!("no JSON with {TOKEN}"));
+    until_done(|| {
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|text| text.starts_with("no JSON"))
+    })
+    .await;
+
+    let heard = heard.lock().unwrap();
+    assert!(heard[0].contains(r#""type":"hello""#), "{}", heard[0]);
+    let kinds = |kind: &str| heard.iter().filter(|text| text.contains(kind)).count();
+    assert!(kinds("snapshot_done") >= 1 && kinds(r#""type":"snapshot""#) >= 1);
+    let odd = odd.replace(TOKEN, "***");
+    assert!(heard.contains(&odd), "{heard:?}");
+    assert!(heard.contains(&"no JSON with ***".to_string()));
 }

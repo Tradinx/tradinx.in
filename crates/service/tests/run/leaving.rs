@@ -28,7 +28,7 @@ fn press_with(service: &Service, numbers: Vec<Unfit>) -> tokio::task::JoinHandle
     tokio::spawn(async move { runner.exit_all(USER, "S1", &f1, numbers).await })
 }
 
-async fn all_pressed(house: &House, service: &Service) -> Answer {
+pub async fn all_pressed(house: &House, service: &Service) -> Answer {
     house.answered(press(service)).await
 }
 

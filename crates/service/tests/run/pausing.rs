@@ -281,7 +281,8 @@ async fn no_exit_is_repeated_after_a_stop() {
 
     changed(&house, &service, What::StopAll).await;
 
-    house.until_alert(AlertKind::ExitNeeded).await;
+    let is_told = || async { house.alert(AlertKind::ExitNeeded).await.is_some() };
+    house.pass_until("no alert", is_told).await;
     house.pass(GIVEN_UP).await;
     assert_eq!((house.sends(), house.position("F1")), (sent, 75));
 }
@@ -392,7 +393,7 @@ async fn a_setup_that_is_not_off_yet_is_not_resumed() {
 
     for what in [What::ResumeSetup, What::Pause, What::StopAll] {
         let answer = change(&house, &service, what).await;
-        let away = StateError::NotReady(NotReady::DatabaseAway);
+        let away = StateError::NotReady(NotReady::BeingTurnedOff);
         assert_eq!(answer, Err(away), "{what:?}");
     }
 }

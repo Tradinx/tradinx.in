@@ -4,6 +4,7 @@ use std::future::Future;
 
 use tradinx_core::{Copy, CopyKind, CopyState};
 
+use super::super::broken::why;
 use super::super::entries::feed::read_orders;
 use super::super::entries::save::find;
 use super::super::entries::send_entries;
@@ -82,7 +83,7 @@ pub fn start_exit(ctx: &Ctx, copy: &Copy) {
 
 fn log_broken(result: Result<(), tokio::task::JoinError>) {
     if let Err(error) = result {
-        tracing::error!(%error, "work on copies broke off");
+        tracing::error!(why = why(&error), "work on copies broke off");
     }
 }
 

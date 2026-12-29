@@ -90,6 +90,13 @@ impl Wanted {
         }
     }
 
+    /// Only a start ends with that.
+    fn end_turned_off(self) {
+        if let Wanted::TurnOn(request) = self {
+            tell(request.answer, Err(TurnOnError::TurnedOff));
+        }
+    }
+
     fn end_without_access(self) {
         match self {
             Wanted::TurnOn(request) => tell(request.answer, Err(TurnOnError::AccessRemoved)),
@@ -140,6 +147,22 @@ impl UserLoop {
         for row in std::mem::take(&mut self.waiting) {
             row.wanted.end_without_access();
         }
+    }
+
+    /// False when this setup is not being turned on.
+    pub(super) fn end_turning_of(&mut self, setup_id: &str) -> bool {
+        let is_meant = |wanted: &Wanted| match wanted {
+            Wanted::TurnOn(request) => request.setup_id == setup_id,
+            Wanted::TakeLead(_) => false,
+        };
+        let waiting = std::mem::take(&mut self.waiting).into_iter();
+        let (ended, others): (Vec<_>, Vec<_>) = waiting.partition(|row| is_meant(&row.wanted));
+        self.waiting = others;
+        let is_one = !ended.is_empty();
+        for row in ended {
+            row.wanted.end_turned_off();
+        }
+        is_one
     }
 
     /// Those that wait are looked at again, until it takes too long or nobody

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
+use super::broken::why;
 use crate::clock::Clock;
 
 const FIRST_WAIT: Duration = Duration::from_secs(1);
@@ -60,7 +61,7 @@ pub fn keep_running<F>(
     tokio::spawn(async move {
         let mut restarts = Restarts::new(&clock);
         while let Err(error) = tokio::spawn(work()).await {
-            tracing::error!(what, %error, "a loop broke off");
+            tracing::error!(what, why = why(&error), "a loop broke off");
             if !restarts.wait(&stop).await {
                 return;
             }

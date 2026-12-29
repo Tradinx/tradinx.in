@@ -196,6 +196,20 @@ fn name_of(setup_id: &str, lead: Option<&AccountId>) -> String {
 /// doubt stay in the book. An exit without an answer may have sold them, so whoever
 /// sells them once more would sell units of their own.
 fn open_places(book: &Book) -> Vec<String> {
+    let waiting = waiting_places(book).into_iter();
+    let waiting = waiting.map(|units| format!("{units} that an open order may still add"));
+    held_places(book).into_iter().chain(waiting).collect()
+}
+
+/// Units that an open order of an entry may still add.
+pub(in crate::run) fn waiting_places(book: &Book) -> Vec<String> {
+    let rows = book.waiting.iter();
+    rows.map(|row| units_at(&row.account, &row.key, row.units * row.side.sign()))
+        .collect()
+}
+
+/// The same as `open_places` without those.
+pub(in crate::run) fn held_places(book: &Book) -> Vec<String> {
     let rows = book.held.iter().chain(&book.by_hand);
     let places: BTreeSet<_> = rows.map(|row| (&row.account, &row.key)).collect();
     let held = places.into_iter().map(|(account, key)| {
@@ -222,11 +236,7 @@ fn open_places(book: &Book) -> Vec<String> {
         let units = units_at(&row.account, &row.key, -row.units * row.side.sign());
         format!("{units} that {MAY_BE_GONE}")
     });
-    let waiting = book.waiting.iter().map(|row| {
-        let units = units_at(&row.account, &row.key, row.units * row.side.sign());
-        format!("{units} that an open order may still add")
-    });
-    named.chain(gone).chain(waiting).collect()
+    named.chain(gone).collect()
 }
 
 const MAY_BE_GONE: &str = "may have been exited already";

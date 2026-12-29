@@ -4,7 +4,10 @@
 
 use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
-use tradinx::run::{DeleteError, ExitNowError, NotReady, TakeLeadError, TurnOnError};
+use tradinx::run::{
+    Applied, ChangeError, DeleteError, ExitNowError, NotReady, StateError, TakeLeadError,
+    TurnOnError,
+};
 use tradinx_core::{Setup, SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
@@ -12,6 +15,7 @@ use crate::access_back::{remove, until_text, BACK};
 use crate::exit_now::{one_refused, pressed};
 use crate::failing::two_setups;
 use crate::house::*;
+use crate::leaving::all_pressed;
 use crate::repeats::{asked_once, no_answer, sell_by_hand, GIVEN_UP};
 use crate::taking_over;
 use crate::unreadable::{is_marked_as_done, until_open};
@@ -102,7 +106,7 @@ async fn an_exit_does_not_leave_for_a_setup_that_could_not_be_turned_off() {
         assert!(text.contains("nothing exits them now"), "{text}");
         assert_eq!(state_of(&house, "S1").await, SetupState::On);
         let refused = house.answered(service.begin(true)).await;
-        let away = TurnOnError::NotReady(NotReady::DatabaseAway);
+        let away = TurnOnError::NotReady(NotReady::BeingTurnedOff);
         assert_eq!(refused, Err(away));
         let refused = in_time(service.runner.delete_setup(USER, "S1", true)).await;
         assert_eq!(refused, Err(DeleteError::NotOffYet));
@@ -117,6 +121,33 @@ async fn an_exit_does_not_leave_for_a_setup_that_could_not_be_turned_off() {
         until_all_are_off(&house).await;
         assert_eq!((house.position("F1"), house.sends()), (75, sends), "{name}");
     }
+}
+
+/// It counts as off and is saved as on, so an answer to either would be wrong.
+#[tokio::test]
+async fn no_command_changes_a_setup_that_is_still_being_turned_off() {
+    let (house, service) = House::holding("off_commands", &["F1"], 75).await;
+    cannot_be_saved(&house, true).await;
+    remove(&house).await;
+    until_text(&house, NOT_OFF).await;
+    let mut other = house.setup().await;
+    other.followers[0].max_lots = 3;
+
+    let away = ChangeError::NotReady(NotReady::BeingTurnedOff);
+    let off = in_time(service.runner.turn_off(USER, "S1", true)).await;
+    assert_eq!(off, Err(away.clone()));
+    let changed = in_time(service.runner.apply(USER, &other)).await;
+    assert_eq!(changed, Err(away));
+
+    cannot_be_saved(&house, false).await;
+    until_off(&house, "S1").await;
+    let is_changed = || async {
+        let done = service.runner.apply(USER, &other).await;
+        matches!(done, Ok(Applied::Changed | Applied::Same))
+    };
+    house.pass_until("it cannot be changed", is_changed).await;
+    let off = in_time(service.runner.turn_off(USER, "S1", true)).await;
+    assert!(!off.unwrap().was_on);
 }
 
 /// The book begins a new day. S1 is still saved as on, but nothing exits its units.
@@ -222,7 +253,7 @@ async fn a_setup_is_not_on_again_while_an_open_alert_says_that_it_must_be_off() 
     until_off(&house, "S1").await;
     house.looked_at().await;
     let refused = house.answered(service.begin(true)).await;
-    let away = TurnOnError::NotReady(NotReady::DatabaseAway);
+    let away = TurnOnError::NotReady(NotReady::BeingTurnedOff);
     assert_eq!(refused, Err(away));
 
     db.refuse_inserts("alerts", false).await;
@@ -249,11 +280,13 @@ async fn a_setup_that_is_not_off_yet_does_nothing_that_the_user_asks_for() {
     house.looked_at().await;
     let sent = house.sends();
 
-    let away = NotReady::DatabaseAway;
+    let away = NotReady::BeingTurnedOff;
     let asked = pressed(&house, &service).await;
     assert_eq!(asked, Err(ExitNowError::NotReady(away)));
     let asked = taking_over::done(&house, &service, 75).await;
     assert_eq!(asked, Err(TakeLeadError::NotReady(away)));
+    let asked = all_pressed(&house, &service).await;
+    assert_eq!(asked, Err(StateError::NotReady(away)));
 
     assert_eq!((house.held("F1").await, house.sends()), (150, sent));
 }

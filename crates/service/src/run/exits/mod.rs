@@ -41,6 +41,7 @@ mod told;
 mod unseen;
 mod watch;
 
+pub(super) use answer::is_part_unknown;
 pub(super) use count::count_order;
 pub(super) use elsewhere::{behind, most_of};
 pub use follow::follow_exits;

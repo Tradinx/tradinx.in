@@ -83,7 +83,11 @@ fn log_in(world: &Shared, first: &Value) -> Result<Login, u16> {
     if let Some(Behaviour::CloseStream { code, .. }) = take(&mut world.script, Kind::Stream) {
         return Err(code);
     }
-    let user = user.ok_or(CLOSE_NO_ACCESS)?;
+    let is_stopped = world.is_stopped();
+    let Some(user) = user.filter(|_| !is_stopped) else {
+        world.refused_calls += usize::from(!is_stopped);
+        return Err(CLOSE_NO_ACCESS);
+    };
     let (queue, waiting) = unbounded_channel();
     for out in world.snapshots(&user, true) {
         queue.send(out).ok();
