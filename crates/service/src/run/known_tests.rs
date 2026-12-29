@@ -34,7 +34,7 @@ fn last_fill(heard: &[(i64, OrderData)]) -> Option<DateTime<Utc>> {
 }
 
 #[test]
-fn a_fill_without_a_time_that_can_be_is_from_when_it_was_heard() {
+fn a_fill_is_from_no_later_than_when_it_was_heard() {
     let far_ahead = at(0) + TimeDelta::minutes(330);
     for time in [None, Some(far_ahead)] {
         let first = (10, row(25, time));
@@ -46,5 +46,7 @@ fn a_fill_without_a_time_that_can_be_is_from_when_it_was_heard() {
         assert_eq!(last_fill(&more), Some(at(20)));
     }
     assert_eq!(last_fill(&[(10, row(25, Some(at(8))))]), Some(at(8)));
+    // Nobody hears of a fill before it. This clock is ahead.
+    assert_eq!(last_fill(&[(10, row(25, Some(at(30))))]), Some(at(10)));
     assert_eq!(last_fill(&[(10, row(0, None))]), None);
 }

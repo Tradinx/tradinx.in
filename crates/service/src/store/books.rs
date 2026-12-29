@@ -92,6 +92,18 @@ impl Store {
         })
     }
 
+    /// The same as a list with at most one row. One that cannot be read is logged,
+    /// but only once.
+    pub async fn found_book(&self, user: &str, setup_id: &str) -> Result<Found<Book>, StoreError> {
+        let books = self.books();
+        let find = books.find(by_id(user, setup_id));
+        let found = limited(async { self.found(("books", &["lead"]), find.await?).await }).await?;
+        Ok(Found {
+            rows: found.rows.into_iter().map(|row| row.book).collect(),
+            unreadable: found.unreadable,
+        })
+    }
+
     pub(super) async fn book_row(
         &self,
         user: &str,

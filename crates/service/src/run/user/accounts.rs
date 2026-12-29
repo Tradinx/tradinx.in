@@ -132,7 +132,10 @@ impl UserLoop {
             // Whoever needs them tells that they cannot be read.
             Err(_) => return,
         };
-        let on = setups.iter().filter(|setup| setup.state == SetupState::On);
+        let removed = &self.ctx.removed;
+        let on = setups
+            .iter()
+            .filter(|setup| setup.state == SetupState::On && !removed.is_not_off(&setup.id));
         let rows = on.flat_map(|setup| setup.followers.iter().map(move |row| (setup, row)));
         let left_out = rows.filter(|(_, row)| !is_paper(views, &row.account));
         let left_out: BTreeMap<_, _> = left_out

@@ -237,13 +237,29 @@ impl TestDb {
         command: &str,
         how: Document,
     ) -> MutexGuard<'static, i64> {
-        let mut turn = FAILURES.lock().await;
+        let mut turn = self.turn_to_fail().await;
+        self.fail_now(&mut turn, mode, command, how).await;
+        turn
+    }
+
+    /// For a test that must not wait for its turn in the middle of its work: a
+    /// request whose answer is held ends after some seconds.
+    pub async fn turn_to_fail(&self) -> MutexGuard<'static, i64> {
+        FAILURES.lock().await
+    }
+
+    pub async fn fail_now(
+        &self,
+        turn: &mut MutexGuard<'static, i64>,
+        mode: impl Into<mongodb::bson::Bson>,
+        command: &str,
+        how: Document,
+    ) {
         let mut data = doc! { "failCommands": [command], "appName": self.raw.name() };
         data.extend(how);
-        *turn = self
+        **turn = self
             .fail_point(doc! { "mode": mode.into(), "data": data })
             .await;
-        turn
     }
 
     /// Waits for the first failure of this turn. Only the login tests use it.

@@ -9,6 +9,7 @@ use tradinx_core::{CopyState, FollowerState, Side};
 
 use crate::daily_loss::{limited, until_paused};
 use crate::house::*;
+use crate::kept_prices::until_saved;
 use crate::world::{DAY, HOUR, MINUTE};
 
 /// Friday, 23:50: F1 has bought 75 at 100, and the last price of the day is 101.
@@ -24,6 +25,7 @@ pub async fn on_friday(name: &str, thursday: Decimal) -> (House, Service) {
     house.price(dec!(101));
     house.looked_at().await;
     assert_eq!(state(&house).await, FollowerState::On);
+    until_saved(&house, dec!(101)).await;
     (house, service)
 }
 
@@ -265,36 +267,96 @@ async fn nobody_is_stopped_for_an_old_close_that_comes_with_a_new_price() {
     }
 }
 
-/// The service has never seen this close before, and it comes first with a price from
-/// before the opening.
-#[tokio::test]
-async fn an_old_close_is_known_from_a_price_before_the_opening() {
-    let (house, service) = on_friday("kept_early", dec!(101)).await;
-    service.stop().await;
-    house.world.time.pass(2 * DAY + 8 * HOUR + 40 * MINUTE);
-    house.fake().first_price(INSTRUMENT, dec!(101), dec!(120));
-    let service = house.start().await;
-    in_charge(&service).await;
-    house.looked_at().await;
-    at_ten(&house).await;
-
-    house.price(dec!(101));
-
-    house.looked_at().await;
-    assert_eq!(state(&house).await, FollowerState::On);
-    assert_ne!(base(&house).await, dec!(120));
-}
-
 #[tokio::test]
 async fn a_loss_is_seen_although_an_old_close_comes_with_a_new_price() {
     for down in ALL {
         let monday = with_a_kept_close("kept_low", dec!(90), dec!(86), down);
         let (house, _service) = monday.await;
-        // Without the last price of Friday there is nothing to compare with.
-        if down == Down::OverTheOpening {
-            assert_eq!(state(&house).await, FollowerState::On);
-            house.fake().first_price(INSTRUMENT, dec!(86), dec!(101));
-        }
         until_paused(&house, "S1", "F1").await;
     }
+}
+
+/// Monday, 10:00. A price of 08:30 has come with the right close too, or not.
+async fn seen_early(name: &str, friday: Decimal, close: Decimal) -> [(FollowerState, Decimal); 2] {
+    let mut seen = Vec::new();
+    for is_early in [false, true] {
+        let (house, _service) = on_friday(&format!("{name}_{is_early}"), dec!(115)).await;
+        house.price(friday);
+        house.looked_at().await;
+        house.until_tomorrow().await;
+        house.world.time.pass(2 * DAY + 8 * HOUR + 30 * MINUTE);
+        house.looked_at().await;
+        if is_early {
+            house.fake().first_price(INSTRUMENT, dec!(101), close);
+        }
+        house.looked_at().await;
+        // The first price after the opening comes before the next look.
+        house.world.time.pass(HOUR + 30 * MINUTE);
+        house.fake().first_price(INSTRUMENT, dec!(101), close);
+        house.looked_at().await;
+        house.looked_at().await;
+        seen.push((state(&house).await, base(&house).await));
+    }
+    seen.try_into().unwrap()
+}
+
+/// Exchanges have a session before the opening. What it brings changes nothing.
+#[tokio::test]
+async fn a_close_counts_although_it_came_first_before_the_opening() {
+    let nothing_lost = seen_early("early_high", dec!(116), dec!(101)).await;
+    let is_on = |seen: (FollowerState, Decimal)| seen == (FollowerState::On, dec!(101));
+    assert!(
+        nothing_lost.clone().into_iter().all(is_on),
+        "{nothing_lost:?}"
+    );
+
+    let lost = seen_early("early_low", dec!(101), dec!(116)).await;
+    let until = "2027-01-19".parse().ok();
+    let is_paused = |seen| seen == (FollowerState::Paused { until }, dec!(116));
+    assert!(lost.clone().into_iter().all(is_paused), "{lost:?}");
+}
+
+/// On Friday no close came. The one of Thursday comes for the first time with a price
+/// of Monday, 08:30, and nobody can say that it is an old one.
+#[tokio::test]
+async fn an_old_close_that_comes_first_before_the_opening_is_not_taken() {
+    let (house, mut service) = on_friday("early_old", dec!(0)).await;
+    on_monday(&house).await;
+
+    house.fake().first_price(INSTRUMENT, dec!(101), dec!(115));
+
+    house.looked_at().await;
+    let expected = (FollowerState::On, dec!(101));
+    assert_eq!((state(&house).await, base(&house).await), expected);
+    // The first price after the opening has the right one.
+    house.world.time.pass(HOUR + 30 * MINUTE);
+    house.fake().first_price(INSTRUMENT, dec!(100), dec!(102));
+    house
+        .pass_until("the right close is not taken", || async {
+            base(&house).await == dec!(102)
+        })
+        .await;
+    house.looked_at().await;
+    assert_eq!(state(&house).await, FollowerState::On);
+    let told = service.told();
+    assert!(!told.contains(&AlertKind::DailyLoss), "{told:?}");
+}
+
+/// The first price that the service hears is of 08:50, far below the close.
+#[tokio::test]
+async fn a_gap_at_the_opening_is_seen_after_a_start_before_it() {
+    let (house, service) = on_friday("early_start", dec!(115)).await;
+    service.stop().await;
+    house.world.time.pass(2 * DAY + 9 * HOUR);
+    house.fake().first_price(INSTRUMENT, dec!(86), dec!(101));
+    house.world.time.pass(5 * MINUTE);
+    let service = house.start().await;
+    in_charge(&service).await;
+    house.looked_at().await;
+    assert_eq!(state(&house).await, FollowerState::On);
+    house.world.time.pass(HOUR);
+
+    house.price(dec!(86));
+
+    until_paused(&house, "S1", "F1").await;
 }

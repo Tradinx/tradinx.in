@@ -6,7 +6,8 @@ use mongodb::bson::{doc, Document};
 use mongodb::ClientSession;
 use tradinx_core::{validate, Setup, SetupState};
 
-use crate::open::holds_copied;
+use crate::alerts::Alert;
+use crate::open::{holds_copied, of_a_start, of_a_stop, started};
 
 use super::error::{code, DUPLICATE_KEY};
 use super::rows::{by_id, AccountRow, BookRow, RowId, SetupRow};
@@ -229,6 +230,29 @@ impl SaveSetup<'_> {
         }
     }
 
+    /// What the open alerts say about those that get exits again. When the book
+    /// cannot be read they stay as they are, and the setup is saved all the same.
+    async fn of_a_start(
+        &self,
+        store: &Store,
+        open: &[Alert],
+        session: &mut ClientSession,
+    ) -> Result<Vec<Alert>, Failure> {
+        let started = self.before.map(|before| started(before, self.after));
+        let Some(started) = started.filter(|names| !names.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        match store.book_row(self.user, &self.after.id, session).await {
+            Ok(Some(row)) => Ok(of_a_start(&row.book, self.after, &started, open)),
+            Ok(None) => Ok(Vec::new()),
+            Err(Failure::Final(StoreError::Database(reason))) => {
+                tracing::error!(setup = self.after.id, reason, "its alerts stay as they are");
+                Ok(Vec::new())
+            }
+            Err(failure) => Err(failure),
+        }
+    }
+
     async fn check_accounts(
         &self,
         store: &Store,
@@ -289,7 +313,7 @@ impl Work for SaveSetup<'_> {
         &self,
         store: &Store,
         session: &mut ClientSession,
-        _now: DateTime<Utc>,
+        now: DateTime<Utc>,
     ) -> Result<(), Failure> {
         let (user, id) = (self.user, &self.after.id);
         let saved = store.setup_row(user, id, session).await?;
@@ -299,6 +323,12 @@ impl Work for SaveSetup<'_> {
         let setups = store.setup_rows();
         let replace = setups.replace_one(by_id(user, id), self.row());
         replace.upsert(true).session(&mut *session).await?;
+        let open = store.alerts_about_units(user, id, session).await?;
+        let mut changed = of_a_stop(self.after, &open);
+        changed.extend(self.of_a_start(store, &open, session).await?);
+        store
+            .change_each(user, &changed, self.write, now, session)
+            .await?;
         store.free_accounts(user, id, session).await?;
         let accounts = store.setup_accounts();
         let insert = accounts.insert_many(self.account_rows()).session(session);

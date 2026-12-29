@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::NaiveDate;
 use tokio::sync::{mpsc, Mutex};
 use tradinx_cirrus::Cirrus;
-use tradinx_core::{Book, Setup, Step};
+use tradinx_core::{Book, Setup, SetupState, Step};
 
 use super::entries::save::Tries;
 use super::exits::Lanes;
@@ -17,6 +17,7 @@ use super::known::Known;
 use super::market::Markets;
 use super::paper::Papers;
 use super::quotes::Quotes;
+use super::removed::Removed;
 use crate::alerts::Alert;
 use crate::clock::Clock;
 use crate::days::Day;
@@ -121,6 +122,7 @@ pub struct Ctx {
     pub(super) papers: Arc<Papers>,
     pub(super) lanes: Arc<Lanes>,
     pub(super) failures: Failures,
+    pub(super) removed: Removed,
     /// Held while it is decided which request of a fill is the first.
     pub(super) first_request: Arc<Mutex<()>>,
 }
@@ -136,8 +138,22 @@ impl Ctx {
             papers: Arc::default(),
             lanes: Arc::default(),
             failures: Failures::default(),
+            removed: Removed::default(),
             first_request: Arc::default(),
         }
+    }
+
+    /// A setup as it counts, for all that copies or exits. One that could not be
+    /// turned off when the access was removed is off.
+    pub(super) async fn setup(&self, setup_id: &str) -> Result<Option<Setup>, StoreError> {
+        let saved = self.store.setup(&self.user, setup_id).await?;
+        Ok(saved.map(|setup| match self.removed.is_not_off(setup_id) {
+            true => Setup {
+                state: SetupState::Off,
+                ..setup
+            },
+            false => setup,
+        }))
     }
 
     /// Saves an alert and tells it. When it cannot be saved, it is still told,
@@ -219,6 +235,21 @@ impl Ctx {
     /// the alerts about open units that it leads to. Those of the change itself
     /// are for the caller to tell.
     pub(super) async fn save(&self, change: &CopyChange<'_>) -> Result<(), StoreError> {
+        let is_off = self.removed.is_not_off(&change.after.setup_id);
+        if is_off
+            && change
+                .setup
+                .is_some_and(|read| read.state != SetupState::Off)
+        {
+            // It was read before that.
+            return Err(StoreError::Conflict);
+        }
+        let change = &CopyChange {
+            // It is saved in another state than it counts as.
+            setup: change.setup.filter(|_| !is_off),
+            is_off,
+            ..*change
+        };
         let _writing = self.gate.write().ok_or(StoreError::LeaseLost)?;
         let save = self.store.save_change(&self.lease, &self.user, change);
         save.await?.iter().for_each(|alert| self.tell(alert));

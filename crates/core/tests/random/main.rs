@@ -10,6 +10,7 @@ mod common;
 mod doubt;
 mod events;
 mod factor;
+mod last_days;
 mod late;
 mod late_close;
 mod model;

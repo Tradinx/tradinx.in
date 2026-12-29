@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 
 use chrono::{Days, NaiveDate};
 
-use crate::book::{Book, Exiting, Held, LeadProgress, SeenClose};
-use crate::types::PositionKey;
+use crate::book::{Book, Exiting, Held, LeadProgress};
+use crate::types::{InstrumentId, PositionKey};
 
 /// Until it opens again, a broker can go on showing the orders of its last day,
 /// also over a long weekend. One that the book has forgotten would count as a
@@ -45,20 +45,25 @@ pub fn prune(book: &Book, today: NaiveDate) -> Book {
         by_hand: rows_in_use(book, &book.by_hand, today),
         ..book.clone()
     };
+    let used = contracts_in_use(&pruned);
+    let closes = pruned.closes.iter();
+    let closes = closes.filter(|row| used.contains(&row.instrument));
+    // The last day of an old contract can be heard at any time.
+    let is_old = |id: &InstrumentId| pruned.expiries.iter().any(|row| row.instrument == *id);
+    let traded = pruned.traded.iter();
+    let traded = traded.filter(|(id, _)| used.contains(id) || is_old(id));
     Book {
-        closes: closes_in_use(&pruned),
+        closes: closes.cloned().collect(),
+        traded: traded.cloned().collect(),
         ..pruned
     }
 }
 
-/// Those of contracts that the lead or a follower holds.
-fn closes_in_use(book: &Book) -> Vec<SeenClose> {
+/// Those that the lead or a follower holds.
+fn contracts_in_use(book: &Book) -> BTreeSet<InstrumentId> {
     let held = book.held.iter().chain(&book.by_hand).map(|row| &row.key);
     let keys = held.chain(book.lead_net.iter().map(|(key, _)| key));
-    let used: BTreeSet<_> = keys.map(|key| &key.instrument).collect();
-    let closes = book.closes.iter();
-    let closes = closes.filter(|row| used.contains(&row.instrument));
-    closes.cloned().collect()
+    keys.map(|key| key.instrument.clone()).collect()
 }
 
 /// The day that the ID of an order starts with.

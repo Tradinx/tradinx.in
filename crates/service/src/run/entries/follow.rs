@@ -101,7 +101,7 @@ fn is_older(ctx: &Ctx, copy: &Copy, time: Duration) -> bool {
 /// An entry is no longer wanted when it did not fill in time, when it was given
 /// up already, or when its follower was stopped or paused.
 async fn cancel_when_due(ctx: &Ctx, copy: &Copy, open: &[OpenOrder]) -> Result<(), StoreError> {
-    let setup = ctx.store.setup(&ctx.user, &copy.setup_id).await?;
+    let setup = ctx.setup(&copy.setup_id).await?;
     let now = ctx.clock.now();
     let is_wanted = copy.state == CopyState::Sent
         && !is_older(ctx, copy, ctx.timings.unfilled)

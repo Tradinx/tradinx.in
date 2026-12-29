@@ -95,7 +95,7 @@ impl UserLoop {
     /// False when it must be asked again later.
     async fn give_one(&mut self, (setup_id, account, key): &Owed) -> Result<bool, StoreError> {
         let (store, user, now) = (&self.ctx.store, &self.ctx.user, self.ctx.clock.now());
-        let setup = store.setup(user, setup_id).await?;
+        let setup = self.ctx.setup(setup_id).await?;
         let Some((setup, book)) = setup.zip(store.book(user, setup_id).await?) else {
             return Ok(true);
         };

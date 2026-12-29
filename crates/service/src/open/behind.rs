@@ -2,10 +2,10 @@
 //! now does not know them, so the alerts and the exits themselves are all there
 //! is.
 
-use tradinx_core::{open_units, Book, Copy, CopyState};
+use tradinx_core::{open_units, Book, Copy, CopyKind, CopyState, Setup};
 
 use super::late::units_left;
-use super::texts::{too_much, Place, TooMany};
+use super::texts::{too_much, Place, Sale, TooMany};
 use super::{
     copied_units, is_about_the_same, is_change, is_from_before, of_the_book, place, places, Cause,
 };
@@ -127,7 +127,7 @@ pub fn of_units_beyond(
     };
     let is_over = units > told || unclear > 0;
     let over = is_over.then(|| too_much(exit, too_many));
-    let sold = closed_after_all(&place, exit, units.min(told), open);
+    let sold = closed_after_all(&place, exit, (units.min(told), Sale::Earlier), open);
     left.into_iter().chain(sold).chain(over).collect()
 }
 
@@ -154,19 +154,57 @@ pub fn of_an_earlier_exit(before: &Copy, after: &Copy, open: &[Alert]) -> Vec<Al
         // account was seen empty.
         None => was.unwrap_or(new),
     };
-    let sold = closed_after_all(&place, after, taken.min(new), open);
+    let sold = closed_after_all(&place, after, (taken.min(new), Sale::Earlier), open);
     is_news.then_some(alert).into_iter().chain(sold).collect()
+}
+
+/// How many units that were due an exit of the book of now has closed late: it
+/// was settled as never placed, and an order of it has filled. What it closed
+/// too much is told apart.
+pub fn closed_late(before: &Copy, after: &Copy) -> i64 {
+    if before.never_placed == 0 || before.is_written_off {
+        return 0;
+    }
+    closed_as_due(before, after)
+}
+
+/// How many of them any other exit of the book of now has closed although its
+/// follower gets none any more. Its request had left before.
+pub fn closed_after_stop(before: &Copy, after: &Copy, setup: Option<&Setup>) -> i64 {
+    let is_exit = matches!(after.kind, CopyKind::Exit { .. });
+    let is_copying = setup.is_some_and(|setup| setup.is_copying(&after.follower));
+    if !is_exit || is_copying || before.never_placed > 0 || before.is_written_off {
+        return 0;
+    }
+    closed_as_due(before, after)
+}
+
+fn closed_as_due(before: &Copy, after: &Copy) -> i64 {
+    let too_many = after.closed_too_many - before.closed_too_many;
+    after.filled_units - before.filled_units - too_many
+}
+
+/// So many of those the user had been told to exit. They may have done that, and
+/// then the order has closed units of their own.
+pub fn of_named_units(exit: &Copy, sold: (i64, Sale), open: &[Alert]) -> Option<Alert> {
+    let place = place(&exit.setup_id, &exit.follower, &exit.key);
+    closed_after_all(&place, exit, sold, open)
 }
 
 /// `new` units that a late order has closed and that an alert had named, with
 /// those that were told of this exit before. None when there are none.
-fn closed_after_all(place: &Place<'_>, exit: &Copy, new: i64, open: &[Alert]) -> Option<Alert> {
+fn closed_after_all(
+    place: &Place<'_>,
+    exit: &Copy,
+    (new, sale): (i64, Sale),
+    open: &[Alert],
+) -> Option<Alert> {
     let told = open.iter().find(|alert| {
         let is_own = alert.copy_id.as_ref() == Some(&exit.id);
         alert.kind == AlertKind::LeftBehindClosed && is_own
     });
     let told = told.and_then(|alert| alert.units).unwrap_or(0);
-    (new > 0).then(|| place.behind_closed(exit, told + new))
+    (new > 0).then(|| place.closed_late(exit, told + new, sale))
 }
 
 fn own_alert<'a>(exit: &Copy, open: &'a [Alert]) -> Option<&'a Alert> {

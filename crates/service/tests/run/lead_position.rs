@@ -6,6 +6,7 @@ use tradinx::alerts::{AlertKind, SavedAlert};
 use tradinx_core::{Product, SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
+use crate::access_back::BACK;
 use crate::house::*;
 use crate::unreadable::put;
 use crate::world::USER;
@@ -278,7 +279,9 @@ async fn a_setup_that_could_not_be_turned_off_says_nothing_either() {
     house.world.logged_in(USER).await;
     house
         .pass_until("the login does not count", || async {
-            house.alert(AlertKind::AccessRemoved).await.is_none()
+            let told = house.alert(AlertKind::AccessRemoved).await;
+            // It stays until S1 is saved as off.
+            told.is_some_and(|row| row.alert.text.starts_with(BACK))
         })
         .await;
     house.new_stream().await;

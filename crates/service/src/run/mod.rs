@@ -16,6 +16,7 @@ mod market;
 pub mod orders;
 mod paper;
 mod quotes;
+mod removed;
 mod runner;
 mod term;
 mod texts;

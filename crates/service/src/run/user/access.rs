@@ -1,18 +1,16 @@
 //! The user has taken the access back, or the login has ended for good. Nothing
 //! can be sent any more, so copying ends and the user is told what is open.
 
-use std::collections::BTreeSet;
-
-use tradinx_core::{Book, CopyKind, CopyState, Setup, SetupState, SkipReason};
+use tradinx_core::{CopyKind, CopyState, Setup, SetupState, SkipReason};
 
 use super::super::entries::save::skip;
 use super::super::hours::{is_open, Purpose};
+use super::access_back::LeftOver;
 use super::conflicts::Conflicts;
 use super::lead::Waits;
 use super::state::UserLoop;
 use super::texts;
 use crate::alerts::{Alert, AlertKind};
-use crate::open::{copied_units, units_at};
 use crate::store::{Found, StoreError};
 
 impl UserLoop {
@@ -22,9 +20,9 @@ impl UserLoop {
         self.end_turning();
         let mut waits = Waits::default();
         let (mut was_on, mut conflicts) = (false, Conflicts::default());
-        let held = loop {
+        let left = loop {
             match self.end_copying(&mut was_on, &conflicts).await {
-                Ok(held) => break held,
+                Ok(left) => break left,
                 Err(StoreError::Conflict | StoreError::NotFound) => conflicts.wait().await,
                 Err(StoreError::Unavailable) => self.wait(&mut waits).await?,
                 Err(error) => return Err(error),
@@ -32,29 +30,30 @@ impl UserLoop {
         };
         self.is_copying = false;
         self.owed.clear();
-        if (was_on || !held.is_empty()) && !self.has_alert(AlertKind::AccessRemoved).await {
-            self.ctx.raise(texts::access_removed(&held)).await;
+        if (was_on || !left.open.is_empty()) && !self.is_removal_told().await {
+            match self.ctx.raise(texts::access_removed(&left)).await {
+                true => self.ctx.removed.is_saved_with(left.ids()),
+                false => self.ctx.removed.set_untold(),
+            }
         }
         Ok(())
     }
 
-    /// Turns everything off, ends what waits, and gives the copied units that
-    /// are open.
+    /// Turns everything off, ends what waits, and gives what is left.
     async fn end_copying(
         &mut self,
         was_on: &mut bool,
         conflicts: &Conflicts,
-    ) -> Result<Vec<String>, StoreError> {
+    ) -> Result<LeftOver, StoreError> {
         let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
         let Found {
             rows: setups,
             unreadable,
         } = store.found_setups(&user).await?;
-        let unreadable = unreadable.into_iter().filter_map(|row| row.setup_id);
-        let unreadable: Vec<String> = unreadable.collect();
         // They are turned off as soon as they can be read.
         *was_on |= !unreadable.is_empty();
-        self.not_off.extend(unreadable.iter().cloned());
+        let removed = self.ctx.removed.clone();
+        removed.add(unreadable.into_iter().filter_map(|row| row.setup_id));
         for setup in setups.iter().filter(|setup| setup.state != SetupState::Off) {
             let off = Setup {
                 state: SetupState::Off,
@@ -66,7 +65,8 @@ impl UserLoop {
                 // The others are turned off all the same.
                 Err(error) => {
                     tracing::error!(setup = setup.id, %error, "a setup was not turned off");
-                    self.not_off.insert(setup.id.clone());
+                    removed.add([setup.id.clone()]);
+                    self.stop_in_alerts(&off).await;
                 }
             }
             *was_on = true;
@@ -81,40 +81,52 @@ impl UserLoop {
         // Their setup is off, so they end without a request.
         let exits: Vec<_> = exits.into_iter().cloned().collect();
         self.hand_on(&exits);
-        let mut held = Vec::new();
-        for setup_id in setups.iter().map(|setup| &setup.id).chain(&unreadable) {
-            let book = match store.book(&user, setup_id).await {
-                Err(error) if !is_passing(&error, conflicts) => {
-                    tracing::error!(setup_id, %error, "a book was not read");
-                    continue;
-                }
-                book => book?,
-            };
-            held.extend(book.iter().flat_map(open_places));
-        }
-        Ok(held)
+        self.left_over().await
     }
 
+    /// Each stays among them until the alert about them says so too. Otherwise the
+    /// next service would turn it off again, whatever the user has done since.
     pub(super) async fn turn_off_again(&mut self) {
         let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
-        for setup_id in self.not_off.clone() {
+        for setup_id in self.ctx.removed.not_off() {
             let turned_off = match store.setup(&user, &setup_id).await {
                 Ok(Some(setup)) if setup.state != SetupState::Off => {
                     let off = Setup {
                         state: SetupState::Off,
                         ..setup.clone()
                     };
-                    store.change_setup(&user, &setup, &off).await
+                    let saved = store.change_setup(&user, &setup, &off).await;
+                    if saved.is_err() {
+                        self.stop_in_alerts(&off).await;
+                    }
+                    saved
                 }
                 Ok(_) => Ok(()),
                 Err(error) => Err(error),
             };
-            match turned_off {
-                Ok(()) => {
-                    self.not_off.remove(&setup_id);
-                }
-                Err(error) => tracing::error!(setup_id, %error, "a setup was not turned off"),
+            if let Err(error) = turned_off {
+                tracing::error!(setup_id, %error, "a setup was not turned off");
             }
+        }
+    }
+
+    /// The setup is not saved as off, but what is told of its units goes by that.
+    async fn stop_in_alerts(&self, off: &Setup) {
+        if let Err(error) = self.ctx.store.stop_in_alerts(&self.ctx.user, off).await {
+            tracing::error!(setup = off.id, %error, "alerts still tell of later exits");
+        }
+    }
+
+    /// False when the open alert says that the login works again.
+    async fn is_removal_told(&self) -> bool {
+        let is_it = |alert: &Alert| {
+            alert.kind == AlertKind::AccessRemoved
+                && alert.account.is_none()
+                && !texts::is_told_as_back(alert)
+        };
+        match self.ctx.store.open_alerts(&self.ctx.user).await {
+            Ok(open) => open.iter().any(|row| is_it(&row.alert)),
+            Err(_) => false,
         }
     }
 
@@ -134,7 +146,6 @@ impl UserLoop {
             return;
         }
         self.is_out = false;
-        self.solve(AlertKind::AccessRemoved, None).await;
         self.open_feed();
     }
 
@@ -164,47 +175,11 @@ impl UserLoop {
     }
 }
 
-/// Each position with copied units, also with those that go only by hand.
-pub(crate) fn open_places(book: &Book) -> Vec<String> {
-    let rows = book.held.iter().chain(&book.by_hand);
-    let places: BTreeSet<_> = rows.map(|row| (&row.account, &row.key)).collect();
-    let units = places
-        .into_iter()
-        .map(|(account, key)| (account, key, copied_units(book, account, key)));
-    units
-        .filter(|(_, _, units)| *units != 0)
-        .map(|(account, key, units)| units_at(account, key, units))
-        .collect()
-}
-
 /// Another try can work, or this loop is to end.
 fn is_passing(error: &StoreError, conflicts: &Conflicts) -> bool {
     match error {
         StoreError::Conflict | StoreError::NotFound => conflicts.can_go_on(),
         StoreError::Unavailable | StoreError::LeaseLost => true,
         _ => false,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::samples::held;
-
-    /// Nobody exits any of them once the access is gone.
-    #[test]
-    fn units_that_go_only_by_hand_are_named_with_the_others() {
-        let row = |account, units| held(account, "I1", units);
-        let book = Book {
-            held: vec![row("F1", 4), row("F2", 0), row("F3", 5)],
-            by_hand: vec![row("F1", 6), row("F2", 7)],
-            ..Book::begin("S1", &[], &[])
-        };
-        let units = [("F1", 10), ("F2", 7), ("F3", 5)];
-        let named = units.map(|(account, units)| {
-            let row = row(account, units);
-            units_at(&row.account, &row.key, row.units)
-        });
-        assert_eq!(open_places(&book), named);
     }
 }

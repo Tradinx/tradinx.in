@@ -9,6 +9,7 @@ mod failures;
 mod lease;
 mod mongo;
 mod open;
+mod prices;
 mod samples;
 mod setups;
 mod steps;

@@ -287,7 +287,7 @@ impl World {
     }
 
     fn take(&mut self, net: i64) {
-        if let Ok(book) = take_lead_position(&self.book, &key("I1"), net, &[]) {
+        if let Ok(book) = take_lead_position(&self.book, &key("I1"), net, &[], today()) {
             self.book = book;
         }
     }

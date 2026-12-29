@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 pub enum Cause {
     /// The last exit did not go through. Holds what was said about that.
     Failed(String),
+    /// An order of an earlier exit is still open and can close them. They are
+    /// exited by themselves once it is over, so the user must not do it too.
+    HeldBack,
     /// The follower does not copy any more, so it gets no exits.
     Stopped,
     /// The follower copies, and no exit is on its way for these. They were not
@@ -20,12 +23,22 @@ pub enum Cause {
 }
 
 impl Cause {
+    /// False when the user is told that the units are exited by themselves.
+    pub(crate) fn is_for_the_user(&self) -> bool {
+        *self != Cause::HeldBack
+    }
+
     fn late_units(&self) -> Option<i64> {
         match self {
             Cause::Late(units) => Some(*units),
             _ => None,
         }
     }
+}
+
+/// True for what stays the reason while the follower copies.
+fn is_of_an_exit(cause: &Cause) -> bool {
+    matches!(cause, Cause::Failed(_) | Cause::HeldBack)
 }
 
 /// `new` is why the save that is made now leaves units open, and `told` what an
@@ -39,20 +52,21 @@ pub fn cause_and_units(
     (new, told): (Option<&Cause>, Option<(&Cause, i64)>),
     (left, most): (i64, i64),
 ) -> (Cause, i64) {
-    let is_failed = |cause: &&Cause| matches!(cause, Cause::Failed(_));
-    let failed = new.filter(is_failed);
+    let ended = new.filter(|cause| is_of_an_exit(cause));
     let told_units = told.map(|(_, units)| units);
     let told = told.map(|(cause, _)| cause);
     if is_copying {
-        let failed = failed.or(told.filter(is_failed));
-        return (failed.cloned().unwrap_or(Cause::NoExit), left);
+        let ended = ended.or(told.filter(|cause| is_of_an_exit(cause)));
+        return (ended.cloned().unwrap_or(Cause::NoExit), left);
     }
+    // Nothing exits them any more when the order is over.
+    let failed = ended.filter(|cause| **cause != Cause::HeldBack);
     let late = [new, told].map(|cause| cause.and_then(Cause::late_units));
     match late {
         [None, None] => (failed.cloned().unwrap_or(Cause::Stopped), left),
         // Nothing has filled late, and it is known why these are open.
         [Some(0), None] if told_units == Some(left) => (
-            told.filter(|told| !is_failed(told))
+            told.filter(|told| !is_of_an_exit(told))
                 .cloned()
                 .unwrap_or(Cause::Stopped),
             left,
@@ -84,6 +98,23 @@ mod tests {
             assert_eq!(why(Some(&other), None), (Cause::NoExit, 75));
             assert_eq!(why(None, Some(&other)), (Cause::NoExit, 75));
         }
+    }
+
+    #[test]
+    fn units_that_an_order_holds_back_wait_only_while_the_follower_copies() {
+        let held = Cause::HeldBack;
+        let why = |is_copying, new: Option<&Cause>, told: Option<&Cause>| {
+            let told = told.map(|told| (told, 75));
+            cause_and_units(is_copying, (new, told), (75, 150)).0
+        };
+        assert_eq!(why(true, Some(&held), Some(&failed())), held);
+        assert_eq!(why(true, Some(&Cause::Late(0)), Some(&held)), held);
+        assert_eq!(why(true, Some(&failed()), Some(&held)), failed());
+        assert_eq!(why(false, Some(&held), None), Cause::Stopped);
+        assert_eq!(
+            why(false, Some(&Cause::Late(0)), Some(&held)),
+            Cause::Stopped
+        );
     }
 
     #[test]

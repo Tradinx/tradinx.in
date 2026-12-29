@@ -11,6 +11,7 @@
 mod behind;
 mod cause;
 mod late;
+mod stop;
 #[cfg(test)]
 mod tests;
 mod texts;
@@ -20,11 +21,17 @@ use tradinx_core::{
     Side,
 };
 
-pub use behind::{of_an_earlier_exit, of_the_book_before, of_units_beyond};
+pub use behind::{
+    closed_after_stop, closed_late, of_an_earlier_exit, of_named_units, of_the_book_before,
+    of_units_beyond,
+};
 use cause::cause_and_units;
 pub use cause::Cause;
 pub use late::{late, own_units, units_left, Late};
-pub use texts::{too_much, units_at, TooMany};
+pub use stop::{of_a_start, of_a_stop, started};
+pub use texts::{
+    off_first, too_much, units_at, Sale, TooMany, CANCEL_AND_EXIT, EXITED, SOLD, UNSEEN,
+};
 use texts::{Left, Place};
 
 use crate::alerts::{About, Alert, AlertKind};
@@ -114,6 +121,7 @@ fn place<'a>(setup_id: &'a str, account: &'a AccountId, key: &'a PositionKey) ->
         setup_id,
         account,
         key,
+        is_copying: false,
     }
 }
 
@@ -136,6 +144,10 @@ fn of_place(
         named.and_then(|named| named.cause.as_ref().zip(named.units)),
     );
     let is_copying = setup.is_some_and(|setup| setup.is_copying(place.account));
+    let place = Place {
+        is_copying,
+        ..*place
+    };
     let (cause, number) = cause_and_units(is_copying, causes, (units.left, most));
     let copy_id = news.map(|news| news.copy.id.clone());
     let copy_id = copy_id.or_else(|| named.and_then(|named| named.copy_id.clone()));

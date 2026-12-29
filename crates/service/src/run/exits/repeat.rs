@@ -15,7 +15,7 @@ use super::count::others_counted;
 use super::ending::{is_exiting, Ending};
 use super::position::{may_be_turned, prove, Proof};
 use super::resting::units_resting;
-use super::search::{search, Found};
+use super::search::{search, tags_like, Found};
 use super::send::{Round, Sending};
 use crate::store::StoreError;
 
@@ -86,6 +86,7 @@ impl Sending<'_> {
         copy: &Copy,
         market: Option<Market>,
     ) -> Result<Asked, StoreError> {
+        let seen = tags_like(self.ctx, copy);
         let others = others_counted(self.ctx, copy).await?;
         // A late order can have closed its units since the last time.
         let copy = &find(self.ctx, &copy.id).await?;
@@ -108,6 +109,7 @@ impl Sending<'_> {
             is_repeat: true,
             is_proven: must_prove,
             others: &others,
+            seen: &seen,
         };
         request.send(&mut self.login).await
     }

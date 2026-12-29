@@ -88,6 +88,7 @@ pub fn see(
         ..book
             .with_order(order_id, progress)
             .with_net(&order.key, fill.net_after)
+            .with_trade(&order.key.instrument, order_id)
     };
     (book, Some(fill))
 }

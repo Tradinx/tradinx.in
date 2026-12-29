@@ -38,7 +38,7 @@ pub use book::{
 pub use by_hand::{done_by_hand, exit_by_hand, take_lead_position, units_by_hand, NotYet};
 pub use catch_up::{catch_up, CatchUp};
 pub use closes::{is_new_close, with_close_seen};
-pub use contract::{is_over, on_expired, with_expired, with_expiry, with_multiplier};
+pub use contract::{before_late, is_over, on_expired, with_expired, with_expiry, with_multiplier};
 pub use copy::{Copy, CopyKind, CopyState, ExitTry, Refused, StillOpen};
 pub use daily_loss::{resume, stop_for_loss};
 pub use doubt::{closable, on_exit_dropped, on_exit_failed, on_exit_unknown, owed_units, InDoubt};

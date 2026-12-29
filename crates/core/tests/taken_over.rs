@@ -15,7 +15,7 @@ fn first() -> LeadOrder {
 }
 
 fn done(book: &Book, net: i64, orders: &[LeadOrder]) -> Book {
-    take_lead_position(book, &i1(), net, orders).expect("nothing is on its way")
+    take_lead_position(book, &i1(), net, orders, today()).expect("nothing is on its way")
 }
 
 /// The user presses "Exit now", and it fills.
@@ -75,7 +75,7 @@ fn done_waits_for_the_id_of_a_filled_order() {
             ..bought.clone()
         };
         let orders = [first(), nameless.clone()];
-        let taken = take_lead_position(&both_hold(), &i1(), 15, &orders);
+        let taken = take_lead_position(&both_hold(), &i1(), 15, &orders, today());
         assert_eq!(taken, Err(NotYet::UnknownOrder));
 
         // One that has not filled, or is for something else, is no reason.
@@ -87,7 +87,7 @@ fn done_waits_for_the_id_of_a_filled_order() {
             key: key("I2"),
             ..nameless
         };
-        assert!(take_lead_position(&both_hold(), &i1(), 15, &[open, other]).is_ok());
+        assert!(take_lead_position(&both_hold(), &i1(), 15, &[open, other], today()).is_ok());
     }
 }
 

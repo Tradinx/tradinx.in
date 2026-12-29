@@ -16,10 +16,11 @@ use tradinx_core::{
 };
 
 use super::super::quotes::Prices;
+use super::kept_prices::Keeping;
 use super::lead_position::Differs;
 use super::state::UserLoop;
 use super::texts;
-use super::today::{book_of_today, contracts_of, prices_that_count};
+use super::today::{book_of_today, contracts_of, has_begun, prices_that_count};
 use crate::alerts::{AlertKind, SavedAlert, Solved};
 use crate::days::{BookId, Day, Days};
 use crate::india;
@@ -36,6 +37,7 @@ pub struct Daily {
     /// On which day the whole order book of an account was heard last.
     pub heard_on: BTreeMap<AccountId, NaiveDate>,
     pub differs: Differs,
+    pub prices: Keeping,
     /// The user was told that their day cannot be read.
     pub told_unreadable: BTreeSet<AccountId>,
     /// On which day the book of a setup was pruned last.
@@ -64,6 +66,10 @@ impl Daily {
 
     pub fn book(&self, setup_id: &str) -> Option<&Book> {
         self.books.get(setup_id).map(|row| &row.book)
+    }
+
+    pub fn all_books(&self) -> impl Iterator<Item = &Book> {
+        self.books.values().map(|row| &row.book)
     }
 }
 
@@ -105,6 +111,7 @@ impl UserLoop {
         }
         let alerts = store.open_alerts(&user).await?;
         let alerts = self.without_old_losses(alerts, today).await?;
+        self.try_kept_prices().await?;
         self.look_at_unreadable_days(&alerts, today).await?;
         if !self.is_ready() {
             // Nobody can say that they have stayed the same meanwhile.
@@ -113,6 +120,7 @@ impl UserLoop {
         }
         let setups = store.found_setups(&user).await?;
         self.read_books(&setups.rows).await?;
+        self.keep_prices();
         self.keep_results(&setups.rows, today).await?;
         for setup in &setups.rows {
             let looked = self.look_at_book(setup, &alerts, today).await;
@@ -239,7 +247,7 @@ impl UserLoop {
             date: today,
             changed: days.changed(&before),
             days,
-            without_price: without_price(&book, &self.ctx.quotes.last()),
+            without_price: without_price(&book, &self.ctx.quotes.last(), today),
         })
     }
 
@@ -283,7 +291,8 @@ impl UserLoop {
                 true => book,
                 false => prune(&book, today),
             };
-            if book != before {
+            // With a save the alerts would go by the state that is saved.
+            if book != before && !self.ctx.removed.is_not_off(&setup.id) {
                 let step = Step {
                     book: book.clone(),
                     fill: None,
@@ -300,7 +309,7 @@ impl UserLoop {
 
     /// False for a setup that copies nothing and holds nothing.
     pub(super) fn is_counted(&self, setup: &Setup, book: &Book) -> bool {
-        let is_off = setup.state == SetupState::Off || self.not_off.contains(&setup.id);
+        let is_off = setup.state == SetupState::Off || self.ctx.removed.is_not_off(&setup.id);
         !is_off || holds_copied(book)
     }
 
@@ -353,10 +362,12 @@ impl UserLoop {
     }
 }
 
-/// Accounts with open units of which nobody knows a price.
-fn without_price(book: &Book, prices: &Prices) -> Vec<AccountId> {
+/// Accounts with open units of which nobody knows a price, or from which one their
+/// loss of this day counts.
+fn without_price(book: &Book, prices: &Prices, today: NaiveDate) -> Vec<AccountId> {
+    let is_known = |row: &Held| has_begun(row, today) && prices.contains_key(&row.key.instrument);
     let rows = book.held.iter().chain(&book.by_hand);
-    let rows = rows.filter(|row| row.units != 0 && !prices.contains_key(&row.key.instrument));
+    let rows = rows.filter(|row| row.units != 0 && !is_known(row));
     let accounts: BTreeSet<_> = rows.map(|row| row.account.clone()).collect();
     accounts.into_iter().collect()
 }

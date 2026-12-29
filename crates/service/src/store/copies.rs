@@ -7,7 +7,7 @@ use tradinx_core::{AccountId, Book, Copy, CopyKind, CopyState, Setup};
 
 use crate::alerts::{Alert, AlertChanges, Cause};
 use crate::india;
-use crate::open::News;
+use crate::open::{closed_after_stop, closed_late, News, Sale};
 
 use super::books::next;
 use super::open::{Bookless, Units, Writer};
@@ -266,6 +266,8 @@ pub struct CopyChange<'a> {
     /// What `exit` and `book` were worked out from. When it has changed since,
     /// it is a `Conflict`: the follower may be stopped by now.
     pub setup: Option<&'a Setup>,
+    /// The setup counts as off, although it is saved in another state.
+    pub is_off: bool,
     /// A new copy.
     pub exit: Option<&'a Copy>,
     /// Those about open units are not among them: they are worked out here.
@@ -293,6 +295,7 @@ impl<'a> CopyChange<'a> {
             after,
             book: None,
             setup: None,
+            is_off: false,
             exit: None,
             alerts: None,
             cause: None,
@@ -459,6 +462,24 @@ impl SaveCopy<'_> {
         Ok(versions)
     }
 
+    /// The setup is asked for only when something was closed.
+    async fn sold_after_stop(
+        &self,
+        store: &Store,
+        session: &mut ClientSession,
+    ) -> Result<i64, Failure> {
+        let (before, copy) = (self.change.before, self.change.after);
+        let most = closed_after_stop(before, copy, None);
+        if most == 0 || self.change.is_off {
+            return Ok(most);
+        }
+        let setup = store
+            .setup_row(self.user, &copy.setup_id, session)
+            .await?
+            .map(|row| row.setup);
+        Ok(closed_after_stop(before, copy, setup.as_ref()))
+    }
+
     /// The versions are those of the copy and of the others.
     async fn tell_open_units(
         &self,
@@ -488,9 +509,20 @@ impl SaveCopy<'_> {
             let tell = store.tell_without_book(by, exit, (&others, rest), session);
             return tell.await;
         };
+        // Asked before the alerts of now change.
+        let sold = match closed_late(before, copy) {
+            0 => (self.sold_after_stop(store, session).await?, Sale::Stopped),
+            units => {
+                let asked = store.asked_to_exit(self.user, copy, session).await?;
+                (units.min(asked), Sale::Lost)
+            }
+        };
         let news = self.change.cause.map(|cause| News { copy, cause });
-        let units = Units::Book { book, news };
-        store.tell_open_units(by, units, session).await
+        let is_off = self.change.is_off;
+        let units = Units::Book { book, news, is_off };
+        let told = store.tell_open_units(by, units, session).await?;
+        let late = store.tell_named_units(by, (copy, sold), session).await?;
+        Ok(told.into_iter().chain(late).collect())
     }
 }
 

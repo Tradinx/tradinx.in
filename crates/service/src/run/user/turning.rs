@@ -66,7 +66,12 @@ impl fmt::Display for TurnOnError {
                 "Account {} is not a paper account, and this service copies to paper accounts only.",
                 account.0
             ),
-            TurnOnError::HoldsCopied => write!(f, "Copied units of this setup are still open."),
+            TurnOnError::HoldsCopied => write!(
+                f,
+                "This setup still counts copied units as open. Once it is on, it does not know them \
+                 any more and never exits them. If you have exited them or want to keep them, turn \
+                 it on all the same."
+            ),
             TurnOnError::Store(error) => error.fmt(f),
         }
     }
@@ -244,6 +249,10 @@ impl UserLoop {
     ) -> Result<TurnedOn, Not> {
         if !self.is_ready() {
             return Err(Not::Yet(NotReady::NoFeed));
+        }
+        if self.ctx.removed.is_not_off(&request.setup_id) {
+            // It would be turned off once more.
+            return Err(Not::Yet(NotReady::DatabaseAway));
         }
         let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
         let setup = store.setup(&user, &request.setup_id).await?;

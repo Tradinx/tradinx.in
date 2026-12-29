@@ -41,7 +41,12 @@ impl fmt::Display for DeleteError {
         match self {
             DeleteError::NotReady(why) => why.fmt(f),
             DeleteError::NotOff => write!(f, "Turn the setup off first."),
-            DeleteError::HoldsCopied => write!(f, "Copied units of this setup are still open."),
+            DeleteError::HoldsCopied => write!(
+                f,
+                "This setup still counts copied units as open. Once it is deleted, nothing knows \
+                 them any more, and nothing exits them. If you have exited them or want to keep \
+                 them, delete it all the same."
+            ),
             DeleteError::GoesOn => {
                 write!(
                     f,

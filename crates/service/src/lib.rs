@@ -11,6 +11,7 @@ mod india;
 pub mod login;
 pub mod logs;
 mod open;
+pub mod prices;
 mod random;
 pub mod record;
 pub mod run;

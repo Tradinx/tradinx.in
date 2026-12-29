@@ -179,7 +179,7 @@ impl World {
             ..ended(order(&id, side, units.abs()))
         };
         let orders = if units == 0 { vec![] } else { vec![order] };
-        let taken = take_lead_position(&self.book, &key(key_id), net, &orders);
+        let taken = take_lead_position(&self.book, &key(key_id), net, &orders, today());
         prop_assert_eq!(taken.as_ref().err(), expected.as_ref());
         let Ok(book) = taken else {
             return Ok(());

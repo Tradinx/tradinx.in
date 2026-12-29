@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{Days, NaiveDate};
-use tradinx_core::{prune, start_day, Book, Held, LeadProgress, PositionKey};
+use tradinx_core::{day_of, prune, start_day, Book, Held, LeadProgress, PositionKey};
 
 use crate::*;
 
@@ -130,9 +130,18 @@ pub fn check_same_book(whole: &Book, pruned: &Book, today: NaiveDate) -> Checked
         held: vec![],
         by_hand: vec![],
         planned: vec![],
+        traded: vec![],
         ..book.clone()
     };
     prop_assert_eq!(lists(whole), lists(pruned));
+    // No last day is known here, so a day counts only for what an order has left.
+    let layers = pruned.lead_layers.iter();
+    let ordered = layers.filter(|layer| day_of(&layer.order_id).is_some());
+    let ordered: Vec<_> = ordered.map(|layer| &layer.key.instrument).collect();
+    for row in &whole.traded {
+        let is_kept = pruned.traded.contains(row);
+        prop_assert!(is_kept || !ordered.contains(&&row.0), "forgot {:?}", row);
+    }
     let may_go = |id: &str| is_old(id, today);
     for (id, progress) in &whole.lead_orders {
         let kept = pruned.lead_orders.iter().find(|(kept, _)| kept == id);

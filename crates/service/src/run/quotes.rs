@@ -1,8 +1,9 @@
 //! What position rows say about contracts: the last price, the close of the day
-//! before, and the last day. It is kept in memory only, and over the night: a
-//! position whose close does not come counts from its last price.
+//! before, and the last day. It is kept in memory, and over the night: a position
+//! whose close does not come counts from its last price. Only the last prices are
+//! saved too, for a start on the next day.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -11,6 +12,7 @@ use tradinx_cirrus::PositionRow;
 use tradinx_core::{broker_time, InstrumentId};
 
 use crate::india;
+use crate::prices::KeptPrice;
 
 pub type Prices = BTreeMap<InstrumentId, Decimal>;
 
@@ -20,6 +22,9 @@ struct Last {
     day: NaiveDate,
     price: Decimal,
     earlier: Option<Decimal>,
+    /// The last one since this start. A saved one is a base and nothing more: what
+    /// has been lost since it was saved is not in it.
+    heard: Option<Decimal>,
 }
 
 /// The previous close that came with a price of this time.
@@ -34,6 +39,8 @@ struct Inner {
     last: BTreeMap<InstrumentId, Last>,
     closes: BTreeMap<InstrumentId, Close>,
     expiries: BTreeMap<InstrumentId, NaiveDate>,
+    /// What was saved before this start was taken in.
+    has_saved: bool,
 }
 
 #[derive(Default)]
@@ -74,22 +81,59 @@ impl Quotes {
         }
     }
 
-    /// The last ones that are known, whatever their day.
+    /// The last ones that were heard since this start, whatever their day.
     pub fn last(&self) -> Prices {
         let inner = self.inner();
         let last = inner.last.iter();
-        last.map(|(id, last)| (id.clone(), last.price)).collect()
+        last.filter_map(|(id, last)| Some((id.clone(), last.heard?)))
+            .collect()
     }
 
     /// The last ones of a day before this one. When none is known, the one that
-    /// is: what was lost before it is not known either.
+    /// is: what was lost before it is not known either. Until the saved ones were
+    /// read, one of an earlier day can still come.
     pub fn before(&self, today: NaiveDate) -> Prices {
         let inner = self.inner();
-        let before = inner.last.iter().map(|(id, last)| {
+        let before = inner.last.iter().filter_map(|(id, last)| {
+            let of_now = (last.day < today || inner.has_saved).then_some(last.price);
             let earlier = last.earlier.filter(|_| last.day >= today);
-            (id.clone(), earlier.unwrap_or(last.price))
+            Some((id.clone(), earlier.or(of_now)?))
         });
         before.collect()
+    }
+
+    pub fn has_saved(&self) -> bool {
+        self.inner().has_saved
+    }
+
+    /// Takes in what was saved before this start. Newer prices can be here already.
+    pub fn take_saved(&self, saved: &[KeptPrice]) {
+        let mut inner = self.inner();
+        for row in saved {
+            let saved = Last {
+                day: row.day,
+                price: row.price,
+                earlier: row.earlier,
+                heard: None,
+            };
+            let last = inner.last.get(&row.instrument);
+            let last = last.map_or(saved, |last| last.with_saved(saved));
+            inner.last.insert(row.instrument.clone(), last);
+        }
+        inner.has_saved = true;
+    }
+
+    /// What is saved for these contracts.
+    pub fn to_save(&self, contracts: &BTreeSet<InstrumentId>) -> Vec<KeptPrice> {
+        let inner = self.inner();
+        let last = inner.last.iter().filter(|(id, _)| contracts.contains(id));
+        let last = last.map(|(id, last)| KeptPrice {
+            instrument: id.clone(),
+            day: last.day,
+            price: last.price,
+            earlier: last.earlier,
+        });
+        last.collect()
     }
 
     /// The previous close, and the time of the price that it came with. Until the
@@ -116,6 +160,24 @@ impl Last {
             day,
             price,
             earlier,
+            heard: Some(price),
+        }
+    }
+
+    fn with_saved(self, saved: Last) -> Last {
+        if saved.day > self.day {
+            return Last {
+                heard: self.heard,
+                ..saved
+            };
+        }
+        let of_before = match saved.day < self.day {
+            true => Some(saved.price),
+            false => saved.earlier,
+        };
+        Last {
+            earlier: self.earlier.or(of_before),
+            ..self
         }
     }
 }
@@ -203,6 +265,73 @@ mod tests {
         quotes.take(&[row("I1", (86.0, 0.0), Some(monday()))], monday());
         let before = quotes.before(india::day(monday()));
         assert_eq!(before, [(id("I1"), dec!(101))].into());
+    }
+
+    fn kept(day: DateTime<Utc>, price: Decimal, earlier: Option<Decimal>) -> KeptPrice {
+        KeptPrice {
+            instrument: id("I1"),
+            day: india::day(day),
+            price,
+            earlier,
+        }
+    }
+
+    /// The first price of Monday comes before the saved ones were read, or after.
+    #[test]
+    fn a_saved_price_is_the_base_on_a_later_day_only() {
+        let of_friday = kept(friday(), dec!(101), Some(dec!(90)));
+        let of_monday = kept(monday(), dec!(88), Some(dec!(101)));
+        for saved in [of_friday, of_monday] {
+            for is_heard_first in [false, true] {
+                let quotes = Quotes::default();
+                let hear = || quotes.take(&[row("I1", (86.0, 0.0), Some(monday()))], monday());
+                if is_heard_first {
+                    hear();
+                    // One of an earlier day can still come.
+                    assert_eq!(quotes.before(india::day(monday())), Prices::new());
+                }
+                quotes.take_saved(std::slice::from_ref(&saved));
+                hear();
+                assert_eq!(quotes.last(), [(id("I1"), dec!(86))].into());
+                let before = quotes.before(india::day(monday()));
+                assert_eq!(before, [(id("I1"), dec!(101))].into());
+                let to_save = quotes.to_save(&[id("I1"), id("I2")].into());
+                assert_eq!(to_save, [kept(monday(), dec!(86), Some(dec!(101)))]);
+                assert_eq!(quotes.to_save(&BTreeSet::new()), []);
+            }
+        }
+    }
+
+    /// The account says only what it has heard long ago.
+    #[test]
+    fn a_saved_price_that_is_newer_stays() {
+        let quotes = Quotes::default();
+        quotes.take(&[row("I1", (90.0, 0.0), Some(friday()))], monday());
+        let saved = kept(monday(), dec!(88), Some(dec!(101)));
+        quotes.take_saved(std::slice::from_ref(&saved));
+        assert_eq!(quotes.to_save(&[id("I1")].into()), [saved]);
+        assert_eq!(quotes.last(), [(id("I1"), dec!(90))].into());
+    }
+
+    /// Nobody knows what was lost since it was saved.
+    #[test]
+    fn a_saved_price_is_not_one_of_now() {
+        let quotes = Quotes::default();
+        quotes.take_saved(&[kept(monday(), dec!(88), Some(dec!(101)))]);
+        assert_eq!(quotes.last(), Prices::new());
+        let before = quotes.before(india::day(monday()));
+        assert_eq!(before, [(id("I1"), dec!(101))].into());
+    }
+
+    /// Bought elsewhere, and nothing was ever saved.
+    #[test]
+    fn without_a_price_of_an_earlier_day_the_first_one_is_the_base() {
+        let quotes = Quotes::default();
+        quotes.take(&[row("I1", (86.0, 0.0), Some(monday()))], monday());
+        quotes.take_saved(&[]);
+        assert!(quotes.has_saved());
+        let before = quotes.before(india::day(monday()));
+        assert_eq!(before, [(id("I1"), dec!(86))].into());
     }
 
     #[test]

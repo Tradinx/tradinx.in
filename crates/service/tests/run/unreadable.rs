@@ -27,7 +27,7 @@ pub async fn put(house: &House, collection: &str, field: &str, value: impl Into<
     value
 }
 
-async fn until_open(house: &House, kind: AlertKind, is_open: bool) {
+pub async fn until_open(house: &House, kind: AlertKind, is_open: bool) {
     let what = format!("{kind:?} is not open: {is_open}");
     house
         .pass_until(&what, || async {
@@ -36,7 +36,7 @@ async fn until_open(house: &House, kind: AlertKind, is_open: bool) {
         .await;
 }
 
-async fn is_marked_as_done(house: &House, kind: AlertKind) {
+pub async fn is_marked_as_done(house: &House, kind: AlertKind) {
     let done = Solved {
         kinds: vec![kind],
         account: None,
@@ -291,7 +291,12 @@ async fn a_task_that_fails_again_and_again_is_told() {
     house.lead(Side::Sell, 75);
     holds(&house, "F1", 0).await;
     until_open(&house, AlertKind::CopyingStopped, false).await;
-    assert_eq!(service.runner.health().failing_users, 0);
+    // The alert is closed first.
+    house
+        .pass_until("it still counts as failing", || async {
+            service.runner.health().failing_users == 0
+        })
+        .await;
 }
 
 /// It starts well each time, and breaks off a few seconds later.
@@ -319,7 +324,7 @@ async fn an_alert_about_a_failing_task_ends_after_a_restart() {
 }
 
 /// F1 holds 75, and nothing works when the lead sells them.
-async fn sold_while_nothing_works(name: &str) -> (House, Service) {
+pub async fn sold_while_nothing_works(name: &str) -> (House, Service) {
     let (house, service) = two_setups(name).await;
     house.world.time.break_off_always("UserLoop>::tick");
     until_open(&house, AlertKind::CopyingStopped, true).await;
@@ -329,14 +334,18 @@ async fn sold_while_nothing_works(name: &str) -> (House, Service) {
 
 /// The order book of the next day does not have the sale, so the alert is all
 /// that is left of it.
-async fn told_as_missed(house: &House) {
-    house
-        .pass_until("nobody says that an exit may be missing", || async {
+pub async fn told_as_missed(house: &House) {
+    let until_told = || {
+        house.pass_until("nobody says that an exit may be missing", || async {
             let alert = house.alert(AlertKind::CopyingStopped).await;
             alert.is_some_and(|row| row.alert.text.contains("may be missing"))
         })
-        .await;
+    };
+    until_told().await;
     house.pass(180).await;
+    // A task that loses its lease three times meanwhile is told as failing, until it
+    // has worked for a minute. An alert that was closed does not come back.
+    until_told().await;
     let alert = house.alert(AlertKind::CopyingStopped).await.unwrap().alert;
     for account in ["F1", "F2"] {
         assert!(alert.text.contains(account), "{}", alert.text);

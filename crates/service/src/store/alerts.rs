@@ -5,7 +5,7 @@ use mongodb::bson::{
 };
 use mongodb::ClientSession;
 use serde::{Deserialize, Serialize};
-use tradinx_core::{AccountId, PositionKey};
+use tradinx_core::{AccountId, Copy, PositionKey};
 
 use crate::alerts::{Alert, AlertChanges, AlertKind, Cause, SavedAlert, Solved};
 use crate::open::{is_about_the_same, KINDS};
@@ -146,6 +146,33 @@ impl Store {
         let own = parts.filter(|alert| alert.setup_id.as_deref() == Some(setup_id));
         // Those about lost entries have the same kind as those about lost exits.
         Ok(own.filter(Alert::is_worked_out).collect())
+    }
+
+    /// The most units of its position that the user was asked to exit since this
+    /// exit was given. The alert can be over by now: the user may have read it
+    /// before.
+    pub(super) async fn asked_to_exit(
+        &self,
+        user: &str,
+        exit: &Copy,
+        session: &mut ClientSession,
+    ) -> Result<i64, Failure> {
+        let kinds = [AlertKind::ExitNeeded, AlertKind::LateFillNotExited];
+        let kinds = kinds.iter().map(to_bson).collect::<Result<Vec<_>, _>>()?;
+        let filter = doc! {
+            "user": user,
+            "kind": { "$in": kinds },
+            "account": &exit.follower.0,
+            "key": to_bson(&exit.key)?,
+            "at": { "$gte": bson_date(exit.created_at) },
+        };
+        let rows = self.alert_rows(filter, session).await?;
+        let is_asked = |part: &&Part| {
+            let is_own = part.setup_id.as_ref() == Some(&exit.setup_id);
+            is_own && part.cause.as_ref().is_some_and(Cause::is_for_the_user)
+        };
+        let parts = rows.iter().flat_map(|row| &row.parts).filter(is_asked);
+        Ok(parts.filter_map(|part| part.units).max().unwrap_or(0))
     }
 
     /// What the call with this mark has raised and is still open.

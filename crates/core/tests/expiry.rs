@@ -8,9 +8,10 @@ use common::hand::*;
 use common::*;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    is_over, on_copy_filled, prune, with_expired, with_expiry, Book, CopyKind, InstrumentId, Side,
+    before_late, done_by_hand, is_over, lead_differs, on_copy_ended, on_copy_filled, prune,
+    with_expired, with_expiry, Book, CopyKind, InstrumentId, LeadOrder, Side,
 };
-use Side::Buy;
+use Side::{Buy, Sell};
 
 fn instrument() -> InstrumentId {
     InstrumentId("I1".into())
@@ -100,7 +101,7 @@ fn a_new_contract_after_a_week_is_held_and_exited() {
     let heard = with_expired(&with_expiry(&new, &instrument(), today(), day), day);
 
     assert_eq!((parts(&heard), net(&heard, &i1())), ((3, 0), 3));
-    let sold = step(&heard, &one_to_one(), &ended(order("O", Side::Sell, 3)));
+    let sold = step(&heard, &one_to_one(), &ended(order("O", Sell, 3)));
     let kinds: Vec<_> = sold.copies.iter().map(|copy| &copy.kind).collect();
     assert!(matches!(kinds[..], [CopyKind::Exit { .. }]), "{kinds:?}");
 }
@@ -128,7 +129,9 @@ fn id_of(day: NaiveDate) -> String {
 fn bought_on(day: NaiveDate) -> Book {
     let setup = one_to_one();
     let step = step(&lead_holds(0), &setup, &ended(order(&id_of(day), Buy, 4)));
-    on_copy_filled(&step.book, &step.copies[0], 4, dec!(100), dec!(1), day)
+    let copy = &step.copies[0];
+    let book = on_copy_filled(&step.book, copy, 4, dec!(100), dec!(1), day);
+    on_copy_ended(&book, &copy.id)
 }
 
 /// The service has run for longer than a book remembers a contract, and so has
@@ -158,30 +161,128 @@ fn a_last_day_from_before_the_units_were_bought_ends_nothing() {
     assert_eq!(same, from_the_start);
 }
 
-/// What stays after "Done" can carry the order of the old units. The old last day is
-/// heard again for as long as the market is known, also after a new start.
-#[test]
-fn an_old_last_day_that_ended_nothing_is_not_asked_again_after_done() {
-    let old = today() - Days::new(10);
-    let first = ended(order(&id_of(today() - Days::new(11)), Buy, 4));
+/// The last day of the old contract, which nobody knew in time.
+fn old_day() -> NaiveDate {
+    today() - Days::new(10)
+}
+
+/// The old last day is heard again for as long as the market is known, also after a
+/// new start.
+fn heard_again(book: &Book) -> Book {
+    let saved = serde_json::to_string(book).unwrap();
+    let started: Book = serde_json::from_str(&saved).unwrap();
+    let known = with_expiry(&started, &instrument(), old_day(), today());
+    with_expired(&known, today())
+}
+
+/// 4 of the old contract, which the broker has taken out, and 2 of the new one.
+fn old_and_new() -> Book {
+    let first = ended(order(&id_of(old_day() - Days::new(1)), Buy, 4));
     let before = run(&lead_holds(0), &one_to_one(), &[first]);
     let bought = [ended(order(&id_of(today()), Buy, 2))];
-    let both = run(&before, &one_to_one(), &bought);
-    let heard = with_expired(&with_expiry(&both, &instrument(), old, today()), today());
+    let heard = heard_again(&run(&before, &one_to_one(), &bought));
     assert_eq!((parts(&heard), net(&heard, &i1())), ((6, 0), 6));
-    let saved = serde_json::to_string(&heard).unwrap();
-    let started: Book = serde_json::from_str(&saved).unwrap();
+    heard
+}
 
-    let done = taken(&started, 2);
-    let again = with_expired(&with_expiry(&done, &instrument(), old, today()), today());
+/// The user is told of a difference only for a contract that is not over.
+fn is_told(book: &Book, held: i64) -> bool {
+    !is_over(book, &instrument()) && !lead_differs(book, &[(i1(), held)]).is_empty()
+}
+
+/// Otherwise nobody hears that the old units are still counted, and followers get
+/// orders for a position that the lead does not have.
+#[test]
+fn the_rest_of_an_old_contract_is_told_until_done() {
+    let start = old_and_new();
+    assert!(is_told(&start, 2));
+    // It sells its 2, goes short by 2 and buys them back.
+    let trades = [(Sell, 0, 4), (Sell, -2, 2), (Buy, 0, 4)];
+    let numbered = trades.into_iter().enumerate();
+    let end = numbered.fold(start, |book, (i, (side, held, counted))| {
+        let traded = ended(order(&format!("{}{i}", id_of(today())), side, 2));
+        let after = heard_again(&run(&book, &one_to_one(), &[traded]));
+        assert_eq!(net(&after, &i1()), counted, "{i}");
+        assert!(is_told(&after, held), "{i}");
+        after
+    });
+
+    let done = heard_again(&taken(&end, 0));
+
+    assert_eq!((parts(&done), net(&done, &i1())), ((0, 4), 0));
+    assert!(!is_told(&done, 0));
+}
+
+/// All that is left is under the order of the old units, and nothing goes by hand.
+#[test]
+fn a_difference_is_told_also_after_done() {
+    let done = heard_again(&taken(&old_and_new(), 2));
+    let ended = heard_again(&done_by_hand(&done, &account("F"), &i1()));
+    assert_eq!((parts(&ended), net(&ended, &i1())), ((2, 0), 2));
+    assert!(!is_told(&ended, 2));
+    assert!(is_told(&ended, 5));
+}
+
+/// What stays after "Done" can carry the order of the old units.
+#[test]
+fn an_old_last_day_that_ended_nothing_is_not_asked_again_after_done() {
+    let again = heard_again(&taken(&old_and_new(), 2));
 
     assert_eq!((parts(&again), net(&again, &i1())), ((2, 4), 2));
-    let sold = step(&again, &one_to_one(), &ended(order("O", Side::Sell, 2)));
+    let sold = step(&again, &one_to_one(), &ended(order("O", Sell, 2)));
     let kinds: Vec<_> = sold.copies.iter().map(|copy| &copy.kind).collect();
     assert!(matches!(kinds[..], [CopyKind::Exit { .. }]), "{kinds:?}");
     // The new one ends on its own last day.
     let own = with_expiry(&again, &instrument(), today(), today());
     assert_eq!(parts(&with_expired(&own, tomorrow())), (0, 0));
+}
+
+/// The user has said today that the lead holds 2. That was no order, and the old last
+/// day is heard only after it.
+#[test]
+fn what_the_user_has_confirmed_does_not_end_with_the_old_contract() {
+    let old = bought_on(old_day());
+    let done = heard_again(&taken(&old, 2));
+    assert_eq!((parts(&done), net(&done, &i1())), ((2, 2), 2));
+    // Nothing of it was confirmed.
+    let flat = heard_again(&taken(&old, 0));
+    assert_eq!((parts(&flat), net(&flat, &i1())), ((0, 0), 0));
+}
+
+/// The lead held it before the setup was turned on. An order that has not filled
+/// says nothing about those units.
+#[test]
+fn what_filled_before_the_start_ends_with_its_contract() {
+    for (filled, left) in [(4, 0), (0, 4)] {
+        let seen = LeadOrder {
+            filled_units: filled,
+            ..ended(order(&id_of(today()), Buy, 4))
+        };
+        let book = Book::begin("S1", &[seen], &[(i1(), 4)]);
+        let known = with_expiry(&book, &instrument(), today(), tomorrow());
+        assert_eq!(net(&with_expired(&known, tomorrow()), &i1()), left);
+    }
+}
+
+/// Nothing of the new contract is held any more when a night passes.
+#[test]
+fn a_night_does_not_make_a_new_contract_the_old_one() {
+    let over = with_expired(&on_the_last_day(), tomorrow());
+    let of = |side| ended(order(&format!("{}{side:?}", id_of(tomorrow())), side, 4));
+    let book = run(&over, &one_to_one(), &[of(Buy), of(Sell)]);
+    assert_eq!(net(&book, &i1()), 0);
+
+    let next = prune(&book, tomorrow() + Days::new(1));
+
+    assert!(!is_over(&next, &instrument()));
+}
+
+/// The broker corrects an order of the old contract after the new one was bought.
+#[test]
+fn an_order_that_is_heard_late_does_not_make_new_units_old() {
+    let late = ended(order(&id_of(old_day() - Days::new(2)), Buy, 1));
+    let book = run(&bought_on(today()), &one_to_one(), &[late]);
+    assert_eq!(parts(&heard_again(&book)), (5, 0));
 }
 
 /// Nobody was there on its last day, and nobody had heard of that before.
@@ -194,6 +295,23 @@ fn a_contract_that_ended_while_nobody_looked_is_over() {
         assert_eq!((parts(&after), net(&after, &i1())), ((0, 0), 0));
     }
     // Units that go only by hand have no order any more.
-    let known = with_expiry(&taken(&both_hold(), 0), &instrument(), today(), tomorrow());
+    let by_hand = taken(&bought_on(today()), 0);
+    assert_eq!(parts(&by_hand), (0, 4));
+    let known = with_expiry(&by_hand, &instrument(), today(), tomorrow());
     assert_eq!(parts(&with_expired(&known, tomorrow())), (0, 0));
+}
+
+/// The service was down over the last day, and the lead has traded on that day, on
+/// the next one and today.
+#[test]
+fn an_order_is_counted_with_what_was_held_on_its_day() {
+    let book = on_the_last_day();
+    let of = |day| ended(order(&id_of(day), Buy, 4));
+    let now = tomorrow() + Days::new(1);
+    let before = |day| before_late(&book, &of(day), now).map(|book| parts(&book));
+    assert_eq!(before(today()), Some((4, 6)));
+    assert_eq!(before(tomorrow()), Some((0, 0)));
+    // More is known about the book of today.
+    assert_eq!(before(now), None);
+    assert_eq!(before_late(&book, &order("N", Buy, 4), now), None);
 }

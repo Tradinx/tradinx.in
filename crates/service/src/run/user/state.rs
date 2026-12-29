@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use tokio::sync::mpsc;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tradinx_cirrus::{open_feed_heard, AccountView, FeedEvent, FeedTimings, OrderData};
@@ -15,6 +16,7 @@ use url::Url;
 use super::super::broken::why;
 use super::super::entries::forget_all_positions;
 use super::super::{Ctx, UserTokens};
+use super::access_back::Removal;
 use super::accounts::Away;
 use super::begin::LeadRead;
 use super::daily::Daily;
@@ -23,6 +25,7 @@ use super::feed::Set;
 use super::rows::OrderRows;
 use super::turning::Turning;
 use super::Request;
+use crate::prices::KeptPrice;
 use crate::record::Recorder;
 use crate::store::StoreError;
 
@@ -45,6 +48,8 @@ pub(super) enum Report {
     /// The order book of an account that was away.
     Back(AccountId, Vec<OrderData>),
     LeadRead(String, Box<LeadRead>),
+    /// None when they were not saved.
+    PricesKept(Option<Vec<KeptPrice>>),
 }
 
 /// A held row of a setup for which it is asked whether an exit is owed.
@@ -61,6 +66,11 @@ pub struct UserLoop {
     pub(super) began: Duration,
     /// The alert about a task that fails is closed.
     pub(super) is_told_to_work: bool,
+    /// The failures before this task are in an alert, if there were any.
+    pub(super) is_stop_saved: bool,
+    /// Since when copying had stopped, until the alert about that is closed or
+    /// says what may be missing.
+    pub(super) stopped_at: Option<DateTime<Utc>>,
     /// Ends with this loop, however that ends, and everything it has started
     /// with it.
     pub(super) stop: CancellationToken,
@@ -80,8 +90,8 @@ pub struct UserLoop {
     pub(super) is_recovered: bool,
     /// The user has taken the access back.
     pub(super) is_out: bool,
-    /// Setups that could not be turned off then. They copy nothing.
-    pub(super) not_off: BTreeSet<String>,
+    /// The open alerts about that, at the last look.
+    pub(super) removals: Vec<Removal>,
 
     pub(super) rows: OrderRows,
     /// Whose order book was heard in this connection.
@@ -130,6 +140,8 @@ impl UserLoop {
             source: source.clone(),
             began: ctx.clock.steady(),
             is_told_to_work: false,
+            is_stop_saved: false,
+            stopped_at: None,
             _stop_at_the_end: stop.clone().drop_guard(),
             stop,
             reports,
@@ -141,7 +153,7 @@ impl UserLoop {
             is_loss_told: false,
             is_recovered: false,
             is_out: false,
-            not_off: BTreeSet::new(),
+            removals: Vec::new(),
             rows: OrderRows::default(),
             heard: BTreeSet::new(),
             failing: BTreeMap::new(),
@@ -170,6 +182,9 @@ impl UserLoop {
     /// waits end early.
     pub async fn run(mut self, mut requests: mpsc::Receiver<Request>) -> Result<(), StoreError> {
         forget_all_positions(&self.ctx);
+        // Before anything can sell: what that loses is a loss of today.
+        self.try_kept_prices().await?;
+        self.read_not_off().await?;
         self.open_feed();
         let clock = self.ctx.clock.clone();
         let every = self.ctx.timings.look_every;
@@ -214,6 +229,10 @@ impl UserLoop {
             Report::Accounts(views) => self.on_accounts(views).await,
             Report::Back(account, orders) => self.on_back(&account, &orders).await,
             Report::LeadRead(setup_id, read) => self.on_lead_read(&setup_id, *read).await,
+            Report::PricesKept(saved) => {
+                self.daily.prices.saved = saved.or(self.daily.prices.saved.take());
+                Ok(())
+            }
         }
     }
 

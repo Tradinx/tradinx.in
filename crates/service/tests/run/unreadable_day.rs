@@ -1,24 +1,30 @@
 //! What was kept of today for an account cannot be read. Only its entries need it.
 
+use chrono::NaiveDate;
 use mongodb::bson::{doc, DateTime, Document};
 use rust_decimal_macros::dec;
 use tradinx::alerts::{AlertKind, Solved};
-use tradinx_core::{CopyState, Side, SkipReason};
+use tradinx_core::{CopyState, SetupState, Side, SkipReason};
 
 use crate::closes::on_friday;
+use crate::daily_loss::{holding, until_paused};
 use crate::failing::{holds, two_setups, until_told};
 use crate::house::*;
 use crate::world::USER;
 
 /// `of` is what the ID of the row says after its day.
 async fn break_day(house: &House, of: &str) {
+    break_the_day(house, house.day(), of).await;
+}
+
+async fn break_the_day(house: &House, day: NaiveDate, of: &str) {
     let days = house.world.db.raw.collection::<Document>("days");
-    let id = doc! { "user": USER, "id": format!("{}{of}", house.day()) };
+    let id = doc! { "user": USER, "id": format!("{day}{of}") };
     days.delete_one(doc! { "_id": id.clone() }).await.unwrap();
     let row = doc! {
         "_id": id,
         "user": USER,
-        "date": house.day().to_string(),
+        "date": day.to_string(),
         "created_at": DateTime::now(),
         "day": { "account": 9 },
     };
@@ -134,4 +140,91 @@ async fn a_row_without_an_account_stops_the_entries_of_all_until_tomorrow() {
     house.until_tomorrow().await;
 
     until_told(&house, false).await;
+}
+
+/// The alert about the day of F2 cannot be saved either.
+#[tokio::test]
+async fn a_day_that_cannot_be_read_hides_no_loss_of_another_account() {
+    let (house, service) = holding("day_hides", &["F1", "F2"]).await;
+    service.stop().await;
+    break_day(&house, "/F2").await;
+    house.world.db.refuse_inserts("alerts", true).await;
+    let service = house.start().await;
+    in_charge(&service).await;
+    house.looked_at().await;
+
+    house.price(dec!(80));
+
+    until_paused(&house, "S1", "F1").await;
+    house.world.db.refuse_inserts("alerts", false).await;
+    until_told(&house, true).await;
+    let told = house.alert(AlertKind::CopyingFailed).await.unwrap().alert;
+    assert_eq!(told.account, Some(account("F2")));
+}
+
+/// The day of F2 can be read again, and the alert about it cannot be closed.
+#[tokio::test]
+async fn an_alert_that_cannot_be_closed_hides_no_loss_of_another_account() {
+    let (house, service) = holding("day_closes", &["F1", "F2"]).await;
+    service.stop().await;
+    break_day(&house, "/F2").await;
+    let service = house.start().await;
+    in_charge(&service).await;
+    until_told(&house, true).await;
+    house.world.db.refuse_inserts("alerts", true).await;
+    repair_days(&house).await;
+    house.looked_at().await;
+
+    house.price(dec!(80));
+
+    until_paused(&house, "S1", "F1").await;
+    house.world.db.refuse_inserts("alerts", false).await;
+    until_told(&house, false).await;
+}
+
+/// It gets no entries anyway.
+#[tokio::test]
+async fn nobody_is_told_about_the_day_of_an_account_whose_setups_are_off() {
+    let (house, service) = House::on("day_off", &["F1"]).await;
+    house.add(&setup("S2", "L2", &["F2"])).await;
+    house.turn_on(&service, "S2").await;
+    house
+        .change_setup(|setup| setup.state = SetupState::Off)
+        .await;
+    service.stop().await;
+    break_day(&house, "/F1").await;
+    break_day(&house, "/F2").await;
+
+    let mut service = house.start().await;
+    in_charge(&service).await;
+    until_told(&house, true).await;
+    house.looked_at().await;
+
+    let told = house.alert(AlertKind::CopyingFailed).await.unwrap().alert;
+    assert_eq!(told.account, Some(account("F2")));
+    assert_eq!(service.told(), [AlertKind::CopyingFailed]);
+}
+
+/// It is another trouble when it was over in between.
+#[tokio::test]
+async fn a_day_that_cannot_be_read_again_is_told_again() {
+    let (house, mut service) = House::at_night("day_again", &["F1"]).await;
+    let tomorrow = house.day().succ_opt().unwrap();
+    service.stop().await;
+    break_day(&house, "/F1").await;
+    service = house.start().await;
+    in_charge(&service).await;
+    until_told(&house, true).await;
+    repair_days(&house).await;
+    until_told(&house, false).await;
+    break_the_day(&house, tomorrow, "/F1").await;
+
+    house.until_tomorrow().await;
+
+    until_told(&house, true).await;
+    let told = service.told();
+    let failed = told
+        .iter()
+        .filter(|kind| **kind == AlertKind::CopyingFailed);
+    assert_eq!(failed.count(), 2, "{told:?}");
 }

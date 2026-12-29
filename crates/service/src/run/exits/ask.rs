@@ -1,10 +1,12 @@
 //! One request for an exit.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use tradinx_cirrus::{CirrusError, ExitOrder};
 use tradinx_core::{Copy, ExitTry};
 
+use super::super::entries::count::book_of;
 use super::super::hours::{is_open, Market, Purpose};
 use super::super::ids::exit_key;
 use super::super::known::has_passed;
@@ -12,8 +14,10 @@ use super::super::login::Login;
 use super::super::market::market_by_now;
 use super::super::Ctx;
 use super::answer::{asked, Asked, Refusal};
+use super::ending::{is_exiting, why_dropped};
 use super::position::may_be_turned;
 use super::progress::is_still_due;
+use super::search::tags_like;
 use super::still_open::is_up_to_date;
 use crate::store::StoreError;
 use crate::tokens::TokenError;
@@ -42,6 +46,8 @@ pub struct Request<'a> {
     /// The other exits of the position, as they were when its units were looked
     /// at.
     pub others: &'a [Copy],
+    /// The orders that were known before that look.
+    pub seen: &'a BTreeSet<String>,
 }
 
 impl Request<'_> {
@@ -66,7 +72,11 @@ impl Request<'_> {
                 Err(error) => return Ok(self.refused(without_login(error))),
             };
             market = market_by_now(ctx, &copy.key.instrument, market).await;
+            let is_dropped = self.is_dropped().await?;
             ctx.store.check_lease(&ctx.lease).await?;
+            if is_dropped {
+                return Ok(self.refused(Refusal::not_certain()));
+            }
             if let Some(refusal) = self.last_look(last, market.as_ref()) {
                 return Ok(self.refused(refusal));
             }
@@ -88,6 +98,20 @@ impl Request<'_> {
         Ok(asked(copy, Err(CirrusError::Unauthorized), self.is_repeat))
     }
 
+    /// True once the follower gets this exit no more. The user is told to turn the
+    /// setup off before they exit anything by hand, so from then on no request may
+    /// leave, whatever became of the ones before. A new book knows no old exit.
+    ///
+    /// One that has left cannot be called back. Until Cirrus has carried it out, which
+    /// can take as long as a request may, it can still close units that the user exits
+    /// too. When it does, they are told.
+    async fn is_dropped(&self) -> Result<bool, StoreError> {
+        let (ctx, copy) = (self.ctx, self.copy);
+        let setup = ctx.setup(&copy.setup_id);
+        let (setup, book) = tokio::try_join!(setup, book_of(ctx, copy))?;
+        Ok(why_dropped(copy, setup.as_ref()).is_some() || !is_exiting(&book, copy))
+    }
+
     /// Why it does not leave now. Nothing is waited for here.
     fn last_look(&self, last: &ExitTry, market: Option<&Market>) -> Option<Refusal> {
         if !is_open(market, Purpose::Exit, self.ctx.clock.now()) {
@@ -102,7 +126,11 @@ impl Request<'_> {
         let now = self.ctx.clock.now();
         let orders = self.ctx.known.orders(&self.copy.follower);
         let has_more = |exit: &Copy| !is_up_to_date(exit, &orders, now);
-        let is_too_much = !is_still_due(self.copy, &orders) || self.others.iter().any(has_more);
+        // It can be of an exit that seemed never to have placed any. The next look
+        // finds out.
+        let has_new = !tags_like(self.ctx, self.copy).is_subset(self.seen);
+        let is_too_much =
+            has_new || !is_still_due(self.copy, &orders) || self.others.iter().any(has_more);
         (is_too_late || is_uncertain || is_too_much).then(Refusal::not_certain)
     }
 

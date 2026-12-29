@@ -49,7 +49,9 @@ pub enum AlertKind {
     /// or deleted. It does not know them any more, so nothing exits them, and
     /// only the user or an account that holds nothing ends this.
     LeftBehind,
-    /// An order that showed up late has closed units that `LeftBehind` had named.
+    /// An order that showed up late has closed units that `LeftBehind` had named,
+    /// or `ExitNeeded` or `LateFillNotExited` since its exit was given. Or an exit
+    /// that had left has closed units after its follower was stopped.
     /// Nobody knows whether the user had exited those already. Then the order has
     /// closed units of their own, so only the user ends this.
     LeftBehindClosed,
@@ -113,6 +115,7 @@ pub struct Alert {
     /// Orders of the lead that could not be saved, by ID, with their filled
     /// units, for `CopyingFailed`. For `CopyUnreadable` the IDs of the copies. It
     /// is open until each of them is saved or read, or the user marks it as done.
+    /// For `AccessRemoved` the setups that are not saved as off, by ID.
     /// Empty for all others.
     #[serde(default)]
     pub unsaved: Vec<(String, i64)>,

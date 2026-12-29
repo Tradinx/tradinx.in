@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Days, NaiveDate, Utc};
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use tradinx_core::{
     is_new_close, start_day, with_close_seen, with_closes, with_expired, with_expiry,
@@ -21,8 +21,9 @@ use crate::india;
 #[derive(Clone, Debug, Default)]
 pub struct Contracts {
     pub last_days: Vec<(InstrumentId, NaiveDate)>,
-    /// The previous closes, each with the day whose market the price that it came
-    /// with is from.
+    /// The previous closes, each with the day of the price that it came with. Not one
+    /// that came with a price from before the opening: it can be the right one or an
+    /// older one, and nobody can say which.
     pub closes: BTreeMap<InstrumentId, (NaiveDate, Decimal)>,
     /// The last prices of a day before today, as far as they are known.
     pub last_prices: Prices,
@@ -89,17 +90,29 @@ fn with_day(book: &Book, closes: &Prices, last_prices: &Prices, today: NaiveDate
     }
 }
 
+/// False for units whose loss of this day has no base yet.
+pub fn has_begun(row: &Held, today: NaiveDate) -> bool {
+    row.units == 0 || row.day >= today
+}
+
 /// The last prices, without those of units from an earlier day whose market has
 /// not opened today. Nothing can be lost with these yet, whatever their price
-/// says. `book` is the one of today.
+/// says. And without those of units that have not begun this day, because nobody
+/// knows yet from which price: an old loss would be one of today. `book` is the
+/// one of today.
 pub fn prices_that_count(ctx: &Ctx, book: &Book) -> Prices {
     let now = ctx.clock.now();
-    let carried = book.held.iter().chain(&book.by_hand);
-    let carried = carried.filter(|row| row.carried.is_some());
-    let carried: BTreeSet<_> = carried.map(|row| &row.key.instrument).collect();
+    let of = |is_it: &dyn Fn(&Held) -> bool| -> BTreeSet<&InstrumentId> {
+        let rows = book.held.iter().chain(&book.by_hand);
+        let rows = rows.filter(|row| is_it(row));
+        rows.map(|row| &row.key.instrument).collect()
+    };
+    let carried = of(&|row| row.carried.is_some());
+    let not_begun = of(&|row| !has_begun(row, india::day(now)));
     let prices = ctx.quotes.last().into_iter();
     let counted = prices.filter(|(id, _)| {
-        !carried.contains(id) || has_opened(market_seldom(ctx, id).as_ref(), now)
+        let is_open = || has_opened(market_seldom(ctx, id).as_ref(), now);
+        !not_begun.contains(id) && (!carried.contains(id) || is_open())
     });
     counted.collect()
 }
@@ -120,15 +133,11 @@ pub fn contracts_of(ctx: &Ctx, book: &Book) -> Contracts {
         let factor = ctx.known.known_multiplier(account, instrument)?;
         Some((account.clone(), instrument.clone(), factor))
     };
-    // A price from before the opening can still come with the close before.
-    let day_of = |id: &InstrumentId, at: DateTime<Utc>| {
-        let is_from_the_market = has_opened(market_seldom(ctx, id).as_ref(), at);
-        let days_ago = Days::new(u64::from(!is_from_the_market));
-        india::day(at) - days_ago
-    };
+    let is_from_the_market =
+        |id: &InstrumentId, at| has_opened(market_seldom(ctx, id).as_ref(), at);
     let closes = all.iter().filter_map(|id| {
         let (at, close) = quotes.close(id)?;
-        Some((id.clone(), (day_of(id, at), close)))
+        is_from_the_market(id, at).then(|| (id.clone(), (india::day(at), close)))
     });
     Contracts {
         last_days,
@@ -157,6 +166,7 @@ fn instruments(book: &Book) -> BTreeSet<InstrumentId> {
 
 #[cfg(test)]
 mod tests {
+    use chrono::Days;
     use rust_decimal_macros::dec;
     use tradinx_core::{day_pnl, is_over};
 
@@ -208,6 +218,19 @@ mod tests {
 
     fn result(book: &Book, contracts: &Contracts, today: NaiveDate) -> Decimal {
         day_pnl(book, &AccountId("F1".into()), &contracts.last_prices, today)
+    }
+
+    /// A row that holds nothing stays on its day. It must not hide what another
+    /// account loses with the same contract.
+    #[test]
+    fn only_open_units_wait_for_the_base_of_their_day() {
+        let empty = Held {
+            units: 0,
+            ..row("I1")
+        };
+        let begun = [&row("I1"), &empty].map(|row| has_begun(row, monday()));
+        assert_eq!(begun, [false, true]);
+        assert!(has_begun(&row("I1"), friday()));
     }
 
     #[test]

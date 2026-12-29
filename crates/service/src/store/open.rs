@@ -3,15 +3,45 @@
 use chrono::{DateTime, Utc};
 use mongodb::bson::oid::ObjectId;
 use mongodb::ClientSession;
-use tradinx_core::{Book, Copy, Setup};
+use tradinx_core::{Book, Copy, Setup, SetupState};
 
 use crate::alerts::Alert;
 use crate::open::{
-    is_about_units, of_an_earlier_exit, of_the_book, of_the_book_before, of_units_beyond, News,
+    is_about_units, of_a_stop, of_an_earlier_exit, of_named_units, of_the_book, of_the_book_before,
+    of_units_beyond, News, Sale,
 };
 
-use super::transaction::Failure;
-use super::Store;
+use super::transaction::{Failure, Work};
+use super::{Store, StoreError};
+
+/// What the open alerts say about a setup that counts as off and could not be saved
+/// as off.
+struct StopInAlerts<'a> {
+    user: &'a str,
+    setup: &'a Setup,
+    write: ObjectId,
+}
+
+impl Work for StopInAlerts<'_> {
+    type Done = ();
+
+    /// Twice changes nothing.
+    async fn done(&self, _: &Store, _: &mut ClientSession) -> Result<Option<()>, Failure> {
+        Ok(None)
+    }
+
+    async fn write(
+        &self,
+        store: &Store,
+        session: &mut ClientSession,
+        now: DateTime<Utc>,
+    ) -> Result<(), Failure> {
+        let open = store.alerts_about_units(self.user, &self.setup.id, session);
+        let changed = of_a_stop(self.setup, &open.await?);
+        let change = store.change_each(self.user, &changed, self.write, now, session);
+        change.await
+    }
+}
 
 /// What a save changes of what is held or owed.
 pub(super) enum Units<'a> {
@@ -19,6 +49,8 @@ pub(super) enum Units<'a> {
     Book {
         book: &'a Book,
         news: Option<News<'a>>,
+        /// See `CopyChange`.
+        is_off: bool,
     },
     /// The book of a setup that is turned on again, before it is replaced.
     Before(&'a Book),
@@ -49,7 +81,28 @@ pub(super) struct Writer<'a> {
     pub now: DateTime<Utc>,
 }
 
+fn as_it_counts(saved: Setup, is_off: bool) -> Setup {
+    match is_off {
+        true => Setup {
+            state: SetupState::Off,
+            ..saved
+        },
+        false => saved,
+    }
+}
+
 impl Store {
+    /// The same change of the alerts as when this setup is saved. Nobody may be told
+    /// to wait for an exit that never comes.
+    pub async fn stop_in_alerts(&self, user: &str, setup: &Setup) -> Result<(), StoreError> {
+        let work = StopInAlerts {
+            user,
+            setup,
+            write: ObjectId::new(),
+        };
+        self.transact(None, &work).await
+    }
+
     /// Every save that changes a book or an exit calls this in its transaction.
     /// Gives the alerts that are new or have changed.
     pub(super) async fn tell_open_units(
@@ -65,9 +118,9 @@ impl Store {
         };
         let open = self.alerts_about_units(by.user, setup_id, session).await?;
         let changed = match units {
-            Units::Book { book, news } => {
+            Units::Book { book, news, is_off } => {
                 let setup = self.setup_row(by.user, setup_id, session).await?;
-                let setup: Option<Setup> = setup.map(|row| row.setup);
+                let setup = setup.map(|row| as_it_counts(row.setup, is_off));
                 of_the_book(book, setup.as_ref(), &open, news)
             }
             Units::Before(book) => of_the_book_before(book, &open),
@@ -84,6 +137,23 @@ impl Store {
         self.change_each(by.user, &changed, by.write, by.now, session)
             .await?;
         Ok(changed.into_iter().filter(|one| !one.is_over()).collect())
+    }
+
+    /// So many units that the user was told to exit were closed by an order of this
+    /// exit after all.
+    pub(super) async fn tell_named_units(
+        &self,
+        by: Writer<'_>,
+        (exit, sold): (&Copy, (i64, Sale)),
+        session: &mut ClientSession,
+    ) -> Result<Option<Alert>, Failure> {
+        let open = self
+            .alerts_about_units(by.user, &exit.setup_id, session)
+            .await?;
+        let told = of_named_units(exit, sold, &open);
+        self.change_each(by.user, told.as_slice(), by.write, by.now, session)
+            .await?;
+        Ok(told)
     }
 
     /// The same for an exit that was saved without a book, and for the `others`

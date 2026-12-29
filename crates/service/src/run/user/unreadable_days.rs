@@ -13,7 +13,8 @@ use crate::store::StoreError;
 
 impl UserLoop {
     /// Reads them again, and tells whose cannot be read. `alerts` are all that are
-    /// open.
+    /// open. What cannot be saved is tried again at the next look, and hides no loss
+    /// of the others.
     pub(super) async fn look_at_unreadable_days(
         &mut self,
         alerts: &[SavedAlert],
@@ -36,10 +37,12 @@ impl UserLoop {
         let open = alerts.iter().filter(is_it);
         let open: BTreeSet<AccountId> = open.filter_map(|row| row.alert.account.clone()).collect();
         for account in broken.difference(&open) {
-            self.tell_unreadable_day(account).await?;
+            let told = self.tell_unreadable_day(account).await;
+            self.unless_lost(&account.0, told)?;
         }
         for account in open.difference(&broken) {
-            self.day_is_readable_again(account).await?;
+            let solved = self.day_is_readable_again(account).await;
+            self.unless_lost(&account.0, solved)?;
         }
         self.daily
             .told_unreadable
