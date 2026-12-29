@@ -330,13 +330,17 @@ pub async fn sold_while_nothing_works(name: &str) -> (House, Service) {
 /// The order book of the next day does not have the sale, so the alert is all
 /// that is left of it.
 pub async fn told_as_missed(house: &House) {
-    house
-        .pass_until("nobody says that an exit may be missing", || async {
+    let until_told = || {
+        house.pass_until("nobody says that an exit may be missing", || async {
             let alert = house.alert(AlertKind::CopyingStopped).await;
             alert.is_some_and(|row| row.alert.text.contains("may be missing"))
         })
-        .await;
+    };
+    until_told().await;
     house.pass(180).await;
+    // A task that loses its lease three times meanwhile is told as failing, until it
+    // has worked for a minute. An alert that was closed does not come back.
+    until_told().await;
     let alert = house.alert(AlertKind::CopyingStopped).await.unwrap().alert;
     for account in ["F1", "F2"] {
         assert!(alert.text.contains(account), "{}", alert.text);

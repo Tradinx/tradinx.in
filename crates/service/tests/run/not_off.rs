@@ -2,6 +2,7 @@
 //! about it cannot be saved. The user is told what is so, and nothing copies or
 //! exits for such a setup until it is off, whatever happens in between.
 
+use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
 use tradinx::run::{NotReady, TurnOnError};
 use tradinx_core::{Setup, SetupState, Side};
@@ -107,6 +108,26 @@ async fn an_exit_does_not_leave_for_a_setup_that_could_not_be_turned_off() {
         until_all_are_off(&house).await;
         assert_eq!((house.position("F1"), house.sends()), (75, sends), "{name}");
     }
+}
+
+/// The book begins a new day. S1 is still saved as on, but nothing exits its units.
+#[tokio::test]
+async fn a_new_day_changes_nothing_that_was_told_of_a_setup_that_is_not_off() {
+    let (house, _service) = begun("off_new_day", Exit::Waits).await;
+    cannot_be_saved(&house, true).await;
+    remove(&house).await;
+    house.world.logged_in(USER).await;
+    until_text(&house, BACK).await;
+    let before = house.until_alert(AlertKind::ExitNeeded).await.alert.text;
+    assert!(before.contains("nothing exits them now"), "{before}");
+
+    house.world.time.pass(DAY);
+    house.price(dec!(99));
+    house.looked_at().await;
+    house.looked_at().await;
+
+    let after = house.until_alert(AlertKind::ExitNeeded).await.alert.text;
+    assert_eq!(after, before);
 }
 
 /// The order is at the broker when the access is removed, and nobody has seen it. The
