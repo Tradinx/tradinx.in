@@ -42,31 +42,33 @@ impl fmt::Display for FileError {
 
 impl std::error::Error for FileError {}
 
+/// What the user wrote, before it is checked. The site fills one too, so that both
+/// are checked in the same way.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct File {
-    id: String,
-    lead: String,
-    followers: Vec<Row>,
+pub(crate) struct File {
+    pub id: String,
+    pub lead: String,
+    pub followers: Vec<Row>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Row {
-    account: String,
-    multiplier: Option<Decimal>,
-    fixed_lots: Option<u32>,
-    segments: Option<Vec<SegmentName>>,
-    products: Option<Vec<ProductName>>,
-    max_lots: Option<u32>,
-    daily_loss: Option<Decimal>,
-    max_delay_secs: Option<u32>,
-    max_gap_pct: Option<Decimal>,
+pub(crate) struct Row {
+    pub account: String,
+    pub multiplier: Option<Decimal>,
+    pub fixed_lots: Option<u32>,
+    pub segments: Option<Vec<SegmentName>>,
+    pub products: Option<Vec<ProductName>>,
+    pub max_lots: Option<u32>,
+    pub daily_loss: Option<Decimal>,
+    pub max_delay_secs: Option<u32>,
+    pub max_gap_pct: Option<Decimal>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum SegmentName {
+pub(crate) enum SegmentName {
     IntradayStocks,
     Futures,
     Options,
@@ -74,7 +76,7 @@ enum SegmentName {
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum ProductName {
+pub(crate) enum ProductName {
     Mis,
     Carryforward,
     Delivery,
@@ -84,7 +86,11 @@ enum ProductName {
 /// Checks all that the store checks. `others` are the other setups of the user;
 /// the saved copy of this one may be among them.
 pub fn read(user: &str, text: &str, others: &[Setup]) -> Result<Setup, FileError> {
-    let file = parse(text)?;
+    check(user, parse(text)?, others)
+}
+
+/// The same for what was read elsewhere.
+pub(crate) fn check(user: &str, file: File, others: &[Setup]) -> Result<Setup, FileError> {
     if !is_id(&file.id) {
         return Err(FileError::at(
             "id",

@@ -14,7 +14,7 @@ use super::setup_file;
 use super::wire::{Answer, Applied, Ask, Question, Reason, Refusal};
 use super::{print, rows};
 use crate::clock::Clock;
-use crate::run::{self, left_open, Runner, UserTokens};
+use crate::run::{self, left_open, Runner, TurnedOff, TurnedOn, UserTokens};
 use crate::store::{Found, Store, Unreadable};
 use crate::tokens::Tokens;
 
@@ -23,6 +23,8 @@ const MOST_COPIES: i64 = 200;
 /// Before a token that was refused is tried once more.
 const LOGIN_WAIT: Duration = Duration::from_secs(3);
 
+/// All copies share their state.
+#[derive(Clone)]
 pub struct Desk {
     pub runner: Arc<Runner>,
     pub store: Store,
@@ -90,23 +92,51 @@ impl Desk {
 
     /// A task of its own, so that it goes on when the command is ended.
     fn turn_on(&self, user: String, setup_id: String, leave_open: bool) -> JoinHandle<Answer> {
-        let (runner, store) = (self.runner.clone(), self.store.clone());
+        let desk = self.clone();
         tokio::spawn(async move {
-            tracing::info!(setup_id, "a setup is being turned on");
-            match runner.turn_on(&user, &setup_id, leave_open).await {
-                Ok(done) => {
-                    tracing::info!(setup_id, "a setup was turned on");
-                    let not_logged_in = done.not_ready.into_iter().map(|account| account.0);
-                    Answer::TurnedOn {
-                        not_logged_in: not_logged_in.collect(),
-                    }
+            let done = desk.begin(&user, &setup_id, leave_open).await;
+            done.map_or_else(Answer::Refused, |done| {
+                let not_logged_in = done.not_ready.into_iter().map(|account| account.0);
+                Answer::TurnedOn {
+                    not_logged_in: not_logged_in.collect(),
                 }
-                Err(error) => {
-                    tracing::warn!(setup_id, %error, "a setup was not turned on");
-                    Answer::Refused(named(&store, &user, &setup_id, error.into()).await)
-                }
-            }
+            })
         })
+    }
+
+    /// Turns the setup on. It takes long, and ends when the caller goes away.
+    pub(crate) async fn begin(
+        &self,
+        user: &str,
+        setup_id: &str,
+        leave_open: bool,
+    ) -> Result<TurnedOn, Refusal> {
+        tracing::info!(setup_id, "a setup is being turned on");
+        match self.runner.turn_on(user, setup_id, leave_open).await {
+            Ok(done) => {
+                tracing::info!(setup_id, "a setup was turned on");
+                Ok(done)
+            }
+            Err(error) => {
+                tracing::warn!(setup_id, %error, "a setup was not turned on");
+                Err(named(&self.store, user, setup_id, error.into()).await)
+            }
+        }
+    }
+
+    /// Turns the setup off.
+    pub(crate) async fn end(
+        &self,
+        user: &str,
+        setup_id: &str,
+        leave_open: bool,
+    ) -> Result<TurnedOff, Refusal> {
+        let done = match self.runner.turn_off(user, setup_id, leave_open).await {
+            Ok(done) => done,
+            Err(error) => return Err(named(&self.store, user, setup_id, error.into()).await),
+        };
+        tracing::info!(setup_id, was_on = done.was_on, "a setup was turned off");
+        Ok(done)
     }
 
     async fn turn_off(
@@ -115,11 +145,7 @@ impl Desk {
         setup_id: &str,
         leave_open: bool,
     ) -> Result<Answer, Refusal> {
-        let done = match self.runner.turn_off(user, setup_id, leave_open).await {
-            Ok(done) => done,
-            Err(error) => return Err(named(&self.store, user, setup_id, error.into()).await),
-        };
-        tracing::info!(setup_id, was_on = done.was_on, "a setup was turned off");
+        let done = self.end(user, setup_id, leave_open).await?;
         Ok(Answer::TurnedOff {
             was_on: done.was_on,
             has_ended_a_start: done.has_ended_a_start,
@@ -186,7 +212,7 @@ impl Desk {
     }
 
     /// With a new token when Cirrus does not take the one that is there twice.
-    async fn read_accounts(&self, user: &str) -> Result<Vec<AccountView>, Refusal> {
+    pub(crate) async fn read_accounts(&self, user: &str) -> Result<Vec<AccountView>, Refusal> {
         let tokens = UserTokens {
             tokens: self.tokens.clone(),
             user: user.to_string(),

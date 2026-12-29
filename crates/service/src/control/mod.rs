@@ -7,7 +7,7 @@ pub mod client;
 mod desk;
 pub mod print;
 mod refusals;
-mod rows;
+pub(crate) mod rows;
 mod server;
 pub mod setup_file;
 mod socket;

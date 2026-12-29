@@ -15,7 +15,11 @@ pub(crate) fn day(at: DateTime<Utc>) -> NaiveDate {
 
 /// The start of the India day.
 pub(crate) fn midnight(now: DateTime<Utc>) -> DateTime<Utc> {
-    day(now).and_time(NaiveTime::MIN).and_utc() - OFFSET
+    start_of(day(now))
+}
+
+pub(crate) fn start_of(day: NaiveDate) -> DateTime<Utc> {
+    day.and_time(NaiveTime::MIN).and_utc() - OFFSET
 }
 
 /// The start of every order ID of this day. A broker uses its numbers again on

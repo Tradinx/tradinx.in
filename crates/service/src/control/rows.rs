@@ -14,25 +14,40 @@ pub fn account(
     setups: &[Setup],
     paper_only: bool,
 ) -> AccountRow {
-    let is_logged_in = view.status == AccountReadiness::Ready;
-    let mut not_a_follower = Vec::new();
-    if !view.supported || view.status == AccountReadiness::Unsupported {
-        not_a_follower.push("Cirrus cannot trade in it".to_string());
-    } else if !is_logged_in {
-        not_a_follower.push("it is not logged in to its broker".to_string());
-    }
-    if paper_only && !is_paper(all, &view.account) {
-        not_a_follower.push("it is not a paper account".to_string());
-    }
-    not_a_follower.extend(use_of(&view.account, setups));
+    let use_of = use_of(&view.account, setups);
+    let not_a_follower = not_a_follower(view, all, paper_only).into_iter();
+    let not_a_follower = not_a_follower.map(String::from).chain(use_of);
     AccountRow {
         id: view.account.0.clone(),
         broker: view.broker.clone(),
         name: view.tag.clone().or_else(|| view.broker_name.clone()),
-        is_logged_in,
+        is_logged_in: is_logged_in(view),
         can_lead: view.can_lead(),
-        not_a_follower,
+        not_a_follower: not_a_follower.collect(),
     }
+}
+
+pub fn is_logged_in(view: &AccountView) -> bool {
+    view.status == AccountReadiness::Ready
+}
+
+/// Why Cirrus cannot send it orders now.
+pub fn not_usable(view: &AccountView) -> Option<&'static str> {
+    if !view.supported || view.status == AccountReadiness::Unsupported {
+        return Some("Cirrus cannot trade in it");
+    }
+    (!is_logged_in(view)).then_some("it is not logged in to its broker")
+}
+
+/// Why it could not follow anybody, besides being in a setup already.
+pub fn not_a_follower(
+    view: &AccountView,
+    all: &[AccountView],
+    paper_only: bool,
+) -> Vec<&'static str> {
+    let is_real = paper_only && !is_paper(all, &view.account);
+    let real = is_real.then_some("it is not a paper account");
+    not_usable(view).into_iter().chain(real).collect()
 }
 
 /// An account has one place in all setups.

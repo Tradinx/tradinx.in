@@ -2,7 +2,7 @@
 
 use super::setup_file::FileError;
 use super::wire::{Reason, Refusal};
-use crate::run::{ChangeError, NotReady, TurnOnError};
+use crate::run::{ChangeError, DeleteError, NotReady, TurnOnError};
 use crate::store::StoreError;
 
 impl From<StoreError> for Refusal {
@@ -42,6 +42,19 @@ impl From<TurnOnError> for Refusal {
             TurnOnError::OnlyPaper(_) => Reason::OnlyPaper,
             TurnOnError::HoldsCopied => Reason::HoldsCopied,
             TurnOnError::Store(error) => return error.clone().into(),
+        };
+        Refusal::new(reason, error)
+    }
+}
+
+impl From<DeleteError> for Refusal {
+    fn from(error: DeleteError) -> Refusal {
+        let reason = match &error {
+            // Asking again gives the result of one that goes on.
+            DeleteError::NotReady(_) | DeleteError::GoesOn => Reason::NotReady,
+            DeleteError::NotOff => Reason::NotOff,
+            DeleteError::HoldsCopied => Reason::HoldsCopied,
+            DeleteError::Store(error) => return error.clone().into(),
         };
         Refusal::new(reason, error)
     }
