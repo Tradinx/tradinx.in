@@ -23,7 +23,7 @@ fn of_small(number: &str, side: Side) -> LeadOrder {
 
 /// F1 has bought 75 of I1 and sold 50 of S1, and the lead closes both. The exit
 /// that sells comes first.
-async fn with_a_spread(name: &str) -> (Room, Vec<Copy>) {
+pub async fn with_a_spread(name: &str) -> (Room, Vec<Copy>) {
     let room = Room::holding(name, &["F1"], 75).await;
     let sold = of_small("2", Side::Sell);
     let copies = room.desk.step(&sold).await.copies;

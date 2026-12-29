@@ -74,6 +74,7 @@ fn every_code_leads_to_one_thing() {
     ] {
         assert_eq!(then(code), Then::GiveUp, "{code}");
     }
+    assert_eq!(then("broker_rejected"), Then::Rejected);
     for code in ["no_session", "broker_login_required"] {
         assert_eq!(then(code), Then::LogIn, "{code}");
     }

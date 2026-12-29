@@ -40,7 +40,7 @@ mod kept_prices;
 mod lead;
 mod lead_position;
 mod moment;
-mod owed;
+pub(super) mod owed;
 mod rows;
 mod state;
 mod sweep;

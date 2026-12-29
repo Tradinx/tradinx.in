@@ -11,6 +11,7 @@ use super::super::entries::feed::read_orders;
 use super::super::entries::save::find;
 use super::super::entries::send_entries;
 use super::super::Ctx;
+use super::again::try_again;
 use super::ask::is_too_late;
 use super::ending::{why_dropped, Ending};
 use super::finish::{ended_before, finish, Finished};
@@ -181,6 +182,11 @@ async fn work(ctx: &Ctx, id: &str) -> Result<Finished, StoreError> {
         return ended_before(ctx, &exit).await;
     }
     let ending = send(ctx, id).await?;
+    if matches!(ending, Ending::Rejected(_)) {
+        let finished = finish(ctx, id, ending).await?;
+        try_again(ctx, &exit);
+        return Ok(finished);
+    }
     if !ending.are_units_gone() || read_orders(ctx, &exit.follower).await {
         return finish(ctx, id, ending).await;
     }

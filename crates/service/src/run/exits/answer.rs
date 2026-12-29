@@ -36,6 +36,8 @@ const WAIT_TOO_LONG: &str = "wait_too_long";
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
 const ALREADY_FLAT: &str = "already_flat";
+/// The broker did not take it, for example because the margin is too low.
+const REJECTED: &str = "broker_rejected";
 /// The key stands for another request, which may have placed orders.
 const KEY_IN_USE: [&str; 2] = ["request_in_progress", "idempotency_key_reused"];
 /// These say nothing about an earlier request with the same key. They can come
@@ -48,6 +50,8 @@ pub enum Then {
     TryAgain,
     /// The user must do something first.
     GiveUp,
+    /// The broker may take it once other exits have ended.
+    Rejected,
     LogIn,
     AskForAccess,
     Closed,
@@ -67,6 +71,7 @@ pub fn then(code: &str) -> Then {
         TURNED_BEFORE => Then::Turned { was_sent: false },
         CLOSED => Then::Closed,
         WAIT_TOO_LONG => Then::GiveUp,
+        REJECTED => Then::Rejected,
         NO_ACCESS => Then::AskForAccess,
         LOST_PART => Then::NobodyKnows,
         NOT_SENT | NOT_CERTAIN | FLAT_TOO_EARLY => Then::TryAgain,
@@ -297,8 +302,10 @@ fn worst(rows: &[SliceResult]) -> Option<Refusal> {
     });
     refusals.max_by_key(|refusal| match then(&refusal.code) {
         Then::TryAgain => (0, refusal.wait),
-        Then::LogIn => (2, refusal.wait),
-        _ => (1, refusal.wait),
+        Then::LogIn => (3, refusal.wait),
+        // What the user must solve does not pass.
+        Then::Rejected => (1, refusal.wait),
+        _ => (2, refusal.wait),
     })
 }
 

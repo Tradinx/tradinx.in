@@ -105,6 +105,15 @@ impl Lanes {
         found.map(|row| row.turn.clone())
     }
 
+    /// Another position of this account whose exit is not over.
+    pub fn beside(&self, copy: &Copy) -> Option<Turn> {
+        let lines = self.lines();
+        let mut running = lines.running.values();
+        let is_other = |(of, key): &Lane| *of == copy.follower && *key != copy.key;
+        let found = running.find(|row| is_other(&row.lane));
+        found.map(|row| row.turn.clone())
+    }
+
     pub fn is_running(&self, copy_id: &str) -> bool {
         self.lines().running.contains_key(copy_id)
     }

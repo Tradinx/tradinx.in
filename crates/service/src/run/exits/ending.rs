@@ -22,6 +22,8 @@ pub enum Ending {
     Dropped(SkipReason),
     /// Nothing of it is on its way, and it is not tried again.
     Failed { kind: AlertKind, why: String },
+    /// The same after the broker has rejected it. A little later it may take it.
+    Rejected(String),
     /// An order of an exit before it could still close the units for too long.
     HeldBack,
     /// Nobody knows what became of it.
@@ -40,7 +42,7 @@ impl Ending {
     /// Why units of the position are open from now on, if nothing closes them.
     pub fn cause(&self) -> Option<Cause> {
         match self {
-            Ending::Failed { why, .. } => Some(Cause::Failed(why.clone())),
+            Ending::Failed { why, .. } | Ending::Rejected(why) => Some(Cause::Failed(why.clone())),
             Ending::HeldBack => Some(Cause::HeldBack),
             Ending::Dropped(_) => Some(Cause::Stopped),
             // Its own units are in doubt, which is told apart from the others.
@@ -106,13 +108,14 @@ pub fn after_try(
         return Some(Ending::Unknown);
     }
     if let Some(why) = &progress.rejected {
-        return Some(Ending::failed(why.clone()));
+        return Some(Ending::Rejected(why.clone()));
     }
     let why = || copy.message.clone().unwrap_or_default();
     let failed = |kind| Some(Ending::Failed { kind, why: why() });
     let last = copy.tries.last()?;
     let refused = match last.refusal.as_deref().map(then) {
         None | Some(Then::TryAgain) => None,
+        Some(Then::Rejected) => Some(Ending::Rejected(why())),
         Some(Then::GiveUp | Then::Closed) => failed(AlertKind::ExitNeeded),
         Some(Then::LogIn) => failed(AlertKind::LoginNeeded),
         Some(Then::AskForAccess) => failed(AlertKind::AccessRemoved),
@@ -133,7 +136,7 @@ pub fn after_try(
 fn ended(copy: &Copy, ending: &Ending) -> Copy {
     let is_partly = copy.filled_units > 0;
     let unsent = match ending {
-        Ending::Failed { .. } | Ending::HeldBack => CopyState::Rejected,
+        Ending::Failed { .. } | Ending::Rejected(_) | Ending::HeldBack => CopyState::Rejected,
         _ => CopyState::Skipped,
     };
     Copy {
@@ -149,10 +152,14 @@ fn ended(copy: &Copy, ending: &Ending) -> Copy {
             Ending::Flat => Some(SkipReason::AlreadyFlat),
             Ending::Turned { .. } => Some(SkipReason::PositionTurned),
             Ending::Dropped(reason) => Some(*reason),
-            Ending::Done | Ending::Failed { .. } | Ending::HeldBack | Ending::Unknown => None,
+            Ending::Done
+            | Ending::Failed { .. }
+            | Ending::Rejected(_)
+            | Ending::HeldBack
+            | Ending::Unknown => None,
         },
         message: match ending {
-            Ending::Failed { why, .. } => Some(why.clone()),
+            Ending::Failed { why, .. } | Ending::Rejected(why) => Some(why.clone()),
             Ending::HeldBack => Some(HELD_BACK.to_string()),
             _ => copy.message.clone(),
         },

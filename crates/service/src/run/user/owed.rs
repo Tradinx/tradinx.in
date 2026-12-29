@@ -6,11 +6,12 @@ use tradinx_core::{catch_up, plan_exit, AccountId, CatchUp, Copy, Exiting, Setup
 use super::super::calendar::is_open;
 use super::super::hours::Purpose;
 use super::super::market::market_now;
+use super::super::Ctx;
 use super::state::{Owed, UserLoop};
 use crate::store::StoreError;
 
 /// What became of the question whether an exit is owed.
-enum Given {
+pub(in crate::run) enum Given {
     /// It must be asked again.
     Later,
     /// With the exit that is saved and not started yet.
@@ -81,7 +82,7 @@ impl UserLoop {
             if self.has_to_wait(&row) {
                 continue;
             }
-            match self.give_one(&row).await {
+            match give(&self.ctx, &row, "owed").await {
                 Ok(Given::Done(exit)) => {
                     self.owed.remove(&row);
                     exits.extend(exit.map(|exit| *exit));
@@ -104,43 +105,49 @@ impl UserLoop {
         let is_closed = !is_open(&self.ctx, &key.instrument, market.as_ref(), Purpose::Exit);
         is_closed || !self.is_logged_in(account)
     }
+}
 
-    async fn give_one(&self, (setup_id, account, key): &Owed) -> Result<Given, StoreError> {
-        let (store, user, now) = (&self.ctx.store, &self.ctx.user, self.ctx.clock.now());
-        let setup = self.ctx.setup(setup_id).await?;
-        let Some((setup, book)) = setup.zip(store.book(user, setup_id).await?) else {
-            return Ok(Given::Done(None));
-        };
-        // Until it is worked out, nobody knows what it leaves for the next one.
-        let is_own = |exit: &Exiting| exit.account == *account && exit.key == *key;
-        if book.exiting.iter().any(is_own) {
-            return Ok(Given::Later);
-        }
-        // Never the same twice: the version changes with every save, and the time
-        // when a deleted setup comes back under its old name.
-        let id = format!(
-            "{setup_id}:{}:{}:{:?}:owed:{}:{}",
-            account.0,
-            key.instrument.0,
-            key.product,
-            book.version,
-            now.timestamp_millis()
-        );
-        let (after, exit) = match catch_up(&book, &setup, account, key, &id, now) {
-            CatchUp::Nothing => return Ok(Given::Done(None)),
-            CatchUp::Later => return Ok(Given::Later),
-            CatchUp::Exit(exit) => *exit,
-        };
-        if plan_exit(&after, &exit).1 == 0 {
-            return Ok(Given::Done(None));
-        }
-        let step = Step {
-            book: after,
-            fill: None,
-            copies: vec![exit.clone()],
-            late_price: None,
-        };
-        self.ctx.save_step(&setup, book.version, &step).await?;
-        Ok(Given::Done(Some(Box::new(exit))))
+/// Saves the exit for what is owed of this position. `name` says in its ID why it was
+/// asked for.
+pub(in crate::run) async fn give(
+    ctx: &Ctx,
+    (setup_id, account, key): &Owed,
+    name: &str,
+) -> Result<Given, StoreError> {
+    let (store, user, now) = (&ctx.store, &ctx.user, ctx.clock.now());
+    let setup = ctx.setup(setup_id).await?;
+    let Some((setup, book)) = setup.zip(store.book(user, setup_id).await?) else {
+        return Ok(Given::Done(None));
+    };
+    // Until it is worked out, nobody knows what it leaves for the next one.
+    let is_own = |exit: &Exiting| exit.account == *account && exit.key == *key;
+    if book.exiting.iter().any(is_own) {
+        return Ok(Given::Later);
     }
+    // Never the same twice: the version changes with every save, and the time
+    // when a deleted setup comes back under its old name.
+    let id = format!(
+        "{setup_id}:{}:{}:{:?}:{name}:{}:{}",
+        account.0,
+        key.instrument.0,
+        key.product,
+        book.version,
+        now.timestamp_millis()
+    );
+    let (after, exit) = match catch_up(&book, &setup, account, key, &id, now) {
+        CatchUp::Nothing => return Ok(Given::Done(None)),
+        CatchUp::Later => return Ok(Given::Later),
+        CatchUp::Exit(exit) => *exit,
+    };
+    if plan_exit(&after, &exit).1 == 0 {
+        return Ok(Given::Done(None));
+    }
+    let step = Step {
+        book: after,
+        fill: None,
+        copies: vec![exit.clone()],
+        late_price: None,
+    };
+    ctx.save_step(&setup, book.version, &step).await?;
+    Ok(Given::Done(Some(Box::new(exit))))
 }

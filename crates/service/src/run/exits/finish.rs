@@ -153,7 +153,9 @@ fn next_of(
     };
     let (book, next) = match ending {
         Ending::Unknown => (on_exit_unknown(&book, copy), None),
-        Ending::Failed { .. } | Ending::HeldBack => (on_exit_failed(&book, copy), None),
+        Ending::Failed { .. } | Ending::Rejected(_) | Ending::HeldBack => {
+            (on_exit_failed(&book, copy), None)
+        }
         Ending::Dropped(_) => (on_exit_dropped(&book, copy), None),
         _ => with_next(ctx, copy, &book, (setup, next_id(copy))),
     };
