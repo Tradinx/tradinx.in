@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -34,6 +34,8 @@ pub const TICK: Decimal = dec!(0.05);
 pub const PRICE: Decimal = dec!(100);
 pub const LIMIT: Decimal = dec!(101);
 const HOLDER: &str = "A";
+/// A step that is not saved by then never is.
+const LONGEST_STEP: Duration = Duration::from_secs(30);
 
 pub struct Desk {
     pub world: World,
@@ -225,13 +227,15 @@ impl Desk {
     }
 
     /// Takes an update of the lead, and saves it with its copies. As the service
-    /// does, it tries again when the database does not answer in time.
+    /// does, it tries again when the database does not answer in time, but not for
+    /// ever.
     pub async fn step(&self, order: &LeadOrder) -> Step {
+        let began = Instant::now();
         loop {
             let (book, step, saved) = self.try_step(order).await;
             match saved {
                 Ok(_) => return step,
-                Err(StoreError::Unavailable) => {}
+                Err(StoreError::Unavailable) if began.elapsed() < LONGEST_STEP => {}
                 Err(error) => panic!("the step is not saved: {error}"),
             }
             // It may be saved all the same.
