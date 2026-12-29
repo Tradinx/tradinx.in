@@ -22,7 +22,7 @@ test('accounts that do not load do not look like none', async () => {
 
 test('starting limits are kept in this browser and used for a new setup', async () => {
   const { user } = openPage('/settings')
-  const lots = await screen.findByRole('spinbutton', { name: /Max open lots/ })
+  const lots = await screen.findByRole('textbox', { name: /Max open lots/ })
   await user.clear(lots)
   await screen.findByText('A whole number above 0')
   await user.type(lots, '7')
@@ -31,7 +31,7 @@ test('starting limits are kept in this browser and used for a new setup', async 
   await press(user, 'Continue')
   await user.click(await screen.findByRole('checkbox', { name: /Dhan 5560/ }))
   for (const _ of [1, 2]) await press(user, 'Continue')
-  expect((await screen.findByRole<HTMLInputElement>('spinbutton', { name: /Max open lots/ })).value).toBe('7')
+  expect((await screen.findByRole<HTMLInputElement>('textbox', { name: /Max open lots/ })).value).toBe('7')
 })
 
 test('what_is_open_is_asked_first_and_named, before disconnecting', async () => {
@@ -42,7 +42,13 @@ test('what_is_open_is_asked_first_and_named, before disconnecting', async () => 
   await user.click(question.getByRole('button', { name: 'Disconnect' }))
   await screen.findByRole('heading', { name: 'Trade in one account. Copy it to the rest.' })
   screen.getByText(/TradinX is disconnected from Cirrus/)
-  expect(world.requests.find((row) => row.path === '/disconnect')?.body).toEqual({ leaveOpen: true })
+  expect(world.requests.filter((row) => row.path === '/disconnect').map((row) => row.body)).toEqual([{ leaveOpen: false }, { leaveOpen: true }])
+})
+
+test('before disconnecting it says when not every setup is known', async () => {
+  const { user } = openPage('/settings', 'normal', (world) => world.set({ setups: world.state.setups.map((row) => ({ ...row, state: 'unreadable' })) }))
+  await press(user, 'Disconnect from Cirrus')
+  await (await dialog('Disconnect from Cirrus?')).findByText('What is open is not fully known here now.')
 })
 
 test('log out leads home', async () => {

@@ -29,6 +29,9 @@ export function go(to: string, how: 'push' | 'replace' = 'push'): void {
   window.dispatchEvent(new Event(MOVED))
 }
 
+/** False once the user has left the page while it was busy. */
+export const isAt = (path: string): boolean => window.location.pathname === path
+
 const isPlainClick = (event: MouseEvent): boolean =>
   event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
 

@@ -7,6 +7,7 @@ import { Link, PATHS } from '../route.tsx'
 import { fullName, useShared } from '../shared.ts'
 import { followerTag, sizeText } from '../words.ts'
 import { AccountLabel, Pnl, Stat, Tag } from './basics.tsx'
+import { once } from './once.ts'
 import { Confirm, Problem } from './questions.tsx'
 import { openIn, OpenList, openSum } from './units.tsx'
 
@@ -18,7 +19,7 @@ export function FollowerCard({ setup, follower, onChanged }: CardProps) {
     <article className={`follower ${follower.state}`}>
       <header>
         <div><h3><AccountLabel id={follower.account} /></h3><p>{sizeText(follower.size)}</p></div>
-        <Tag {...followerTag(follower, setup.state)} />
+        <Tag {...followerTag(follower, setup.state, needsLogin)} />
       </header>
       <dl>
         <Stat label="Net P&L"><Pnl amount={follower.pnlToday} /></Stat>
@@ -55,7 +56,7 @@ function FollowerButtons({ setup, follower, onChanged }: CardProps): ReactNode {
     <>
       <div className="row">
         {setup.state === 'on' && (follower.state === 'on' || isPaused) && (
-          <button type="button" className="btn" disabled={action.isBusy} onClick={toggle} aria-label={`${isPaused ? 'Resume' : 'Pause'} ${name}`}>{isPaused ? 'Resume' : 'Pause'}</button>
+          <button type="button" className="btn" disabled={action.isBusy} onClick={once(toggle)} aria-label={`${isPaused ? 'Resume' : 'Pause'} ${name}`}>{isPaused ? 'Resume' : 'Pause'}</button>
         )}
         {follower.state !== 'stopped' && <button type="button" className="btn" onClick={() => setAsking('stop')} aria-label={`Stop ${name}`}>Stop</button>}
         <button type="button" className="btn danger" disabled={follower.open?.length === 0} onClick={() => setAsking('exit')} aria-label={`Exit all in ${name}`}>Exit all</button>

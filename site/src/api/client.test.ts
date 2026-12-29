@@ -62,3 +62,12 @@ test('it stops waiting for an answer', async () => {
 test('the login leads back to the page', () => {
   expect(loginAddress('/setups/a?x=1')).toBe('/auth/start?next=%2Fsetups%2Fa%3Fx%3D1')
 })
+
+test('a change that has begun may answer without a body, but nothing else may', async () => {
+  answerWith(202, '')
+  expect(await send('POST', '/alerts/a/exit', {})).toBeNull()
+  answerWith(202, '{}')
+  expect(await send('POST', '/alerts/a/exit', {})).toEqual({})
+  answerWith(200, '')
+  expect((await failureOf(send('POST', '/setups/a/off', {}))).isAnswered).toBe(false)
+})

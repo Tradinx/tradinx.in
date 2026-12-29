@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import type { Setup } from '../api/types.ts'
+import { get } from '../api/client.ts'
+import type { CopyPage, Setup } from '../api/types.ts'
 import { useLive } from '../api/useLive.ts'
-import { askDay, countCopies, type Day } from '../day.ts'
-import { listText, openText, seconds } from '../format.ts'
+import { countCopies, type Counts, dayPnl } from '../day.ts'
+import { indiaDay, listText, openText, seconds } from '../format.ts'
 import { BrokersLink } from '../links.tsx'
 import { ALWAYS_MS } from '../pace.ts'
 import { Alerts } from '../parts/Alerts.tsx'
@@ -14,22 +15,29 @@ import { useSetupControls } from '../parts/setupControls.tsx'
 import { openIn } from '../parts/units.tsx'
 import { Link, PATHS } from '../route.tsx'
 import { fullName, useShared } from '../shared.ts'
-import { setupTag } from '../words.ts'
+import { NOT_KNOWN, setupTag } from '../words.ts'
 
 const LATEST = 4
 
 export function Overview() {
-  const day = useLive('day', askDay, ALWAYS_MS)
-  const { accounts, alerts } = useShared()
+  const setups = useLive('setups', (signal) => get<Setup[]>('/setups', signal), ALWAYS_MS)
+  const today = indiaDay(Date.now())
+  // Apart, so that the setups and their buttons stay when only the copies do not come.
+  const copies = useLive(today, (signal) => get<CopyPage>(`/copies?day=${today}`, signal), ALWAYS_MS)
+  const { accounts, alerts, me } = useShared()
+  const refresh = () => {
+    setups.refresh()
+    copies.refresh()
+  }
   return (
     <Page title="Overview">
-      <Loaded live={day} also={[accounts, alerts]}>
+      <Loaded live={setups} also={[copies, accounts, alerts]}>
         {(value) => (
           <>
             <h1>Overview</h1>
-            <OldValues lives={[day, alerts]} />
-            <Alerts onChanged={day.refresh} />
-            {value.setups.length === 0 && value.copies.rows.length === 0 ? <FirstUse /> : <Today day={value} refresh={day.refresh} />}
+            <OldValues lives={[setups, copies, alerts, me]} />
+            <Alerts onChanged={refresh} />
+            <Today setups={value} copies={copies.value} refresh={refresh} />
           </>
         )}
       </Loaded>
@@ -45,14 +53,22 @@ const FirstUse = () => (
   </Blank>
 )
 
-function Today({ day: { setups, pnl, copies }, refresh }: { day: Day; refresh: () => void }) {
+type TodayProps = {
+  setups: Setup[]
+  /** Null: they could not be loaded. */
+  copies: CopyPage | null
+  refresh: () => void
+}
+
+function Today({ setups, copies, refresh }: TodayProps) {
   const [notKept, setNotKept] = useState<string[]>([])
   const { accounts } = useShared()
+  if (setups.length === 0 && copies?.rows.length === 0 && notKept.length === 0) return <FirstUse />
   const names = listText(notKept.map((id) => fullName(accounts.value, id)))
   return (
     <>
       <h2>Today</h2>
-      <DayStats pnl={pnl} copies={copies} setups={setups} />
+      <DayStats copies={copies} setups={setups} />
       <h2>Your setups</h2>
       {notKept.length > 0 && (
         <div className="notice" role="status">
@@ -64,18 +80,25 @@ function Today({ day: { setups, pnl, copies }, refresh }: { day: Day; refresh: (
         ? <div className="setups">{setups.map((row) => <SetupCard key={row.id} setup={row} refresh={refresh} onDeleted={setNotKept} />)}</div>
         : <p className="empty">You have no setup.</p>}
       <h2>Latest copies</h2>
-      {copies.rows.length > 0
-        ? <CopyTable name="Latest copies" copies={copies.rows.slice(0, LATEST)} />
-        : <p className="empty">Nothing was copied today yet.</p>}
+      <Latest copies={copies} />
       <p><Link to={PATHS.history}>See all history</Link></p>
     </>
   )
 }
 
-function DayStats({ pnl, copies, setups }: { pnl: Day['pnl']; copies: Day['copies']; setups: Setup[] }) {
+function Latest({ copies }: { copies: CopyPage | null }) {
+  if (copies === null) return <p className="notice bad"><b>The copies could not be loaded.</b></p>
+  if (copies.rows.length === 0) return <p className="empty">Nothing was copied today yet.</p>
+  return <CopyTable name="Latest copies" copies={copies.rows.slice(0, LATEST)} />
+}
+
+const slowest = ({ slowestMs }: Counts): string => (slowestMs === null ? 'None yet' : seconds(slowestMs))
+
+function DayStats({ copies, setups }: { copies: CopyPage | null; setups: Setup[] }) {
   const { accounts } = useShared()
-  const counts = countCopies(copies.rows)
-  const more = copies.next === null ? '' : '+'
+  const pnl = dayPnl(setups)
+  const counts = copies && countCopies(copies.rows)
+  const more = copies?.next ? '+' : ''
   const isPaper = (id: string) => accounts.value?.find((row) => row.id === id)?.isPaper === true
   const paper = setups.flatMap((row) => row.followers).filter((row) => isPaper(row.account)).length
   const paperNote = paper > 0 ? `Includes ${paper === 1 ? 'the paper account' : 'paper accounts'}` : undefined
@@ -83,9 +106,9 @@ function DayStats({ pnl, copies, setups }: { pnl: Day['pnl']; copies: Day['copie
     <>
       <dl className="stats">
         <Stat label="Net P&L, followers" note={pnl.notKnownIn > 0 ? `Not known in ${pnl.notKnownIn} of your accounts` : paperNote}><Pnl amount={pnl.total} /></Stat>
-        <Stat label="Orders copied">{counts.copied}{more}</Stat>
-        <Stat label="Not copied" note={counts.notKnown > 0 ? `And ${counts.notKnown} not known` : undefined}>{counts.missed}{more}</Stat>
-        <Stat label="Slowest copy" note={more && 'Of the newest 100 orders'}>{counts.slowestMs === null ? 'None yet' : seconds(counts.slowestMs)}</Stat>
+        <Stat label="Orders copied">{counts ? `${counts.copied}${more}` : NOT_KNOWN}</Stat>
+        <Stat label="Not copied" note={counts && counts.notKnown > 0 ? `And ${counts.notKnown} not known` : undefined}>{counts ? `${counts.missed}${more}` : NOT_KNOWN}</Stat>
+        <Stat label="Slowest copy" note={more && 'Of the newest 100 orders'}>{counts ? slowest(counts) : NOT_KNOWN}</Stat>
       </dl>
       <PricesAt at={pnl.pricesAt} />
     </>

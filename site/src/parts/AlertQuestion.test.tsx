@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { expect, test } from 'vitest'
 import type { World } from '../../fake/world.ts'
 import { dialog, noDialog, openPage, press } from '../testing/page.tsx'
@@ -75,4 +75,45 @@ test.each(ACTS)('$act: cancelling after the numbers sends nothing more', async (
   await user.click(question.getByRole('button', { name: 'Cancel' }))
   expect(noDialog()).toBe(true)
   expect(bodies(world)).toHaveLength(1)
+})
+
+test.each(ACTS)('$act: a double click does not agree to a changed alert', async (row) => {
+  const { world, question } = await actOn(row, 'changed')
+  await question.findByText('This alert has changed.')
+  fireEvent.click(question.getByRole('button', { name: row.button }), { detail: 2 })
+  await act(() => new Promise((done) => setTimeout(done, 50)))
+  expect(bodies(world)).toHaveLength(1)
+  question.getByText('This alert has changed.')
+})
+
+test('the yes is for the text in the question, not for one that came since', async () => {
+  const { world, user } = openPage('/setups/main', 'problems', (one) => one.set({ alerts: one.state.alerts.filter((row) => row.id === 'exit') }))
+  await press(user, 'Exit now')
+  const question = await dialog('Exit now?')
+  act(() => world.set({ alerts: world.state.alerts.map((row) => ({ ...row, seen: 'exit-9', text: 'Newer text.' })) }))
+  await screen.findByText('Newer text.', {}, { timeout: 7000 })
+  expect(question.queryByText(/Newer text/)).toBeNull()
+  await user.click(question.getByRole('button', { name: 'Exit now' }))
+  await question.findByText(/Newer text/)
+  expect(bodies(world)).toEqual([{ seen: 'exit-1', numbersSeen: null }])
+}, 12_000)
+
+test('a question that the browser closes during a change opens again and shows the refusal', async () => {
+  const { world, user } = openPage('/setups/main', 'problems')
+  await press(user, 'Exit now')
+  const question = await dialog('Exit now?')
+  let answer: (reply: { status: number; body: unknown }) => void = () => undefined
+  world.handle = () => new Promise((done) => { answer = done })
+  await user.click(question.getByRole('button', { name: 'Exit now' }))
+  const element = screen.getByRole<HTMLDialogElement>('dialog')
+  fireEvent(element, new Event('cancel', { cancelable: true }))
+  expect(element.open).toBe(true)
+  // Chromium does not let a page refuse the second Escape.
+  act(() => {
+    element.close()
+    element.dispatchEvent(new Event('close'))
+  })
+  expect(element.open).toBe(true)
+  await act(async () => answer({ status: 503, body: { error: { reason: 'notReady', text: 'Try again in a minute.' } } }))
+  await question.findByText('Try again in a minute.')
 })

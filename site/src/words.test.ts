@@ -36,12 +36,13 @@ test('an exit with nothing to exit is not counted as missed', () => {
 })
 
 test('a follower shows what counts for it now, so the setup comes first', () => {
-  const follower = { state: 'on' } as Follower
-  expect(followerTag(follower, 'on').text).toBe('Copying')
-  expect(followerTag(follower, 'paused').text).toBe('Paused')
-  expect(followerTag({ ...follower, state: 'stopped' }, 'paused').text).toBe('Stopped')
-  expect(followerTag(follower, 'off').text).toBe('Off')
-  expect(followerTag(follower, 'unreadable').text).toBe('Cannot be read')
+  const follower = { state: 'on', leftOut: null } as Follower
+  expect(followerTag(follower, 'on', false).text).toBe('Copying')
+  expect(followerTag(follower, 'paused', false).text).toBe('Paused')
+  expect(followerTag({ ...follower, state: 'stopped' }, 'paused', true).text).toBe('Stopped')
+  expect(followerTag(follower, 'paused', true).text).toBe('Not copying')
+  expect(followerTag(follower, 'off', true).text).toBe('Off')
+  expect(followerTag(follower, 'unreadable', false).text).toBe('Cannot be read')
 })
 
 test('a start that is under way is shown as such', () => {

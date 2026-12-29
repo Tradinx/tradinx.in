@@ -82,3 +82,9 @@ test('a hidden page asks nothing, in none of its parts', async () => {
   await act(() => vi.advanceTimersByTimeAsync(120_000))
   expect(world.requests.length).toBe(before)
 })
+
+test.each(['__proto__', 'constructor', 'other'])('an ending that is none says nothing: %s', (ending) => {
+  openPage(`/?login=${ending}`)
+  screen.getByRole('heading', { level: 1 })
+  expect(screen.queryByRole('alert')).toBeNull()
+})

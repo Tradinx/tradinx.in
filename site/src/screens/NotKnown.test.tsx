@@ -3,13 +3,12 @@ import { expect, test } from 'vitest'
 import type { Follower, OpenUnits } from '../../src/api/types.ts'
 import type { World } from '../../fake/world.ts'
 import { dialog, openPage, press } from '../testing/page.tsx'
-import { asked } from '../testing/world.ts'
 
 /** Sets what is open in all followers of all setups. */
 const setOpen = (open: (row: Follower) => OpenUnits[] | null) => (world: World) =>
   world.set({ setups: world.state.setups.map((row) => ({ ...row, followers: row.followers.map((one) => ({ ...one, open: open(one) })) })) })
 const noneKnown = setOpen(() => null)
-const lastBody = (world: World) => world.requests.filter((row) => row.method !== 'GET').at(-1)?.body
+const bodies = (world: World) => world.requests.filter((row) => row.method !== 'GET').map((row) => row.body)
 
 test('a follower whose open units are not known says so, and can still exit', async () => {
   const { user } = openPage('/setups/main', 'normal', noneKnown)
@@ -25,19 +24,39 @@ test('a follower whose open units are not known says so, and can still exit', as
 
 test.each([
   ['turning off', '/setups/main', 'Turn off Index options', 'Turn off Index options?', 'Turn off', /Dhan 1190, Upstox 7734, Fyers 0258 and Paper account practice 1/],
-  ['turning on', '/overview', 'Turn on Practice run', 'Copied trades may still be open', 'Turn on anyway', /practice 3/],
   ['deleting', '/overview', 'Delete Practice run', 'Delete this setup?', 'Delete', /practice 3/],
   ['disconnecting', '/settings', 'Disconnect from Cirrus', 'Disconnect from Cirrus?', 'Disconnect', /Dhan 1190/],
-] as const)('before %s, units that are not known are never left out', async (_, path, name, title, yes, where) => {
+] as const)('before %s, units that are not known are never left out, and asked about again', async (_, path, name, title, yes, where) => {
   const { world, user } = openPage(path, 'normal', noneKnown)
   await screen.findByRole('heading', { level: 1 })
   await press(user, name)
   const question = await dialog(title)
   await waitFor(() => expect(question.getByText(/^What is open in/).textContent).toMatch(where))
   question.getByText('Check your broker’s app before you go on.')
-  expect(asked(world, 'POST')).toEqual([])
   await user.click(question.getByRole('button', { name: yes }))
-  await waitFor(() => expect(lastBody(world)).toEqual({ leaveOpen: true }))
+  await question.findByText('Which units these are is not known.')
+  question.getByText(/^What is open in/)
+  expect(bodies(world)).toEqual([{ leaveOpen: false }])
+  await user.click(await question.findByRole('button', { name: yes }))
+  await waitFor(() => expect(bodies(world)).toEqual([{ leaveOpen: false }, { leaveOpen: false }, { leaveOpen: true }]))
+})
+
+test('before turning on, units that are not known are asked about again', async () => {
+  const { world, user } = openPage('/overview', 'normal', (one) => {
+    noneKnown(one)
+    one.settings = { ...one.settings, workMs: 0 }
+  })
+  await press(user, 'Turn on Practice run')
+  const question = await dialog('Copied trades may still be open')
+  question.getByText(/^What is open in .*practice 3/)
+  await user.click(question.getByRole('button', { name: 'Turn on anyway' }))
+  await screen.findByText('It was not turned on.')
+  expect(bodies(world)).toEqual([{ leaveOpen: false }])
+  await press(user, 'Turn on anyway')
+  const again = await dialog('Copied trades are still open')
+  again.getByText('Which units these are is not known.')
+  await user.click(again.getByRole('button', { name: 'Turn on anyway' }))
+  await waitFor(() => expect(bodies(world)).toEqual([{ leaveOpen: false }, { leaveOpen: true }]))
 })
 
 test('known units are named beside an account that is not known', async () => {
@@ -52,7 +71,10 @@ test('after turning off, what is not known and an entry on its way are said', as
   const { world, user } = openPage('/setups/main', 'normal', noneKnown)
   world.settings = { ...world.settings, entryMayFill: true }
   await press(user, 'Turn off Index options')
-  await user.click((await dialog('Turn off Index options?')).getByRole('button', { name: 'Turn off' }))
+  const question = await dialog('Turn off Index options?')
+  await user.click(question.getByRole('button', { name: 'Turn off' }))
+  await question.findByText('Which units these are is not known.')
+  await user.click(await question.findByRole('button', { name: 'Turn off' }))
   await screen.findByText('This setup is off.')
   screen.getByText(/What is still open is not known/)
   screen.getByText(/An entry order has already left and can still fill/)

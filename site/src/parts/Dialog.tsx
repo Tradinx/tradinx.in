@@ -17,6 +17,11 @@ export function Dialog({ title, children, buttons, isBusy, onClose }: DialogProp
         event.preventDefault()
         if (!isBusy) onClose()
       }}
+      onClose={() => {
+        // Chromium closes it at the second Escape, whatever the page says to the first.
+        if (isBusy) dialog.current?.showModal()
+        else onClose()
+      }}
     >
       <h2 id={`${id}-title`}>{title}</h2>
       <div id={`${id}-text`} className="dialog-text">{children}</div>

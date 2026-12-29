@@ -1,6 +1,6 @@
 /** What the made-up API does with setups and their followers. */
 
-import type { Follower, FollowerInput, OpenUnits, Setup, SetupDetail, SetupChange, SetupInput } from '../src/api/types.ts'
+import type { ApiError, Follower, FollowerInput, OpenUnits, Setup, SetupDetail, SetupChange, SetupInput } from '../src/api/types.ts'
 import { follower } from './data.ts'
 import type { State } from './scenes.ts'
 import { answer, type Context, holdsCopied, refuse, type Result } from './world.ts'
@@ -85,7 +85,7 @@ export function onSetup(context: Context, id: string, act: string, body: unknown
       const open = openOf(setup)
       if (holdsAny(setup) && !leavesOpen(body)) return holdsCopied(open)
       const result = changed(context, id, (row) => ({ ...row, state: 'off', start: null, feed: 'away' }))
-      return { ...result, answer: answer(200, { leftOpen: isKnown(setup) ? open : null, exitMayBeOut: false, entryMayFill: context.settings.entryMayFill }) }
+      return { ...result, answer: answer(200, { leftOpen: isKnown(setup) ? open : null, exitMayBeOut: context.settings.exitMayBeOut, entryMayFill: context.settings.entryMayFill }) }
     }
     case 'pause': return changed(context, id, (row) => ({ ...row, state: 'paused' }))
     case 'resume': return changed(context, id, (row) => ({ ...row, state: 'on' }))
@@ -96,9 +96,11 @@ export function onSetup(context: Context, id: string, act: string, body: unknown
 function turnOn(context: Context, setup: SetupDetail, body: unknown): Result {
   if (setup.state !== 'off') return refuse(409, 'alreadyOn', 'This setup is on already.')
   if (setup.start?.state === 'underWay') return { answer: answer(202, {}) }
-  const open = openOf(setup)
-  if (holdsAny(setup) && !leavesOpen(body)) return holdsCopied(open)
-  const { startError, workMs } = context.settings
+  const { workMs } = context.settings
+  // As the service does it: the answer is that it has begun, and a refusal comes with the setup.
+  const held: ApiError | null = holdsAny(setup) && !leavesOpen(body)
+    ? { reason: 'holdsCopied', text: 'Copied units are still open.', units: openOf(setup) } : null
+  const startError = held ?? context.settings.startError
   context.later(workMs, (state) => change(state, setup.id, (row) => (startError
     ? { ...row, start: { state: 'failed', error: startError } }
     : { ...row, state: 'on', start: null, feed: 'connected', followers: row.followers.map((one) => ({ ...one, open: [] })) })))

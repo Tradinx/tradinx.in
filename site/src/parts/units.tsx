@@ -14,8 +14,10 @@ export const openIn = (followers: Pick<Follower, 'account' | 'open'>[]): Open =>
 export const mayBeOpen = ({ units, notKnownIn }: Open): boolean => units.length > 0 || notKnownIn.length > 0
 
 const keyOf = (row: OpenUnits): string => JSON.stringify([row.account, row.product, row.instrument, row.units, row.isSold])
-const keysOf = ({ units, notKnownIn }: Open): string => JSON.stringify([units.map(keyOf).sort(), [...notKnownIn].sort()])
-export const isSame = (a: Open, b: Open): boolean => keysOf(a) === keysOf(b)
+const keysOf = (units: OpenUnits[]): string => units.map(keyOf).sort().join()
+export const areSameUnits = (a: OpenUnits[], b: OpenUnits[]): boolean => keysOf(a) === keysOf(b)
+export const isSame = (a: Open, b: Open): boolean =>
+  areSameUnits(a.units, b.units) && [...a.notKnownIn].sort().join() === [...b.notKnownIn].sort().join()
 
 export const openSum = (open: OpenUnits[] | null): string => (open === null ? NOT_KNOWN : openText(open))
 

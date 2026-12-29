@@ -107,11 +107,18 @@ export function commonRules(followers: FollowerDraft[]): Rules | null {
   return first && rest.every((row) => isEqual(row.rules, first.rules)) ? first.rules : null
 }
 
-export function withFollower(draft: Draft, account: string, isIn: boolean): Draft {
+/** One that is in `saved` comes back as it was there. */
+export function withFollower(draft: Draft, account: string, isIn: boolean, saved: FollowerDraft[] = []): Draft {
   if (!isIn) return { ...draft, followers: draft.followers.filter((row) => row.account !== account) }
   const rules = commonRules(draft.followers) ?? draft.rules
-  return { ...draft, followers: [...draft.followers, { account, size: START_SIZE, rules }] }
+  const follower = saved.find((row) => row.account === account) ?? { account, size: START_SIZE, rules }
+  return { ...draft, followers: [...draft.followers, follower] }
 }
+
+/** An account that is gone from Cirrus could not be unticked. */
+export const withoutGone = (draft: Draft, accounts: Account[]): Draft => ({
+  ...draft, followers: draft.followers.filter((row) => accounts.some((one) => one.id === row.account)),
+})
 
 type Named = Pick<Setup, 'id' | 'name'>
 const NO_LOGIN = 'Log in at the broker first'

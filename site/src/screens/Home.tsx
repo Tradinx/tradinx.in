@@ -30,7 +30,8 @@ const FanOut = () => (
 
 export function Home() {
   const { query } = usePlace()
-  const ending = LOGIN_ENDS[query.get('login') ?? '']
+  const login = query.get('login') ?? ''
+  const ending = Object.hasOwn(LOGIN_ENDS, login) && LOGIN_ENDS[login]
   useEffect(() => {
     document.title = 'TradinX'
   }, [])

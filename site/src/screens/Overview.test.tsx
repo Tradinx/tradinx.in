@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
+import type { World } from '../../fake/world.ts'
 import { dialog, noDialog, openPage, press } from '../testing/page.tsx'
 import { asked } from '../testing/world.ts'
 
@@ -101,7 +102,84 @@ test('what_is_open_is_asked_first_and_named, before turning on', async () => {
   expect(asked(world, 'POST')).toEqual([])
   await user.click(question.getByRole('button', { name: 'Turn on anyway' }))
   await waitFor(() => expect(asked(world, 'POST')).toEqual(['POST /setups/practice/on']))
-  expect(world.requests.find((row) => row.method === 'POST')?.body).toEqual({ leaveOpen: true })
+  expect(world.requests.find((row) => row.method === 'POST')?.body).toEqual({ leaveOpen: false })
+  expect(asked(world, 'POST')).toHaveLength(1)
+})
+
+const turnOnPractice = async (prepare: (world: World) => void = () => undefined) => {
+  const opened = openPage('/overview', 'normal', (world) => { world.settings = { ...world.settings, workMs: 0 } })
+  await press(opened.user, 'Turn on Practice run')
+  const question = await dialog('Copied trades are still open')
+  prepare(opened.world)
+  await opened.user.click(question.getByRole('button', { name: 'Turn on anyway' }))
+  return opened
+}
+const posted = (world: World) => world.requests.filter((row) => row.method === 'POST').map((row) => row.body)
+
+test('turning on: when the service names what was agreed to, it goes on without another question', async () => {
+  const { world } = await turnOnPractice()
+  await waitFor(() => expect(posted(world)).toEqual([{ leaveOpen: false }, { leaveOpen: true }]))
+  await waitFor(() => expect(world.state.setups[1]?.state).toBe('on'))
+})
+
+test('turning on: when the service names something else, the user decides again', async () => {
+  const { world, user } = await turnOnPractice((one) => one.set({
+    setups: one.state.setups.map((row) => (row.id === 'practice' ? { ...row, followers: row.followers.map((each) => ({ ...each, open: [{ ...each.open![0]!, units: 130, lots: '2' }] })) } : row)),
+  }))
+  await screen.findByText('It was not turned on.')
+  expect(posted(world)).toEqual([{ leaveOpen: false }])
+  await press(user, 'Turn on anyway')
+  const question = await dialog('Copied trades are still open')
+  question.getByText('2 lots')
+  await user.click(question.getByRole('button', { name: 'Turn on anyway' }))
+  await waitFor(() => expect(posted(world)).toEqual([{ leaveOpen: false }, { leaveOpen: true }]))
+})
+
+test('a setup that is on or paused has no delete', async () => {
+  openPage('/overview', 'normal', (world) => world.set({ setups: [{ ...world.state.setups[0]!, state: 'paused' }, ...world.state.setups.map((row) => ({ ...row, id: `${row.id}2`, state: 'on' as const }))] }))
+  await screen.findByRole('heading', { name: 'Your setups' })
+  expect(screen.queryByRole('button', { name: /Delete/ })).toBeNull()
+})
+
+const failing = (path: string) => (world: World) => {
+  const handle = world.handle.bind(world)
+  world.handle = async (request) => (request.path === path ? { status: 503, body: { error: { reason: 'notReady', text: 'Not ready.' } } } : handle(request))
+}
+
+test('when only the copies do not load, the setups and their buttons stay', async () => {
+  openPage('/overview', 'normal', failing('/copies'))
+  await screen.findByRole('button', { name: 'Pause Index options' })
+  expect(await statOf('Orders copied')).toContain('Not known')
+  expect(await statOf('Not copied')).toContain('Not known')
+  screen.getByText(/The copies could not be loaded/)
+  expect(await statOf('Net P&L, followers')).toContain('+₹17,449')
+})
+
+test.each(['/overview', '/setups/main'])('when nobody says whether TradinX copies, %s says so', async (path) => {
+  openPage(path, 'normal', failing('/me'))
+  await screen.findByText('Nobody knows whether TradinX is copying now.')
+})
+
+test.each(['/overview', '/setups/main'])('when that was known before, %s names it as old', async (path) => {
+  const { world } = openPage(path)
+  await screen.findByText(/Prices from Cirrus/)
+  failing('/me')(world)
+  await screen.findByText(/This page shows what was known at/, {}, { timeout: 7000 })
+}, 10_000)
+
+test('alerts that get no answer are named as old', async () => {
+  const { world } = openPage('/overview')
+  await screen.findByRole('region', { name: 'Alerts' })
+  failing('/alerts')(world)
+  await screen.findByText(/This page shows what was known at/, {}, { timeout: 7000 })
+}, 10_000)
+
+test('the note about a loss that is not kept stays, also after the last setup', async () => {
+  const { user } = openPage('/overview', 'normal', (world) => world.set({ setups: world.state.setups.slice(1), copies: [] }))
+  await press(user, 'Delete Practice run')
+  await user.click((await dialog('Delete this setup?')).getByRole('button', { name: 'Delete' }))
+  await screen.findByText('You have no setup.', {}, { timeout: 4000 })
+  screen.getByText(/What Paper account practice 3 has lost today does not count/)
 })
 
 test('what_is_open_is_asked_first_and_named, before deleting', async () => {

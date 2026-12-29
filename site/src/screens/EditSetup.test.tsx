@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { expect, test } from 'vitest'
 import type { FollowerInput, SetupInput } from '../api/types.ts'
 import { button, openPage, press } from '../testing/page.tsx'
@@ -50,7 +50,7 @@ test('a follower: its size and limits change, the others stay', async () => {
   const { world, user } = openPage('/setups/main/followers/upstox')
   await screen.findByRole('heading', { level: 1, name: 'Upstox 7734' })
   await user.selectOptions(screen.getByRole('combobox', { name: 'Size by' }), 'Fixed lots')
-  const lots = screen.getByRole('spinbutton', { name: /Max open lots/ })
+  const lots = screen.getByRole('textbox', { name: /Max open lots/ })
   await user.clear(lots)
   await screen.findByText('A whole number above 0')
   expect((await button('Save') as HTMLButtonElement).disabled).toBe(true)
@@ -70,7 +70,7 @@ test('a follower that is not in the setup says so', async () => {
 
 test('when the API says so first, what was typed stays, and the new state can be loaded', async () => {
   const { world, user } = openPage('/setups/main/followers/upstox')
-  const lots = await screen.findByRole<HTMLInputElement>('spinbutton', { name: /Max open lots/ })
+  const lots = await screen.findByRole<HTMLInputElement>('textbox', { name: /Max open lots/ })
   await user.clear(lots)
   await user.type(lots, '4')
   world.set({ setups: world.state.setups.map((row) => (row.id === 'main' ? { ...row, version: '2', followers: row.followers.map((one) => ({ ...one, maxLots: 9 })) } : row)) })
@@ -80,8 +80,39 @@ test('when the API says so first, what was typed stays, and the new state can be
   expect(lots.value).toBe('4')
   await waitFor(async () => expect((await button('Load it again') as HTMLButtonElement).disabled).toBe(false))
   await press(user, 'Load it again')
-  await waitFor(() => expect(screen.getByRole<HTMLInputElement>('spinbutton', { name: /Max open lots/ }).value).toBe('9'))
+  await waitFor(() => expect(screen.getByRole<HTMLInputElement>('textbox', { name: /Max open lots/ }).value).toBe('9'))
   await press(user, 'Save')
   await waitFor(() => expect(window.location.pathname).toBe('/setups/main'))
   expect((world.requests.filter((row) => row.method === 'PUT').at(-1)?.body as { version: string }).version).toBe('2')
+})
+
+test('taking an account out and in again does not change its size', async () => {
+  const { user } = openPage('/setups/main/edit')
+  await user.click(await screen.findByRole('checkbox', { name: /Upstox 7734/ }))
+  await user.click(await screen.findByRole('checkbox', { name: /Upstox 7734/ }))
+  await press(user, 'Continue')
+  const row = within(await screen.findByRole('group', { name: /Upstox 7734/ }))
+  expect(row.getByRole<HTMLInputElement>('textbox', { name: 'Times the lead' }).value).toBe('0.5')
+})
+
+test('a follower cannot be saved once the page has seen a change elsewhere', async () => {
+  const { world } = openPage('/setups/main/followers/upstox')
+  await button('Save')
+  act(() => world.set({ setups: world.state.setups.map((row) => ({ ...row, version: '2' })) }))
+  await screen.findByText('This setup was changed elsewhere.', {}, { timeout: 7000 })
+  expect((await button('Save') as HTMLButtonElement).disabled).toBe(true)
+}, 10_000)
+
+test.each(['/setups/main/followers/upstox', '/setups/main/edit?step=5'])('leaving %s while it saves does not pull back', async (path) => {
+  const { world, user } = openPage(path)
+  await button('Save')
+  const handle = world.handle.bind(world)
+  world.handle = async (request) => {
+    if (request.method === 'PUT') await new Promise((done) => setTimeout(done, 100))
+    return handle(request)
+  }
+  await press(user, 'Save')
+  await user.click(screen.getByRole('link', { name: /^History/ }))
+  await screen.findByText(/saved|Saved/)
+  expect(window.location.pathname).toBe('/history')
 })

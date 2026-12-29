@@ -46,8 +46,13 @@ export function setupTag(state: SetupState, start: Start): TagWords {
   return lookUp(SETUP_TAGS, state) ?? UNKNOWN_TAG
 }
 
-export function followerTag(follower: Pick<Follower, 'state'>, setup: SetupState): TagWords {
+const NOT_COPYING: TagWords = { tone: 'warn', text: 'Not copying' }
+
+/** `needsLogin`: not even exits are copied there. */
+export function followerTag(follower: Pick<Follower, 'state' | 'leftOut'>, setup: SetupState, needsLogin: boolean): TagWords {
   const own = lookUp(FOLLOWER_TAGS, follower.state) ?? UNKNOWN_TAG
+  const isRunning = (setup === 'on' || setup === 'paused') && follower.state !== 'stopped'
+  if (isRunning && (needsLogin || (setup === 'on' && follower.state === 'on' && follower.leftOut !== null))) return NOT_COPYING
   if (setup === 'on') return own
   if (setup === 'paused') return follower.state === 'on' ? FOLLOWER_TAGS.paused : own
   return setupTag(setup, null)

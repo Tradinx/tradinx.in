@@ -12,7 +12,7 @@ import { RuleFields, SizeFields, SizePreview } from '../parts/fields.tsx'
 import { Loaded, OldValues } from '../parts/live.tsx'
 import { Page } from '../parts/Page.tsx'
 import { Problem } from '../parts/questions.tsx'
-import { go, Link, PATHS } from '../route.tsx'
+import { go, isAt, Link, PATHS } from '../route.tsx'
 import { fullName, useShared } from '../shared.ts'
 
 /** Size and limits of one follower. */
@@ -62,7 +62,7 @@ function FollowerForm({ setup, follower, name, refresh, onReload }: FormProps) {
       return
     }
     say(`${name} saved`)
-    go(PATHS.setup(setup.id))
+    if (isAt(PATHS.follower(setup.id, follower.account))) go(PATHS.setup(setup.id))
   }
 
   return (

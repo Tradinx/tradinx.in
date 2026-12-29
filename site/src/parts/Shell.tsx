@@ -24,6 +24,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <Top />
         <main className="page" tabIndex={-1}>
           {me.value?.isCopying === false && <NotCopying />}
+          {me.value === null && me.failure && <CopyingNotKnown />}
           {children}
         </main>
       </div>
@@ -35,6 +36,12 @@ export function Shell({ children }: { children: ReactNode }) {
 const NotCopying = () => (
   <p className="notice bad" role="alert">
     <span><b>TradinX is not copying right now.</b> That includes exits. It goes on by itself once it works again. Check your positions in your broker’s app until then.</span>
+  </p>
+)
+
+const CopyingNotKnown = () => (
+  <p className="notice bad" role="alert">
+    <span><b>Nobody knows whether TradinX is copying now.</b> That includes exits. Check your positions in your broker’s app until this goes away.</span>
   </p>
 )
 

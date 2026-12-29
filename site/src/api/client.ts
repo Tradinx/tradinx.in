@@ -45,6 +45,14 @@ function refusal(method: Method, answer: Response, body: unknown): ApiFailure {
   return new ApiFailure(answer.status, { ...error, text })
 }
 
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
 async function request(method: Method, address: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
   const stop = new AbortController()
   const timer = setTimeout(() => stop.abort(), method === 'GET' ? GET_WAIT_MS : CHANGE_WAIT_MS)
@@ -58,7 +66,10 @@ async function request(method: Method, address: string, body: unknown, signal?: 
       ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
     })
     if (answer.status === 204) return null
-    const reply: unknown = await answer.json().catch(() => undefined)
+    const text = await answer.text()
+    // It has begun, and there is nothing more to say.
+    if (answer.status === 202 && text === '') return null
+    const reply = parsed(text)
     if (!answer.ok) throw refusal(method, answer, reply)
     if (reply === undefined) throw noAnswer(method)
     return reply

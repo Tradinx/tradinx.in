@@ -3,7 +3,7 @@ import { get, send } from '../api/client.ts'
 import type { Account, Setup } from '../api/types.ts'
 import { useAction } from '../api/useAction.ts'
 import { useLive } from '../api/useLive.ts'
-import { type Draft, toInput } from '../draft.ts'
+import { type Draft, toInput, withoutGone } from '../draft.ts'
 import { BrokersLink } from '../links.tsx'
 import { ALWAYS_MS } from '../pace.ts'
 import { Blank } from '../parts/basics.tsx'
@@ -11,7 +11,7 @@ import { Loaded, OldValues } from '../parts/live.tsx'
 import { Page } from '../parts/Page.tsx'
 import { Problem } from '../parts/questions.tsx'
 import { Wizard } from '../parts/Wizard.tsx'
-import { go, PATHS } from '../route.tsx'
+import { go, isAt, PATHS } from '../route.tsx'
 import { useShared } from '../shared.ts'
 import { dropDraft, readDraft, writeDraft } from '../stored.ts'
 
@@ -51,7 +51,7 @@ const NeedsAccounts = () => (
 function NewWizard({ accounts, setups, refresh }: { accounts: Account[]; setups: Setup[]; refresh: () => void }) {
   const { say } = useShared()
   const action = useAction()
-  const [draft, setDraft] = useState<Draft>(readDraft)
+  const [draft, setDraft] = useState<Draft>(() => withoutGone(readDraft(), accounts))
   const change = (next: Draft) => {
     setDraft(next)
     writeDraft(next)
@@ -78,7 +78,7 @@ function NewWizard({ accounts, setups, refresh }: { accounts: Account[]; setups:
       return
     }
     const { setup, isStarted } = outcome.value
-    go(`${PATHS.setup(setup.id)}${isStarted ? '' : NOT_STARTED}`, 'replace')
+    if (isAt(PATHS.newSetup)) go(`${PATHS.setup(setup.id)}${isStarted ? '' : NOT_STARTED}`, 'replace')
   }
 
   return (

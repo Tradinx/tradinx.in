@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { get } from '../api/client.ts'
 import { NOT_FOUND } from '../api/session.ts'
 import type { Alert, SetupDetail, SetupState, TurnedOff } from '../api/types.ts'
@@ -23,7 +23,7 @@ const paceOf = (setup: SetupDetail | null): number => (setup?.state === 'on' ? L
 
 export function Detail({ id }: { id: string }) {
   const live = useLive(id, (signal) => get<SetupDetail>(`/setups/${encodeURIComponent(id)}`, signal), paceOf)
-  const { accounts, alerts } = useShared()
+  const { accounts, alerts, me } = useShared()
   if (live.failure?.status === NOT_FOUND) return <Page title="Not there"><NotThere what="This setup" /></Page>
   return (
     <Page title={live.value?.name ?? 'Setup'}>
@@ -31,7 +31,7 @@ export function Detail({ id }: { id: string }) {
         {(setup) => (
           <>
             <p className="crumb"><Link to={PATHS.overview}>Overview</Link> / {setup.name}</p>
-            <SetupPage setup={setup} refresh={live.refresh} old={<OldValues lives={[live, alerts]} />} />
+            <SetupPage setup={setup} refresh={live.refresh} old={<OldValues lives={[live, alerts, me]} />} />
           </>
         )}
       </Loaded>
@@ -48,6 +48,9 @@ const belongsTo = (setup: SetupDetail) => (alert: Alert): boolean => {
 function SetupPage({ setup, refresh, old }: { setup: SetupDetail; refresh: () => void; old: ReactNode }) {
   const [turnedOff, setTurnedOff] = useState<TurnedOff | null>(null)
   const controls = useSetupControls(setup, { onChanged: refresh, onTurnedOff: setTurnedOff })
+  useEffect(() => {
+    if (setup.state === 'on' || setup.state === 'paused') setTurnedOff(null)
+  }, [setup.state])
   const { query } = usePlace()
   const isReadable = setup.state !== 'unreadable'
   // Its start was refused before it began, so the service keeps no reason.

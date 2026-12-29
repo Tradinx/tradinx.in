@@ -46,6 +46,12 @@ test('a new follower gets the limits that all others have', () => {
   expect(withFollower(low, 'dhan', false).followers).toHaveLength(3)
 })
 
+test('a follower that was saved comes back as it was', () => {
+  const draft = draftOf(mainSetup('2026-12-24'), rules)
+  const out = withFollower(draft, 'upstox', false, draft.followers)
+  expect(withFollower(out, 'upstox', true, draft.followers).followers.at(-1)).toEqual(draft.followers[1])
+})
+
 test('why an account cannot lead', () => {
   expect(whyNotLead(account('kotak'), setups)).toBeNull()
   expect(whyNotLead(account('angel'), setups)).toBe('Log in at the broker first')

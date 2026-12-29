@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef } from 'react'
 import { go, usePlace } from '../route.tsx'
+import { once } from './once.ts'
 import { FollowersStep, isStepDone, LeadStep, LimitsStep, ReviewStep, SizeStep, STEP_NAMES, type StepProps } from './steps.tsx'
 
 const VIEWS = [LeadStep, FollowersStep, SizeStep, LimitsStep, ReviewStep]
@@ -58,8 +59,8 @@ export function Wizard({ title, first, finish, notes, ...props }: WizardProps) {
         <div className="row end">
           <button type="button" className="btn" disabled={step === 0} onClick={() => setStep(step - 1)}>Back</button>
           {step === LAST
-            ? <button type="button" className={`btn ${finish.tone}`} disabled={!isDone || finish.isDisabled} onClick={finish.onClick}>{finish.text}</button>
-            : <button type="button" className="btn solid" disabled={!isDone} onClick={() => setStep(step + 1)}>Continue</button>}
+            ? <button type="button" className={`btn ${finish.tone}`} disabled={!isDone || finish.isDisabled} onClick={once(finish.onClick)}>{finish.text}</button>
+            : <button type="button" className="btn solid" disabled={!isDone} onClick={once(() => setStep(step + 1))}>Continue</button>}
         </div>
       </section>
     </>

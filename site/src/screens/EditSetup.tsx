@@ -13,7 +13,7 @@ import { Page } from '../parts/Page.tsx'
 import { heldBack, Problem } from '../parts/questions.tsx'
 import { UnitList } from '../parts/units.tsx'
 import { Wizard } from '../parts/Wizard.tsx'
-import { go, Link, PATHS } from '../route.tsx'
+import { go, isAt, Link, PATHS } from '../route.tsx'
 import { useShared } from '../shared.ts'
 import { readLimits } from '../stored.ts'
 
@@ -54,7 +54,8 @@ type EditProps = { setup: SetupDetail; accounts: Account[]; setups: Setup[]; ref
 function EditWizard({ setup, accounts, setups, refresh, onReload }: EditProps) {
   const { say } = useShared()
   const action = useAction()
-  const [draft, setDraft] = useState<Draft>(() => draftOf(setup, startingRules(readLimits())))
+  const [saved] = useState<Draft>(() => draftOf(setup, startingRules(readLimits())))
+  const [draft, setDraft] = useState(saved)
   const { version, isChanged, isHere } = useVersion(setup, action.failure)
   const held = heldBack(action.failure ?? undefined)
 
@@ -66,11 +67,11 @@ function EditWizard({ setup, accounts, setups, refresh, onReload }: EditProps) {
       return
     }
     say('Saved. Changes count from the next entry.')
-    go(PATHS.setup(setup.id), 'replace')
+    if (isAt(PATHS.editSetup(setup.id))) go(PATHS.setup(setup.id), 'replace')
   }
 
   return (
-    <Wizard title={`Edit ${setup.name}`} first={FOLLOWERS_STEP} own={setup.id} draft={draft} setDraft={setDraft} accounts={accounts} setups={setups} suggestedName={setup.name}
+    <Wizard title={`Edit ${setup.name}`} first={FOLLOWERS_STEP} own={setup.id} saved={saved.followers} draft={draft} setDraft={setDraft} accounts={accounts} setups={setups} suggestedName={setup.name}
       finish={{ text: 'Save', tone: 'accent', isDisabled: action.isBusy || isChanged, onClick: save }}
       notes={(
         <>

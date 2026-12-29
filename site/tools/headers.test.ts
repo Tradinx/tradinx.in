@@ -7,6 +7,7 @@ const file = readFileSync('public/_headers', 'utf8')
 test('the page may load nothing from other hosts and nothing that is written into it', () => {
   const policy = headersOf(file, '/overview')['Content-Security-Policy']
   expect(policy).toContain("default-src 'none'")
+  expect(policy).toContain("frame-ancestors 'none'")
   expect(policy).not.toMatch(/unsafe|https?:|\*|data:/)
 })
 

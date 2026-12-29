@@ -1,10 +1,7 @@
-import { get } from './api/client.ts'
-import type { Copy, CopyPage, Setup } from './api/types.ts'
+import type { Copy, Setup } from './api/types.ts'
 import { add } from './decimal.ts'
-import { indiaDay } from './format.ts'
 import { isMissed } from './words.ts'
 
-export type Day = { setups: Setup[]; pnl: Pnl; copies: CopyPage }
 /** Null: not known. */
 export type Pnl = { total: string | null; pricesAt: string | null; notKnownIn: number }
 
@@ -20,14 +17,6 @@ export function dayPnl(setups: Setup[]): Pnl {
     pricesAt: times.reduce<string | null>((a, b) => (a !== null && Date.parse(a) <= Date.parse(b) ? a : b), null),
     notKnownIn: results.filter((row) => row === null).length,
   }
-}
-
-export async function askDay(signal: AbortSignal): Promise<Day> {
-  const [setups, copies] = await Promise.all([
-    get<Setup[]>('/setups', signal),
-    get<CopyPage>(`/copies?day=${indiaDay(Date.now())}`, signal),
-  ])
-  return { setups, copies, pnl: dayPnl(setups) }
 }
 
 export type Counts = { copied: number; missed: number; notKnown: number; slowestMs: number | null }

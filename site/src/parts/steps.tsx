@@ -18,6 +18,8 @@ export type StepProps = {
   setups: Pick<Setup, 'id' | 'name'>[]
   /** The setup that is changed. Null for a new one. */
   own: string | null
+  /** Its followers as they were when the form began. */
+  saved?: FollowerDraft[]
   /** Used when nobody has typed a name. */
   suggestedName: string
 }
@@ -70,7 +72,7 @@ export function LeadStep({ draft, setDraft, accounts, setups, own }: StepProps) 
   )
 }
 
-export function FollowersStep({ draft, setDraft, accounts, setups, own }: StepProps) {
+export function FollowersStep({ draft, setDraft, accounts, setups, own, saved }: StepProps) {
   const { me } = useShared()
   const why = (account: Account) => whyNotFollower(account, setups, own)
   const isIn = (id: string) => draft.followers.some((row) => row.account === id)
@@ -81,7 +83,7 @@ export function FollowersStep({ draft, setDraft, accounts, setups, own }: StepPr
       <div className="choices">
         {usableFirst(accounts, why).filter((account) => account.id !== draft.lead).map((account) => (
           <Choice key={account.id} kind="checkbox" account={account} isChosen={isIn(account.id)} why={why(account)}
-            note={account.isPaper ? 'No real money' : 'Ready'} onChange={(isOn) => setDraft(withFollower(draft, account.id, isOn))} />
+            note={account.isPaper ? 'No real money' : 'Ready'} onChange={(isOn) => setDraft(withFollower(draft, account.id, isOn, saved))} />
         ))}
       </div>
     </>
@@ -156,7 +158,7 @@ const kindWords = (rules: Rules): string => `${names(SEGMENTS, rules.segments)}.
 const limitWords = (rules: Rules): string =>
   `${lotsText(rules.maxLots)} open, ${wholeRupees(rules.dailyLoss)} daily loss, ${rules.maxDelaySecs} seconds late, ${rules.maxGapPct}% price move`
 
-function MoneyNotice({ draft, accounts }: Pick<StepProps, 'draft' | 'accounts'>) {
+export function MoneyNotice({ draft, accounts }: Pick<StepProps, 'draft' | 'accounts'>) {
   const isPaper = (id: string | null) => accounts.find((row) => row.id === id)?.isPaper === true
   if (draft.followers.every((row) => isPaper(row.account))) {
     return <p className="notice ok-note"><span><b>No real orders.</b> Every follower is a paper account.</span></p>

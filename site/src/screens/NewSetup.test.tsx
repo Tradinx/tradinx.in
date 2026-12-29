@@ -1,6 +1,8 @@
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
 import { expect, test } from 'vitest'
+import { emptyDraft, START_SIZE, STARTING_LIMITS, startingRules } from '../draft.ts'
+import { writeDraft } from '../stored.ts'
 import { goBack, openPage, press } from '../testing/page.tsx'
 import { asked } from '../testing/world.ts'
 
@@ -21,7 +23,7 @@ test('from the lead to a setup that is turning on', async () => {
   await screen.findByRole('heading', { name: 'Which account do you trade in?' })
   expect(await isDisabled('Continue')).toBe(true)
   await toSizes(user)
-  const [first] = screen.getAllByRole('spinbutton', { name: 'Times the lead' })
+  const [first] = screen.getAllByRole('textbox', { name: 'Times the lead' })
   await user.clear(first!)
   expect(await isDisabled('Continue')).toBe(true)
   await user.type(first!, '0.5')
@@ -36,6 +38,7 @@ test('from the lead to a setup that is turning on', async () => {
   await user.dblClick(await screen.findByRole('button', { name: 'Turn on copying' }))
   await screen.findByRole('heading', { level: 1, name: 'Morning' })
   expect(asked(world, 'POST')).toEqual(['POST /setups', 'POST /setups/s3/on'])
+  expect(world.requests.find((row) => row.path === '/setups/s3/on')?.body).toEqual({ leaveOpen: false })
   expect(world.requests.find((row) => row.path === '/setups' && row.method === 'POST')?.body).toMatchObject({
     name: 'Morning', lead: 'kotak',
     followers: [
@@ -105,4 +108,43 @@ test('a setup that was made but not turned on says so', async () => {
 test('without accounts it says what is needed', async () => {
   openPage('/new-setup', 'empty')
   await screen.findByRole('heading', { name: 'You need two accounts' })
+})
+
+test('a double click on Continue does not turn on copying unseen', async () => {
+  const { world, user } = openPage('/new-setup')
+  await toSizes(user)
+  await press(user, 'Continue')
+  await screen.findByRole('heading', { name: 'When should copying hold back?' })
+  await user.dblClick(await screen.findByRole('button', { name: 'Continue' }))
+  await screen.findByRole('heading', { name: 'Check and turn on' })
+  await act(() => new Promise((done) => setTimeout(done, 50)))
+  expect(asked(world, 'POST')).toEqual([])
+})
+
+test('wrong limits do not go on', async () => {
+  const { user } = openPage('/new-setup')
+  await toSizes(user)
+  await press(user, 'Continue')
+  await user.clear(await screen.findByRole('textbox', { name: /Daily loss stop/ }))
+  await screen.findByText('A number above 0')
+  expect(await isDisabled('Continue')).toBe(true)
+})
+
+test('practice trades that become real ones are named', async () => {
+  const { user } = openPage('/new-setup')
+  await choose(user, 'radio', /practice 4/)
+  await press(user, 'Continue')
+  await choose(user, 'checkbox', /Dhan 5560/)
+  for (const _ of [1, 2, 3]) await press(user, 'Continue')
+  await screen.findByText('This places real orders.')
+  screen.getByText(/Your practice trades in the lead become real trades/)
+})
+
+test('an account that is gone does not hold up a draft that was kept', async () => {
+  const { user } = openPage('/new-setup', 'normal', () => writeDraft({
+    ...emptyDraft(STARTING_LIMITS), lead: 'kotak', followers: ['gone', 'dhan2'].map((account) => ({ account, size: START_SIZE, rules: startingRules(STARTING_LIMITS) })),
+  }))
+  await press(user, 'Continue')
+  await screen.findByRole('heading', { name: 'Which accounts should copy it?' })
+  expect(await isDisabled('Continue')).toBe(false)
 })

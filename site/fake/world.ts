@@ -34,6 +34,7 @@ export type Settings = {
   holds: number
   /** Turning off finds an entry order that has left already. */
   entryMayFill: boolean
+  exitMayBeOut: boolean
 }
 
 const PAGE = 100
@@ -43,7 +44,7 @@ export class World {
   readonly now: () => number
   /** Every request that has arrived, for tests. */
   requests: Request[] = []
-  settings: Settings = { workMs: 1500, fillMs: 1200, startError: null, alertError: null, holds: 60, entryMayFill: false }
+  settings: Settings = { workMs: 1500, fillMs: 1200, startError: null, alertError: null, holds: 60, entryMayFill: false, exitMayBeOut: false }
   #state: State
   #dues: { at: number; change: (state: State) => Partial<State> }[] = []
 

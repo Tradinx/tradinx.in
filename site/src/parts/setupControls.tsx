@@ -1,10 +1,11 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import { send } from '../api/client.ts'
 import type { Deleted, OpenUnits, Setup, TurnedOff } from '../api/types.ts'
 import { useAction } from '../api/useAction.ts'
 import { useShared } from '../shared.ts'
-import { heldBack, OpenQuestion, Problem } from './questions.tsx'
-import { mayBeOpen, openIn, UnitList } from './units.tsx'
+import { once } from './once.ts'
+import { OpenQuestion, Problem } from './questions.tsx'
+import { areSameUnits, mayBeOpen, type Open, openIn, UnitList } from './units.tsx'
 
 type Asking = { about: 'on' | 'off' | 'delete'; named: OpenUnits[] | null }
 
@@ -35,6 +36,23 @@ function useStartedNote({ state }: Setup): void {
   }, [state, say])
 }
 
+/** What the last start was refused for, named by TradinX itself. */
+const heldAtStart = ({ start }: Setup): OpenUnits[] | null =>
+  start?.state === 'failed' && start.error.reason === 'holdsCopied' ? (start.error.units ?? []) : null
+
+/** A start is refused only after it has begun. When TradinX names exactly what the user agreed to, `onAgreed` goes on once. */
+function useAgreedStart(setup: Setup, onAgreed: () => void): RefObject<Open | null> {
+  const agreed = useRef<Open | null>(null)
+  useEffect(() => {
+    const named = heldAtStart(setup)
+    if (named === null || agreed.current === null) return
+    const { units } = agreed.current
+    agreed.current = null
+    if (units.length > 0 && areSameUnits(units, named)) onAgreed()
+  })
+  return agreed
+}
+
 /** All that can be done with a setup as a whole, the same on Overview and on its own page. */
 export function useSetupControls(setup: Setup, { onChanged, onTurnedOff, onDeleted }: Callbacks): SetupControls {
   const { say } = useShared()
@@ -49,17 +67,18 @@ export function useSetupControls(setup: Setup, { onChanged, onTurnedOff, onDelet
     if (outcome && !outcome.failure) say(text)
     onChanged()
   }
+  const start = (leaveOpen: boolean) => send('POST', `${path}/on`, { leaveOpen })
+  const agreed = useAgreedStart(setup, () => {
+    void action.run(() => start(true)).then(onChanged)
+  })
   const turnOn = async () => {
-    if (mayBeOpen(open)) {
-      setAsking({ about: 'on', named: null })
+    agreed.current = null
+    const named = heldAtStart(setup)
+    if (named || mayBeOpen(open)) {
+      setAsking({ about: 'on', named })
       return
     }
-    const outcome = await action.run(() => send('POST', `${path}/on`, { leaveOpen: false }))
-    const named = heldBack(outcome?.failure)
-    if (named) {
-      action.forget()
-      setAsking({ about: 'on', named })
-    }
+    await action.run(() => start(false))
     onChanged()
   }
   const ask = (about: Asking['about']) => () => {
@@ -69,7 +88,7 @@ export function useSetupControls(setup: Setup, { onChanged, onTurnedOff, onDelet
   }
 
   const button = (text: string, onClick: () => void, tone = '') => (
-    <button type="button" className={`btn ${tone}`} aria-label={`${text} ${setup.name}`} disabled={action.isBusy} onClick={onClick}>{text}</button>
+    <button type="button" className={`btn ${tone}`} aria-label={`${text} ${setup.name}`} disabled={action.isBusy} onClick={once(onClick)}>{text}</button>
   )
   const next = (tone?: string): ReactNode => {
     if (isStarting(setup)) return null
@@ -90,7 +109,8 @@ export function useSetupControls(setup: Setup, { onChanged, onTurnedOff, onDelet
     on: (named) => (
       <OpenQuestion title={named || open.units.length > 0 ? 'Copied trades are still open' : 'Copied trades may still be open'} yes="Turn on anyway" open={open} named={named}
         about="Still open, copied before:"
-        send={(leaveOpen) => send('POST', `${path}/on`, { leaveOpen })} onDone={() => finish()} onClose={close}>
+        send={start}
+        onDone={(_, about) => finish(() => { agreed.current = named ? null : about })} onClose={close}>
         <p>If you turn this on, TradinX starts anew and will not exit these units. You would have to close them yourself.</p>
       </OpenQuestion>
     ),
@@ -133,7 +153,7 @@ function StartNote({ setup, onAnyway }: { setup: Setup; onAnyway: (named: OpenUn
     return <p className="notice" role="status"><span><b>Turning on.</b> This can take up to two minutes. It goes on when you close this page. Nothing is copied yet.</span></p>
   }
   const { error } = setup.start
-  const named = error.reason === 'holdsCopied' ? (error.units ?? []) : null
+  const named = heldAtStart(setup)
   return (
     <div className="notice bad">
       <div>

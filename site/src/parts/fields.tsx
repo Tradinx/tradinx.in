@@ -7,18 +7,18 @@ type NumberFieldProps = {
   label: string
   value: string
   onChange: (value: string) => void
-  step: string
   unit?: string
   error?: string | undefined
 }
 
-/** Browsers give `.5` as it was typed. The API wants `0.5`. */
+/** The API wants `0.5` for `.5`. */
 const whole = (text: string): string => (text.startsWith('.') ? `0${text}` : text)
 
-export function NumberField({ label, value, onChange, step, unit, error }: NumberFieldProps) {
+export function NumberField({ label, value, onChange, unit, error }: NumberFieldProps) {
   const id = useId()
+  // Not of the type number: the mouse wheel would change it unseen.
   const input = (
-    <input type="number" id={id} min="0" step={step} value={value} aria-invalid={error !== undefined}
+    <input type="text" inputMode="decimal" id={id} value={value} aria-invalid={error !== undefined}
       aria-describedby={error && `${id}-error`} onChange={(event) => onChange(whole(event.target.value))} />
   )
   return (
@@ -30,11 +30,11 @@ export function NumberField({ label, value, onChange, step, unit, error }: Numbe
   )
 }
 
-const LIMITS: [name: LimitName, label: string, unit: string, step: string][] = [
-  ['maxLots', 'Max open lots', 'lots', '1'],
-  ['dailyLoss', 'Daily loss stop', '₹', '500'],
-  ['maxDelaySecs', 'Skip entry if later than', 'seconds', '1'],
-  ['maxGapPct', 'Skip entry if price moved over', '%', '0.1'],
+const LIMITS: [name: LimitName, label: string, unit: string][] = [
+  ['maxLots', 'Max open lots', 'lots'],
+  ['dailyLoss', 'Daily loss stop', '₹'],
+  ['maxDelaySecs', 'Skip entry if later than', 'seconds'],
+  ['maxGapPct', 'Skip entry if price moved over', '%'],
 ]
 
 type FieldsProps<T> = { value: T; onChange: (value: T) => void }
@@ -43,8 +43,8 @@ export function LimitFields<T extends Limits>({ value, onChange }: FieldsProps<T
   const errors = limitErrors(value)
   return (
     <div className="limits">
-      {LIMITS.map(([name, label, unit, step]) => (
-        <NumberField key={name} label={label} unit={unit} step={step} value={value[name]} error={errors[name]}
+      {LIMITS.map(([name, label, unit]) => (
+        <NumberField key={name} label={label} unit={unit} value={value[name]} error={errors[name]}
           onChange={(text) => onChange({ ...value, [name]: text })} />
       ))}
     </div>
@@ -94,7 +94,7 @@ export function SizeFields({ value, onChange }: FieldsProps<SizeDraft>) {
           <option value="fixedLots">Fixed lots</option>
         </select>
       </div>
-      <NumberField label={isFixed ? 'Lots' : 'Times the lead'} step={isFixed ? '1' : '0.1'} value={value.amount}
+      <NumberField label={isFixed ? 'Lots' : 'Times the lead'} value={value.amount}
         error={isSizeOk(value) ? undefined : error} onChange={(amount) => onChange({ ...value, amount })} />
     </>
   )

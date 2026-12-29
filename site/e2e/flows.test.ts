@@ -84,3 +84,36 @@ test('without an answer the page keeps what it knew and says how old it is', asy
   await site.order({ isAway: false })
   await expect(page.getByText('TradinX does not answer.')).toHaveCount(0, { timeout: 10_000 })
 })
+
+test('Escape during a change does not hide a refusal', async ({ page, site }) => {
+  await site.order({ scene: 'problems', settings: { alertError: 'doesNotFit' } })
+  await page.goto('/overview')
+  await page.route('**/exit', async (route) => {
+    await new Promise((done) => setTimeout(done, 800))
+    await route.continue()
+  })
+  await page.getByRole('button', { name: 'Exit now' }).click()
+  const question = page.getByRole('dialog', { name: 'Exit now?' })
+  await question.getByRole('button', { name: 'Exit now' }).click()
+  for (const _ of [1, 2, 3]) await page.keyboard.press('Escape')
+  await expect(question.getByText(/holds 60 units/)).toBeVisible()
+})
+
+test('a slow double click on Pause pauses', async ({ page, site }) => {
+  await site.order({ scene: 'normal' })
+  await page.goto('/setups/main')
+  await page.getByRole('button', { name: 'Pause Dhan 1190' }).dblclick({ delay: 100 })
+  await expect(page.getByRole('button', { name: 'Resume Dhan 1190' })).toBeVisible()
+  await page.waitForTimeout(500)
+  await expect(page.getByRole('button', { name: 'Resume Dhan 1190' })).toBeVisible()
+})
+
+test('the wheel does not change a number', async ({ page, site }) => {
+  await site.order({ scene: 'normal' })
+  await page.goto('/setups/main/followers/dhan')
+  const lots = page.getByLabel('Max open lots')
+  await lots.click()
+  await page.mouse.wheel(0, 200)
+  await page.waitForTimeout(200)
+  await expect(lots).toHaveValue('20')
+})
