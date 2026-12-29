@@ -29,6 +29,7 @@ mod logs;
 #[path = "../store/mongo.rs"]
 mod mongo;
 mod paper;
+mod record;
 mod stops;
 mod turning;
 mod unreadable;

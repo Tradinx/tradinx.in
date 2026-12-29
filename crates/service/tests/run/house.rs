@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tradinx::alerts::{AlertKind, SavedAlert};
+use tradinx::record::Recorder;
 use tradinx::run::{Deleted, Notice, Runner, RunnerParts, Timings, TurnOnError, TurnedOn};
 use tradinx::store::Store;
 use tradinx_cirrus::{http_client, Cirrus, FeedTimings, Timeouts};
@@ -147,6 +148,7 @@ pub struct House {
     pub world: World,
     pub timings: Timings,
     pub paper_only: bool,
+    pub recorder: Option<Arc<Recorder>>,
 }
 
 impl House {
@@ -170,6 +172,7 @@ impl House {
             world,
             timings: Timings::default(),
             paper_only: false,
+            recorder: None,
         }
     }
 
@@ -251,6 +254,7 @@ impl House {
             self.fake().url(),
         );
         let (timings, paper_only) = (self.timings, self.paper_only);
+        let recorder = self.recorder.clone();
         // What it uses belongs to its own threads too.
         let runner = runtime.spawn(async move {
             let clock = db.clock.clone();
@@ -266,6 +270,7 @@ impl House {
                 own_app: "client-1".into(),
                 timings,
                 paper_only,
+                recorder,
                 notices: tell,
             })
         });

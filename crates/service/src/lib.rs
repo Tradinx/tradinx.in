@@ -10,6 +10,7 @@ mod india;
 pub mod login;
 mod open;
 mod random;
+pub mod record;
 pub mod run;
 #[cfg(test)]
 mod samples;

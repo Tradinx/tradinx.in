@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio_util::sync::{CancellationToken, DropGuard};
-use tradinx_cirrus::{open_feed_with, AccountView, FeedEvent, FeedTimings, OrderData};
+use tradinx_cirrus::{open_feed_heard, AccountView, FeedEvent, FeedTimings, OrderData};
 use tradinx_core::{AccountId, InstrumentId, PositionKey};
 use url::Url;
 
@@ -22,6 +22,7 @@ use super::feed::Set;
 use super::rows::OrderRows;
 use super::turning::Turning;
 use super::Request;
+use crate::record::Recorder;
 use crate::store::StoreError;
 
 /// Where the feed comes from.
@@ -29,6 +30,7 @@ use crate::store::StoreError;
 pub struct Source {
     pub url: Url,
     pub timings: FeedTimings,
+    pub recorder: Option<Arc<Recorder>>,
 }
 
 /// What other tasks tell the loop.
@@ -189,7 +191,10 @@ impl UserLoop {
             user: self.ctx.user.clone(),
         };
         let (url, stop) = (self.source.url.clone(), self.stop.child_token());
-        self.feed = Some(open_feed_with(url, tokens, stop, self.source.timings));
+        let recorder = self.source.recorder.as_ref();
+        let listener = recorder.map(|recorder| recorder.listener(&self.ctx.user));
+        let feed = open_feed_heard(url, tokens, stop, self.source.timings, listener);
+        self.feed = Some(feed);
     }
 
     async fn on_report(&mut self, report: Report) -> Result<(), StoreError> {

@@ -21,6 +21,7 @@ use super::user::{
 use super::{Gate, Notice, Parts, Timings};
 use crate::clock::Clock;
 use crate::random::new_secret;
+use crate::record::Recorder;
 use crate::store::{Lease, Store, StoreError, LEASE_LOST_AFTER, LEASE_RENEW_EVERY};
 use crate::tokens::Tokens;
 
@@ -43,6 +44,8 @@ pub struct RunnerParts {
     pub timings: Timings,
     /// Entries go to paper accounts only.
     pub paper_only: bool,
+    /// Writes the messages of the feed down, if somebody does.
+    pub recorder: Option<Arc<Recorder>>,
     pub notices: mpsc::UnboundedSender<Notice>,
 }
 
@@ -246,6 +249,7 @@ impl Runner {
         Source {
             url: self.parts.feed_url.clone(),
             timings: self.parts.feed_timings,
+            recorder: self.parts.recorder.clone(),
         }
     }
 
