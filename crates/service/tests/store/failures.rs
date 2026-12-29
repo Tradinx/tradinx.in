@@ -13,7 +13,7 @@ use crate::samples::{
 };
 
 /// MongoDB did the work, but the other servers did not confirm it in time.
-fn not_confirmed() -> Document {
+pub fn not_confirmed() -> Document {
     doc! { "writeConcernError": { "code": 64, "errmsg": "waiting timed out" } }
 }
 

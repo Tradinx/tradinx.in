@@ -8,7 +8,7 @@ use crate::copies::with_copies;
 use crate::mongo::TestDb;
 use crate::samples::*;
 
-fn alert(kind: AlertKind) -> Alert {
+pub fn alert(kind: AlertKind) -> Alert {
     Alert {
         kind,
         setup_id: Some("S1".into()),

@@ -5,6 +5,7 @@ mod books;
 mod copies;
 mod days;
 mod deleting;
+mod done;
 mod failures;
 mod lease;
 mod mongo;

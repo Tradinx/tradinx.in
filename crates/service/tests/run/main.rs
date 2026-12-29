@@ -18,6 +18,7 @@ mod deleted_days;
 mod deleting;
 mod differing;
 mod done;
+mod done_compared;
 mod exit_now;
 mod failing;
 mod feed;

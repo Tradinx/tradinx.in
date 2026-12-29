@@ -211,6 +211,30 @@ async fn exits_are_written_off_with_the_book_or_not_at_all() {
     }
 }
 
+/// What it does later is told and changes no book, also after units were found gone.
+#[tokio::test]
+async fn an_exit_that_the_user_has_said_is_done_is_not_written_off() {
+    let (db, lease, book, copies) = with_copies("open_off_done").await;
+    let lost = in_state(&db, &lease, &copies[0], CopyState::Unknown).await;
+    let done = Copy {
+        is_left_behind: true,
+        ..lost.clone()
+    };
+    let change = db.store.save_copy(&lease, USER, &lost, &done, None);
+    change.await.unwrap();
+    let after = Copy {
+        state: CopyState::Skipped,
+        ..copies[1].clone()
+    };
+    let change = CopyChange {
+        book: Some(&book),
+        is_write_off: true,
+        ..CopyChange::new(&copies[1], &after)
+    };
+    db.store.save_change(&lease, USER, &change).await.unwrap();
+    assert_eq!(saved(&db, &done).await, done);
+}
+
 /// The alerts about an exit of an earlier book need to know what it was for.
 #[tokio::test]
 async fn an_exit_of_an_earlier_book_is_not_written_off_with_this_one() {
@@ -262,7 +286,8 @@ async fn others_change_with_an_exit_or_nothing_does() {
     }
 }
 
-/// Those that found units gone, and those of an earlier book.
+/// Those that found units gone, those that the user has said are done, and those of an
+/// earlier book.
 #[tokio::test]
 async fn exits_whose_units_are_in_no_book_are_found() {
     let (db, lease, book, copies) = with_copies("open_bookless").await;
@@ -278,17 +303,24 @@ async fn exits_whose_units_are_in_no_book_are_found() {
     let (this, none) = (copies[0].id.clone(), Vec::<String>::new());
     assert_eq!(found(of("X"), now()).await, none, "the book has them");
 
+    let usual = as_exit(&copies[0]);
     let gone = Copy {
         found_gone: 5,
-        ..as_exit(&copies[0])
+        ..usual.clone()
     };
-    let saved = store.save_copy(&lease, USER, &copies[0], &gone, None);
-    saved.await.unwrap();
-    assert_eq!(found(of("X"), now()).await, std::slice::from_ref(&this));
-    let usual = as_exit(&copies[0]);
-    let saved = store.save_copy(&lease, USER, &gone, &usual, None);
-    saved.await.unwrap();
-    assert_eq!(found(of("X"), now()).await, none);
+    let done = Copy {
+        is_left_behind: true,
+        ..usual.clone()
+    };
+    let mut before = copies[0].clone();
+    for bookless in [gone, done] {
+        for (after, is_found) in [(&bookless, true), (&usual, false)] {
+            let saved = store.save_copy(&lease, USER, &before, after, None);
+            saved.await.unwrap();
+            assert_eq!(found(of("X"), now()).await.len() == 1, is_found);
+            before = after.clone();
+        }
+    }
     let (setup, new) = (running(), with_order(&empty_book("S1"), 10));
     let begun = store.create_book(&lease, USER, &setup, Some(book.version), &new);
     begun.await.unwrap();
