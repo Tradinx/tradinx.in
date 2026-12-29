@@ -12,14 +12,14 @@ use crate::house::*;
 use crate::unreadable::{is_marked_as_done, until_open};
 use crate::world::{DAY, USER};
 
-const BACK: &str = "Cirrus accepts the login again";
+pub const BACK: &str = "Cirrus accepts the login again";
 
-async fn remove(house: &House) {
+pub async fn remove(house: &House) {
     house.fake().script(Behaviour::RevokeAccess);
     until_text(house, "does not accept the login any more").await;
 }
 
-async fn until_text(house: &House, part: &str) -> String {
+pub async fn until_text(house: &House, part: &str) -> String {
     let text = || async {
         let alert = house.alert(AlertKind::AccessRemoved).await;
         alert.map_or(String::new(), |row| row.alert.text)

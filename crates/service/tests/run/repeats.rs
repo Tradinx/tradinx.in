@@ -5,20 +5,21 @@ use tradinx::alerts::AlertKind;
 use tradinx_core::{Copy, CopyState, FollowerState, Setup, SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
+use crate::access_back::until_text;
 use crate::house::*;
 use crate::unreadable::until_open;
 use crate::world::USER;
 
 /// Longer than an exit without an answer is looked for.
-const GIVEN_UP: u64 = 6 * 60;
+pub const GIVEN_UP: u64 = 6 * 60;
 
-fn no_answer(times: u32) -> Behaviour {
+pub fn no_answer(times: u32) -> Behaviour {
     let code = "broker_outcome_unknown";
     Behaviour::RefuseTimes { code, times }
 }
 
 /// The lead has sold, and the exit has reached Cirrus.
-async fn asked_once(name: &str, lost: Behaviour) -> (House, Service) {
+pub async fn asked_once(name: &str, lost: Behaviour) -> (House, Service) {
     let (house, service) = House::holding(name, &["F1"], 75).await;
     house.lead_of("F1", INSTRUMENT, Side::Buy, 75);
     house.looked_at().await;
@@ -32,19 +33,19 @@ async fn asked_once(name: &str, lost: Behaviour) -> (House, Service) {
 }
 
 /// The connection is lost right after that, for so long that the user is told.
-async fn then_cut_off(name: &str, lost: Behaviour) -> (House, Service) {
+pub async fn then_cut_off(name: &str, lost: Behaviour) -> (House, Service) {
     let (house, service) = asked_once(name, lost).await;
     house.cut_off().await;
     until_open(&house, AlertKind::FeedLost, true).await;
     (house, service)
 }
 
-async fn turn_off(house: &House) {
+pub async fn turn_off(house: &House) {
     let off = |setup: &mut Setup| setup.state = SetupState::Off;
     house.change_setup(off).await;
 }
 
-fn sell_by_hand(house: &House) {
+pub fn sell_by_hand(house: &House) {
     house.lead_of("F1", INSTRUMENT, Side::Sell, 75);
 }
 
@@ -164,9 +165,8 @@ async fn an_exit_is_not_asked_for_again_after_the_next_login() {
 
     nothing_was_sold_twice(&house, sends, AlertKind::UnknownResult).await;
     // The alert about the access is about the same units, and they may be gone.
-    let text = house.until_alert(AlertKind::AccessRemoved).await.alert.text;
     let doubt = "75 units of I1 in account F1, of which 75 may have been exited already";
-    assert!(text.contains(doubt), "{text}");
+    let text = until_text(&house, doubt).await;
     assert!(
         text.contains("look first how many are still there"),
         "{text}"
