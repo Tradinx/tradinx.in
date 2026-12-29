@@ -2,38 +2,9 @@
 
 use tradinx_core::{AccountId, Copy, PositionKey, Side};
 
+use super::words::{off_first, Words, SOLD};
 use super::{is_from_before, Cause};
 use crate::alerts::{Alert, AlertKind};
-
-/// TradinX does not see what is exited by hand, so only this ends the alert.
-const MARK: &str = "Mark this as done once you have exited them.";
-/// For every text that names units which an earlier alert can have named: nobody
-/// but the user knows that they are the same ones.
-pub const EXITED: &str = "If you have exited them yourself already, only mark this as done.";
-/// The alert before can have named fewer of them.
-pub const EXITED_SOME: &str = "If you have exited some of them, exit only the others.";
-
-/// Why nothing may be exited by hand in a setup that is on.
-pub const UNSEEN: &str = "this service does not see what you exit, and would otherwise exit as \
-                          many again later, also units of your own.";
-
-/// For every text after which a user may exit units by hand. `which` setups, with
-/// "is" or "are". Turning a setup on again begins a new book, and its alert names
-/// what the old one still had.
-pub fn off_first(which: &str) -> String {
-    format!("make sure first that {which} turned off: {UNSEEN}")
-}
-
-/// An order from before can still be open at the broker, and it would exit as many
-/// again.
-pub const CANCEL_AND_EXIT: &str =
-    "If you do not want them, first cancel every open order for them in \
-                            your broker's app, and then exit them there.";
-
-/// For units that nothing exits any more.
-fn only_by_the_user() -> String {
-    format!("{EXITED} {EXITED_SOME} {CANCEL_AND_EXIT} {MARK}")
-}
 
 /// `units` of the instrument in the account. With a sign they are sold ones.
 pub fn units_at(account: &AccountId, key: &PositionKey, units: i64) -> String {
@@ -50,9 +21,6 @@ pub fn units_at(account: &AccountId, key: &PositionKey, units: i64) -> String {
     )
 }
 
-/// After the number of units of a short position.
-pub const SOLD: &str = " (sold, to be bought back)";
-
 /// Units that nothing closes.
 #[derive(Clone, Copy)]
 pub(super) struct Left {
@@ -67,8 +35,18 @@ pub struct Place<'a> {
     pub setup_id: &'a str,
     pub account: &'a AccountId,
     pub key: &'a PositionKey,
+    /// True for a short position.
+    pub is_sold: bool,
     /// False when the account gets no exits any more.
     pub is_copying: bool,
+}
+
+/// Units with the sign of their side.
+fn signed(units: i64, is_sold: bool) -> i64 {
+    match is_sold {
+        true => -units,
+        false => units,
+    }
 }
 
 impl Place<'_> {
@@ -80,8 +58,13 @@ impl Place<'_> {
             && alert.key.as_ref() == Some(self.key)
     }
 
+    /// `units` without a sign.
     fn units(&self, units: i64) -> String {
-        units_at(self.account, self.key, units)
+        units_at(self.account, self.key, signed(units, self.is_sold))
+    }
+
+    fn words(&self) -> &'static Words {
+        Words::of(self.is_sold)
     }
 
     fn alert(
@@ -109,7 +92,7 @@ impl Place<'_> {
     }
 
     pub(super) fn left(&self, cause: Cause, left: Left, copy_id: Option<String>) -> Alert {
-        let open = self.units(left.units);
+        let (open, words) = (self.units(left.units), self.words());
         let is_all = left.by_hand >= left.units;
         let kind = match &cause {
             Cause::Late(_) => AlertKind::LateFillNotExited,
@@ -120,15 +103,17 @@ impl Place<'_> {
             | Cause::StillHeld(_) => AlertKind::ExitNeeded,
         };
         let text = match &cause {
-            Cause::HeldBack => held_back(&open),
+            Cause::HeldBack => held_back(&open, words),
             Cause::Failed(why) if is_all => failed_by_hand(&open, why),
             // Nothing exits the others either.
-            Cause::Failed(why) if !self.is_copying => failed_at_last(&open, why),
+            Cause::Failed(why) if !self.is_copying => failed_at_last(&open, why, words),
             Cause::NoExit | Cause::StillHeld(_) if is_all => only_by_hand(&open),
-            Cause::Failed(why) => failed(&open, why) + &some_by_hand(left.by_hand),
-            Cause::NoExit | Cause::StillHeld(_) => no_exit(&open) + &some_by_hand(left.by_hand),
-            Cause::Stopped => stopped(&open),
-            Cause::Late(_) => late(&open),
+            Cause::Failed(why) => failed(&open, why, words) + &some_by_hand(left.by_hand),
+            Cause::NoExit | Cause::StillHeld(_) => {
+                no_exit(&open, words) + &some_by_hand(left.by_hand)
+            }
+            Cause::Stopped => stopped(&open, words),
+            Cause::Late(_) => late(&open, words),
         };
         Alert {
             cause: Some(cause),
@@ -149,7 +134,7 @@ impl Place<'_> {
             false => format!(
                 "They may still be open, and nothing exits them now, because copying was stopped. \
                  Check the position in your broker's app. {}",
-                only_by_the_user()
+                self.words().only_by_the_user()
             ),
         };
         let text = format!(
@@ -177,9 +162,8 @@ impl Place<'_> {
         };
         let text = format!(
             "The setup was turned on again or deleted before everything was exited. {open}, and \
-             nothing exits them, because the setup does not know them any more.{held} {EXITED} \
-             {EXITED_SOME} Otherwise check the position in your broker's app and exit them there if \
-             you do not want them. {MARK}"
+             nothing exits them, because the setup does not know them any more.{held} {}",
+            self.exit_there("")
         );
         let copy_id = copy_id.map(str::to_string);
         self.alert(AlertKind::LeftBehind, copy_id, units, text)
@@ -189,18 +173,27 @@ impl Place<'_> {
     pub(super) fn behind_in_doubt(&self, copy_id: &str, units: i64) -> Alert {
         let text = format!(
             "The setup was turned on again or deleted, and nobody knows what became of an exit from \
-             before. {} may still be open, and nothing exits them. {EXITED} {EXITED_SOME} Otherwise \
-             check the position in your broker's app and exit them there if they are open and you do \
-             not want them. {MARK}",
-            self.units(units)
+             before. {} may still be open, and nothing exits them. {}",
+            self.units(units),
+            self.exit_there("they are open and ")
         );
         let copy_id = Some(copy_id.to_string());
         self.alert(AlertKind::LeftBehind, copy_id, Some(units), text)
     }
 
+    /// For units that no book knows. `also` is what must be so besides.
+    fn exit_there(&self, also: &str) -> String {
+        let words = self.words();
+        format!(
+            "{} {} Otherwise check the position in your broker's app and {} there if {also}{}. {}",
+            words.exited_all, words.exited_some, words.exit, words.unwanted, words.mark
+        )
+    }
+
     /// `units` that the user was told to exit, and that an order has closed after all.
     pub(super) fn closed_late(&self, exit: &Copy, units: i64, sale: Sale) -> Alert {
-        let ((_, done, _), units_at) = (acts(exit), self.units(units));
+        let (_, done, _) = acts(exit);
+        let units_at = units_at(self.account, self.key, units);
         let what = match sale {
             Sale::Lost => format!(
                 "An order of an exit that seemed never to have reached the broker has filled \
@@ -330,33 +323,35 @@ fn exited_too_much(exit: &Copy, text: String) -> Alert {
 }
 
 /// `why` is a whole sentence, often from Cirrus.
-fn failed(open: &str, why: &str) -> String {
+fn failed(open: &str, why: &str, words: &Words) -> String {
     format!(
         "The exit did not go through: {} {open} are still to be exited. They are tried again by \
          themselves: with the next exit of the lead, when the market opens next, or after a new \
-         connection to Cirrus. If you do not want to wait for that, exit them in your broker's \
+         connection to Cirrus. If you do not want to wait for that, {} in your broker's \
          app. But {}",
         sentence(why),
+        words.exit,
         off_first("the setup is")
     )
 }
 
 /// The same once nothing tries it again.
-fn failed_at_last(open: &str, why: &str) -> String {
+fn failed_at_last(open: &str, why: &str, words: &Words) -> String {
     format!(
         "The exit did not go through: {} {open} are still to be exited, and nothing exits them \
          now, because copying was stopped. {} But {}",
         sentence(why),
-        only_by_the_user(),
+        words.only_by_the_user(),
         off_first("the setup is")
     )
 }
 
-fn held_back(open: &str) -> String {
+fn held_back(open: &str, words: &Words) -> String {
     format!(
         "{open} are still to be exited, and an order of an earlier exit that is still open at the \
          broker can close them. Cancel it in your broker's app. The units are then exited by \
-         themselves, so do not exit them as well."
+         themselves, so do not {} as well.",
+        words.exit
     )
 }
 
@@ -387,29 +382,30 @@ fn some_by_hand(units: i64) -> String {
     }
 }
 
-fn stopped(open: &str) -> String {
+fn stopped(open: &str, words: &Words) -> String {
     format!(
         "Copying was stopped before everything was exited. {open} are still to be exited, and \
          nothing exits them now. {} But {}",
-        only_by_the_user(),
+        words.only_by_the_user(),
         off_first("the setup is")
     )
 }
 
-fn no_exit(open: &str) -> String {
+fn no_exit(open: &str, words: &Words) -> String {
     format!(
         "{open} are still to be exited, and no exit is on its way for them. They go with a later \
          one, at the latest when the lead closes all that it holds of it. If you do not want to \
-         wait for that, exit them in your broker's app. But {}",
+         wait for that, {} in your broker's app. But {}",
+        words.exit,
         off_first("the setup is")
     )
 }
 
-fn late(open: &str) -> String {
+fn late(open: &str, words: &Words) -> String {
     format!(
         "{open} are still open after this account has stopped copying, because an order filled \
          late. Nothing exits them now. {} But {}",
-        only_by_the_user(),
+        words.only_by_the_user(),
         off_first("the setup is")
     )
 }

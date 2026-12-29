@@ -15,6 +15,7 @@ mod stop;
 #[cfg(test)]
 mod tests;
 mod texts;
+mod words;
 
 use tradinx_core::{
     open_by_hand, open_units, units_by_hand, AccountId, Book, Copy, CopyKind, PositionKey, Setup,
@@ -29,11 +30,9 @@ use cause::cause_and_units;
 pub use cause::Cause;
 pub use late::{late, own_units, units_left, Late};
 pub use stop::{of_a_start, of_a_stop, started};
-pub use texts::{
-    off_first, too_much, units_at, Sale, TooMany, CANCEL_AND_EXIT, EXITED, EXITED_SOME, SOLD,
-    UNSEEN,
-};
+pub use texts::{too_much, units_at, Sale, TooMany};
 use texts::{Left, Place};
+pub use words::{off_first, CANCEL_AND_EXIT, EXITED, EXITED_SOME, SOLD, UNSEEN};
 
 use crate::alerts::{About, Alert, AlertKind};
 
@@ -111,17 +110,29 @@ fn places<'a>(book: &'a Book, open: &'a [Alert]) -> Vec<Place<'a>> {
     for (account, key) in held.chain(told) {
         let is_same = |place: &Place<'_>| place.account == account && place.key == key;
         if !places.iter().any(is_same) {
-            places.push(place(&book.setup_id, account, key));
+            let is_sold = copied_units(book, account, key) < 0;
+            places.push(place(&book.setup_id, account, key, is_sold));
         }
     }
     places
 }
 
-fn place<'a>(setup_id: &'a str, account: &'a AccountId, key: &'a PositionKey) -> Place<'a> {
+/// True when the units of this alert were sold. Only its text says that.
+fn names_sold(alert: &Alert) -> bool {
+    alert.text.contains(SOLD)
+}
+
+fn place<'a>(
+    setup_id: &'a str,
+    account: &'a AccountId,
+    key: &'a PositionKey,
+    is_sold: bool,
+) -> Place<'a> {
     Place {
         setup_id,
         account,
         key,
+        is_sold,
         is_copying: false,
     }
 }

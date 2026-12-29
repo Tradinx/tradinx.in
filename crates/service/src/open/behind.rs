@@ -2,12 +2,13 @@
 //! now does not know them, so the alerts and the exits themselves are all there
 //! is.
 
-use tradinx_core::{open_units, Book, Copy, CopyKind, CopyState, Setup};
+use tradinx_core::{open_units, Book, Copy, CopyKind, CopyState, Setup, Side};
 
 use super::late::units_left;
 use super::texts::{too_much, Place, Sale, TooMany};
 use super::{
-    copied_units, is_about_the_same, is_change, is_from_before, of_the_book, place, places, Cause,
+    copied_units, is_about_the_same, is_change, is_from_before, names_sold, of_the_book, place,
+    places, Cause,
 };
 use crate::alerts::{Alert, AlertKind};
 
@@ -19,6 +20,12 @@ struct Behind {
     due: i64,
     /// The lead still held its own.
     not_due: i64,
+}
+
+/// Whoever buys back had sold.
+fn place_of(exit: &Copy) -> Place<'_> {
+    let is_sold = exit.side == Side::Buy;
+    place(&exit.setup_id, &exit.follower, &exit.key, is_sold)
 }
 
 /// One alert for all of them.
@@ -63,6 +70,7 @@ pub fn of_the_book_before(before: &Book, open: &[Alert]) -> Vec<Alert> {
             &before.setup_id,
             alert.account.as_ref()?,
             alert.key.as_ref()?,
+            names_sold(alert),
         );
         Some(place.behind_in_doubt(alert.copy_id.as_deref()?, alert.units?))
     });
@@ -109,7 +117,7 @@ pub fn of_units_beyond(
     has_setup: bool,
     open: &[Alert],
 ) -> Vec<Alert> {
-    let place = place(&exit.setup_id, &exit.follower, &exit.key);
+    let place = place_of(exit);
     let earlier = earlier(&place, open);
     let told = earlier.due;
     let left = (told > 0 && units > 0).then(|| {
@@ -134,7 +142,7 @@ pub fn of_units_beyond(
 /// An exit of an earlier book has changed. What it did not close is named by an
 /// alert of its own, once it is over.
 pub fn of_an_earlier_exit(before: &Copy, after: &Copy, open: &[Alert]) -> Vec<Alert> {
-    let place = place(&after.setup_id, &after.follower, &after.key);
+    let place = place_of(after);
     let new = closed(after) - closed(before);
     let was = behind(before);
     // The alert can name fewer than the exit had: the others were not open.
@@ -187,7 +195,7 @@ fn closed_as_due(before: &Copy, after: &Copy) -> i64 {
 /// So many of those the user had been told to exit. They may have done that, and
 /// then the order has closed units of their own.
 pub fn of_named_units(exit: &Copy, sold: (i64, Sale), open: &[Alert]) -> Option<Alert> {
-    let place = place(&exit.setup_id, &exit.follower, &exit.key);
+    let place = place_of(exit);
     closed_after_all(&place, exit, sold, open)
 }
 

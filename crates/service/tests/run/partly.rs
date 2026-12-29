@@ -1,5 +1,6 @@
-//! The user has exited by hand some of what an alert names. Then they do exactly what
-//! the text says, and their own units must still be there afterwards.
+//! The user has exited by hand some of what an alert names, or the units were sold
+//! ones. Then they do exactly what the text says, and their own units must still be
+//! there afterwards.
 
 use tradinx::alerts::AlertKind;
 use tradinx_core::{OrderState, Side};
@@ -18,7 +19,7 @@ fn refused() -> Behaviour {
 }
 
 /// The user believes that what they have exited before is part of `units`, unless the
-/// text says something else.
+/// text says something else. Whoever is not told that units were sold sells them.
 async fn does_what_it_says(house: &House, kind: AlertKind, units: i64, exited: i64) {
     let text = house.until_alert(kind).await.alert.text;
     let named = format!("{units} units of I1 in account F1");
@@ -28,8 +29,12 @@ async fn does_what_it_says(house: &House, kind: AlertKind, units: i64, exited: i
         _ if text.contains(EXITED_SOME) => units - exited,
         _ => units,
     };
+    let side = match text.contains("(sold, to be bought back)") {
+        true => Side::Buy,
+        false => Side::Sell,
+    };
     if left > 0 {
-        house.lead_of("F1", INSTRUMENT, Side::Sell, left);
+        house.lead_of("F1", INSTRUMENT, side, left);
     }
     is_marked_as_done(house, kind).await;
 }
@@ -109,4 +114,25 @@ async fn units_exited_before_are_not_exited_again_when_others_fill_late() {
         .await;
     does_what_it_says(&house, AlertKind::LateFillNotExited, 150, 75).await;
     only_own_units_are_left(&house, 75).await;
+}
+
+/// The account shows 75 units, and so does the alert. Only the text can say that
+/// these are not the ones to sell.
+#[tokio::test]
+async fn units_that_were_sold_are_bought_back() {
+    let (house, service) = House::on("partly_sold", &["F1"]).await;
+    house.lead_of("F1", INSTRUMENT, Side::Buy, 150);
+    house.looked_at().await;
+    house.lead(Side::Sell, 75);
+    house
+        .until("it was not copied", || async {
+            house.held("F1").await == -75
+        })
+        .await;
+    turn_off(&house).await;
+
+    house.answered(service.begin(true)).await.unwrap();
+
+    does_what_it_says(&house, AlertKind::LeftBehind, 75, 0).await;
+    only_own_units_are_left(&house, 150).await;
 }
