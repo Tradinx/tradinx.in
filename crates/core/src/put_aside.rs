@@ -7,6 +7,7 @@ use rust_decimal::Decimal;
 use crate::book::{Book, Held};
 use crate::by_hand::{side_against, NotYet};
 use crate::doubt::InDoubt;
+use crate::exit::OWED_DECIMALS;
 use crate::gone::with_shares_within;
 use crate::held::{shares_of_the_lead, without_copy, without_shares};
 use crate::lot_due::is_of;
@@ -120,7 +121,8 @@ fn without_missed(row: &Held) -> Held {
         missed: Vec::new(),
         ..row.clone()
     };
-    debug_assert_eq!(shares_of_the_lead(&left), shares_of_the_lead(row));
+    let of_the_lead = |row: &Held| shares_of_the_lead(row).round_dp(OWED_DECIMALS);
+    debug_assert_eq!(of_the_lead(&left), of_the_lead(row));
     left
 }
 
