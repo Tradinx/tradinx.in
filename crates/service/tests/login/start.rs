@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use axum::http::HeaderValue;
-use mongodb::bson::Document;
+use mongodb::bson::{doc, Document};
 
 use crate::world::{World, MINUTE, PUBLIC, SITE, USER};
 
@@ -109,6 +109,24 @@ async fn behind_a_proxy_the_header_of_the_setting_counts() {
 
     browser.headers.insert("x-real-ip", from("192.0.2.2"));
     assert_eq!(browser.open("/auth/start").await.status, 303);
+}
+
+/// A start writes a row before anybody is known.
+#[tokio::test]
+async fn very_many_open_logins_do_not_fill_the_database() {
+    let world = World::new("very_many_logins").await;
+    let rows = world.db.raw.collection::<Document>("logins");
+    let ends = mongodb::bson::DateTime::MAX;
+    let open = (0..100_000).map(|n: i32| doc! { "_id": n.to_string(), "expires_at": ends });
+    rows.insert_many(open).await.unwrap();
+
+    let page = world.browser().open("/auth/start").await;
+
+    assert_eq!(page.to().as_str(), format!("{SITE}?login=failed"));
+    assert_eq!(world.db.count("logins").await, 100_000);
+    rows.delete_one(doc! { "_id": "7" }).await.unwrap();
+    let page = world.browser().open("/auth/start").await;
+    assert_ne!(page.to().as_str(), format!("{SITE}?login=failed"));
 }
 
 #[tokio::test]

@@ -25,7 +25,7 @@ The other parts are tested against `crates/fake-cirrus`, a stand-in for the brok
 ## Before you run it on a server
 
 - **The clock.** Keep it right with a time service such as NTP. If two copies of TradinX share a database, their clocks must agree within a few seconds. A refresh token that is sent again too late ends the connection to Cirrus, and the users have to log in again.
-- **A proxy in front.** Logins are limited to 20 a minute for each address. Behind a proxy every connection comes from the proxy, so all users would share that limit. Set `TRADINX_CLIENT_IP_HEADER` to the header in which your proxy sends the address of the client, for example `X-Real-IP`. The proxy must always set it itself and replace what the client sent. The header must hold one address and nothing else, and it is read only when the proxy is on the same machine or in a private network.
+- **A proxy in front.** Logins are limited to 20 a minute for each address. Behind a proxy every connection comes from the proxy, so all users would share that limit. So TradinX does not start with a `TRADINX_PUBLIC_URL` that is not this computer until you set `TRADINX_CLIENT_IP_HEADER` to the header in which your proxy sends the address of the client, for example `CF-Connecting-IP` behind a Cloudflare Tunnel. The proxy must always set it itself and replace what the client sent. The header must hold one address and nothing else, and it is read only when the proxy is on the same machine or in a private network.
 
 ## Licence
 

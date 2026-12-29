@@ -26,13 +26,17 @@ use crate::random::{hash, new_secret};
 use crate::store::{LoginRow, Store, StoreError};
 use crate::tokens::Tokens;
 use cookies::Cookie;
-use limit::{Limit, REFUSED_CODES_A_MINUTE, STARTS_A_MINUTE};
+use limit::{
+    Limit, REFUSED_CODES_A_MINUTE, REFUSED_CODES_OF_A_SITE, STARTS_A_MINUTE, STARTS_OF_A_SITE,
+};
 
 /// `offline_access` is not needed: every login gets a refresh token.
 const SCOPES: &str = "read orders triggers";
 /// Without these nothing can be copied. Triggers are only an extra.
 const NEEDED_SCOPES: [&str; 2] = ["read", "orders"];
 const LOGIN_LASTS: TimeDelta = TimeDelta::minutes(10);
+/// They fill the database before anybody is known.
+const MOST_OPEN_LOGINS: u64 = 100_000;
 const SESSION_LASTS: TimeDelta = TimeDelta::days(30);
 /// For each of the two questions to Cirrus at the end of a login.
 const ANSWER_LIMIT: Duration = Duration::from_secs(10);
@@ -108,8 +112,8 @@ impl Login {
                 callback,
                 login_cookie: Cookie::new("tradinx_login", LOGIN_LASTS, is_secure),
                 session_cookie: Cookie::new("tradinx_session", SESSION_LASTS, is_secure),
-                starts: Limit::new(STARTS_A_MINUTE),
-                refused_codes: Limit::new(REFUSED_CODES_A_MINUTE),
+                starts: Limit::new(STARTS_A_MINUTE, STARTS_OF_A_SITE),
+                refused_codes: Limit::new(REFUSED_CODES_A_MINUTE, REFUSED_CODES_OF_A_SITE),
                 parts,
             }),
         }
@@ -155,6 +159,9 @@ impl Login {
             state: &state,
             challenge: &hash(verifier.expose()),
         };
+        if parts.store.open_logins().await? >= MOST_OPEN_LOGINS {
+            return Err(LoginError::Failed("too many logins are open"));
+        }
         // Before the row is saved: without Cirrus there is nothing to save.
         let page = parts.oauth.login_url(&request).await?;
         let state_hash = hash(state.expose());
@@ -295,7 +302,7 @@ fn page_of(public_url: &Url, name: &str) -> Url {
     page
 }
 
-fn is_this_machine(url: &Url) -> bool {
+pub(crate) fn is_this_machine(url: &Url) -> bool {
     match url.host() {
         Some(Host::Domain(name)) => name == "localhost",
         Some(Host::Ipv4(address)) => address.is_loopback(),

@@ -68,6 +68,12 @@ impl Store {
         Ok(())
     }
 
+    /// About how many there are, with some that have just ended.
+    pub(crate) async fn open_logins(&self) -> Result<u64, StoreError> {
+        let rows = self.logins();
+        limited(async { rows.estimated_document_count().await }).await
+    }
+
     /// Finds the login that this browser started and deletes it in the same
     /// step, so it can be finished only once.
     pub(crate) async fn take_login(

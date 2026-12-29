@@ -11,6 +11,9 @@ use chrono::{DateTime, Utc};
 
 pub const STARTS_A_MINUTE: u32 = 20;
 pub const REFUSED_CODES_A_MINUTE: u32 = 3;
+/// All addresses together that one site can have.
+pub const STARTS_OF_A_SITE: u32 = 100;
+pub const REFUSED_CODES_OF_A_SITE: u32 = 6;
 /// Keeps the memory small when somebody has very many addresses. Until the next
 /// minute no more addresses are let in, but the known ones are.
 const MOST_ADDRESSES: usize = 10_000;
@@ -22,18 +25,23 @@ pub const WAIT_SECONDS: &str = "60";
 struct Counts {
     minute: i64,
     of: HashMap<IpAddr, u32>,
+    /// Whoever has a server often gets 65,536 of the networks that count as one
+    /// customer. They all have the same first 48 bits.
+    of_sites: HashMap<Ipv6Addr, u32>,
 }
 
 /// Counts in memory, minute by minute, so it never grows for long.
 pub struct Limit {
     a_minute: u32,
+    of_a_site: u32,
     counts: Mutex<Counts>,
 }
 
 impl Limit {
-    pub fn new(a_minute: u32) -> Self {
+    pub fn new(a_minute: u32, of_a_site: u32) -> Self {
         Limit {
             a_minute,
+            of_a_site,
             counts: Mutex::default(),
         }
     }
@@ -46,7 +54,7 @@ impl Limit {
         if counts.minute != minute {
             *counts = Counts {
                 minute,
-                of: HashMap::new(),
+                ..Counts::default()
             };
         }
         counts
@@ -59,15 +67,27 @@ impl Limit {
         if !is_known && counts.of.len() >= MOST_ADDRESSES {
             return false;
         }
-        let count = counts.of.entry(address).or_insert(0);
-        let is_allowed = *count < self.a_minute;
-        *count += u32::from(is_allowed);
-        is_allowed
+        let site = site_of(address);
+        let of_site = site.and_then(|site| counts.of_sites.get(&site));
+        let count = counts.of.get(&address);
+        if count.is_some_and(|count| *count >= self.a_minute)
+            || of_site.is_some_and(|count| *count >= self.of_a_site)
+        {
+            return false;
+        }
+        *counts.of.entry(address).or_insert(0) += 1;
+        if let Some(site) = site {
+            *counts.of_sites.entry(site).or_insert(0) += 1;
+        }
+        true
     }
 
     /// One that was allowed does not count after all.
     pub fn take_back(&self, address: IpAddr, now: DateTime<Utc>) {
-        if let Some(count) = self.counts(now).of.get_mut(&address) {
+        let mut counts = self.counts(now);
+        let Counts { of, of_sites, .. } = &mut *counts;
+        let of_site = site_of(address).and_then(|site| of_sites.get_mut(&site));
+        for count in of.get_mut(&address).into_iter().chain(of_site) {
             *count = count.saturating_sub(1);
         }
     }
@@ -113,6 +133,13 @@ fn one_customer(address: IpAddr) -> IpAddr {
             let network = u128::from(address) >> 64 << 64;
             IpAddr::V6(Ipv6Addr::from(network))
         }
+    }
+}
+
+fn site_of(address: IpAddr) -> Option<Ipv6Addr> {
+    match address {
+        IpAddr::V4(_) => None,
+        IpAddr::V6(address) => Some(Ipv6Addr::from(u128::from(address) >> 80 << 80)),
     }
 }
 
@@ -177,9 +204,38 @@ mod tests {
         assert_ne!(first, address("[2001:db8:1:3::1]:1", &[]));
     }
 
+    /// It has 65,536 networks, and more of them than the memory holds.
+    #[test]
+    fn one_site_cannot_keep_everybody_out() {
+        let limit = Limit::new(STARTS_A_MINUTE, STARTS_OF_A_SITE);
+        let now = DateTime::UNIX_EPOCH;
+        let of_site = |n: usize| address(&format!("[2001:db8:1:{n:x}::1]:1"), &[]);
+        let allows = |address: String| limit.allows(address.parse().unwrap(), now);
+
+        let allowed = (0..MOST_ADDRESSES).filter(|n| allows(of_site(*n)));
+        assert_eq!(allowed.count(), STARTS_OF_A_SITE as usize);
+
+        for other in ["[2001:db8:2::1]:1", "192.0.2.1:1"] {
+            assert!(allows(address(other, &[])), "{other}");
+        }
+    }
+
+    #[test]
+    fn what_is_taken_back_leaves_room_for_another() {
+        let (limit, now) = (Limit::new(3, 6), DateTime::UNIX_EPOCH);
+        for name in ["[2001:db8:1::1]:1", "192.0.2.1:1"] {
+            let address: IpAddr = address(name, &[]).parse().unwrap();
+            for _ in 0..20 {
+                assert!(limit.allows(address, now));
+                limit.take_back(address, now);
+            }
+            assert_eq!((0..20).filter(|_| limit.allows(address, now)).count(), 3);
+        }
+    }
+
     #[test]
     fn very_many_addresses_do_not_fill_the_memory() {
-        let limit = Limit::new(STARTS_A_MINUTE);
+        let limit = Limit::new(STARTS_A_MINUTE, STARTS_OF_A_SITE);
         let now = DateTime::UNIX_EPOCH;
         let address = |n: usize| IpAddr::V4(u32::try_from(n).unwrap().into());
         for n in 0..MOST_ADDRESSES {
