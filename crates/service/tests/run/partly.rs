@@ -174,7 +174,6 @@ async fn units_of_two_sides_are_named_each_on_its_own() {
     house.answered(service.begin(true)).await.unwrap();
 
     let text = house.until_alert(AlertKind::LeftBehind).await.alert.text;
-    eprintln!("SIDES {text}");
     let bought = "75 units of I1 in account F1 are still open";
     let sold = "75 units of I1 in account F1 (sold, to be bought back) are still open";
     for part in [bought, sold, "exit them there", "buy them back there"] {
