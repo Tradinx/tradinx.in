@@ -220,6 +220,19 @@ mod tests {
         day_pnl(book, &AccountId("F1".into()), &contracts.last_prices, today)
     }
 
+    /// A row that holds nothing stays on its day. It must not hide what another
+    /// account loses with the same contract.
+    #[test]
+    fn only_open_units_wait_for_the_base_of_their_day() {
+        let empty = Held {
+            units: 0,
+            ..row("I1")
+        };
+        let begun = [&row("I1"), &empty].map(|row| has_begun(row, monday()));
+        assert_eq!(begun, [false, true]);
+        assert!(has_begun(&row("I1"), friday()));
+    }
+
     #[test]
     fn an_old_loss_does_not_count_on_the_new_day() {
         assert_eq!(result(&book(), &known(), friday()), dec!(-140));
