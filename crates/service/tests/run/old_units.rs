@@ -28,8 +28,13 @@ pub async fn old_and_new(name: &str) -> (House, Service) {
     let service = house.start().await;
     house.looked_at().await;
     house.lead(Side::Buy, 75);
-    until_counted(&house, 150).await;
-    assert_eq!((house.held("F1").await, house.position("F1")), (150, 75));
+    // No time passes, because an entry that waits for too long is not sent.
+    house
+        .until("F1 has not copied it", || async {
+            house.held("F1").await == 150 && house.open_copies().await.is_empty()
+        })
+        .await;
+    assert_eq!((counted(&house).await, house.position("F1")), (150, 75));
     let change = |found: &mut FakeInstrument| found.expiry = Some("2027-01-15".into());
     house.fake().change_instrument(INSTRUMENT, change);
     let service = again(&house, service).await;

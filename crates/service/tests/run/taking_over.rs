@@ -233,8 +233,8 @@ async fn an_entry_on_its_way_holds_it_up() {
         })
         .await;
     change_lead(&house, -150);
-    house.looked_at().await;
 
+    // Not after more time: the entry is given up after a minute.
     let answer = done(&house, &service, 0).await;
 
     assert_eq!(answer, Err(TakeLeadError::NotYet(NotYet::OnItsWay)));
