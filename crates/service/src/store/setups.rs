@@ -108,6 +108,20 @@ impl Store {
         Ok(row.map(|row| row.setup))
     }
 
+    /// The setup and its version, which is another one after every save of it. Whoever
+    /// changes it for a caller that has seen a version compares the two first, and gives
+    /// this setup to `change_setup` as `before`: then nothing can come in between.
+    pub async fn setup_with_version(
+        &self,
+        user: &str,
+        setup_id: &str,
+    ) -> Result<Option<(Setup, String)>, StoreError> {
+        let setups = self.setup_rows();
+        let find = setups.find_one(by_id(user, setup_id));
+        let row = limited(async { find.await }).await?;
+        Ok(row.map(|row| (row.setup, row.write.to_hex())))
+    }
+
     /// Makes sure that the setup is still what the caller read, until this
     /// transaction ends. The mark on the row of the lead account does that:
     /// every change of a setup writes this row too, and MongoDB lets only one
