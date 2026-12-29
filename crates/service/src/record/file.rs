@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
@@ -57,14 +57,19 @@ impl Files {
     }
 
     fn file(&mut self, user: &str, day: NaiveDate) -> io::Result<&mut File> {
-        let is_of_the_day = |open: &(NaiveDate, File)| open.0 == day;
-        if !self.open.get(user).is_some_and(is_of_the_day) {
+        let is_of_use = |(of, file): &(NaiveDate, File)| *of == day && is_in_a_folder(file);
+        if !self.open.get(user).is_some_and(is_of_use) {
             let file = open(&self.folder, &format!("{}-{day}.jsonl", plain(user)))?;
             self.open.insert(user.to_string(), (day, file));
         }
         let open = self.open.get_mut(user).ok_or(io::ErrorKind::NotFound)?;
         Ok(&mut open.1)
     }
+}
+
+/// False when somebody has deleted it while it was open.
+fn is_in_a_folder(file: &File) -> bool {
+    file.metadata().is_ok_and(|found| found.nlink() > 0)
 }
 
 /// A name that is safe for a file, and another one for each user.
@@ -194,6 +199,19 @@ mod tests {
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_file_is_begun_again() {
+        let folder = folder("deleted");
+        let mut files = Files::in_folder(folder.clone());
+        let now = at("2027-01-15T05:00:00Z");
+        files.write("anna", now, "x").unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        files.write("anna", now, "y").unwrap();
+        let text = fs::read_to_string(folder.join("anna-2027-01-15.jsonl")).unwrap();
+        assert!(text.contains("\"y\""));
         fs::remove_dir_all(folder).unwrap();
     }
 
