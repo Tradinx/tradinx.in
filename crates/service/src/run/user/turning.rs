@@ -155,15 +155,20 @@ impl UserLoop {
             ..setup.clone()
         };
         store.change_setup(&user, &setup, &on).await?;
-        self.works_again(&setup.id).await;
-        self.leads.insert(setup.lead.clone());
+        Ok(TurnedOn {
+            not_ready: self.is_on_now(&on).await,
+            loss_not_kept,
+        })
+    }
+
+    /// Gives the followers that are not logged in.
+    async fn is_on_now(&mut self, on: &Setup) -> Vec<AccountId> {
+        self.works_again(&on.id).await;
+        self.leads.insert(on.lead.clone());
         let accounts = on.followers.iter().map(|row| row.account.clone());
         self.follow(accounts.clone().collect());
         let not_ready = accounts.filter(|account| !self.is_logged_in(account));
-        Ok(TurnedOn {
-            not_ready: not_ready.collect(),
-            loss_not_kept,
-        })
+        not_ready.collect()
     }
 }
 
