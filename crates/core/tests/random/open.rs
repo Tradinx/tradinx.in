@@ -528,6 +528,78 @@ pub fn in_doubt(position: &Position, all: i64) -> Vec<(String, i64)> {
     doubt
 }
 
+/// All of it in this order, with everything checked after each step.
+fn run_all(events: Vec<Event>, sizes: [Decimal; 2]) -> Checked {
+    let mut world = World::new(sizes);
+    for (at, event) in events.into_iter().enumerate() {
+        world.event(at, event)?;
+        world.check()?;
+    }
+    world.check_the_end()
+}
+
+/// The random test has found this one. G holds two lots, the exit of one is lost, and the
+/// user says that it is gone. The next exit takes the other one, which is still copied, and
+/// never the one that is gone: the account has no more than that.
+#[test]
+fn after_done_the_next_exit_takes_only_what_is_still_copied() {
+    let lead = |is_buy: bool, lots: i64| Event::Lead {
+        key: 1,
+        is_buy,
+        lots,
+    };
+    let work = |fate: Fate| Event::Work {
+        fate,
+        is_late: false,
+    };
+    let before = [lead(false, 3), lead(false, 3), lead(true, 1)];
+    let fills = std::iter::repeat_with(|| work(Fate::Fills)).take(5);
+    let events = before
+        .into_iter()
+        .chain([work(Fate::Fills), Event::Switch(0)])
+        .chain(fills)
+        .chain([work(Fate::Lost(0)), Event::Hand(Hand::DoneInDoubt(3))])
+        .chain([lead(false, 2), lead(true, 3)]);
+    // The exit of the last order is worked out here.
+    let events = events.chain((0..4).map(|_| work(Fate::Fills)));
+
+    let result = run_all(events.collect(), [Decimal::ONE, Decimal::new(34, 2)]);
+
+    result.unwrap();
+}
+
+/// The random test has found this one too. An exit of F is lost, and then an entry for the
+/// other side fills after all. Nothing counts as copied, and the user sells some of the
+/// units that nobody has named yet.
+#[test]
+fn units_too_many_can_go_before_they_are_named() {
+    let lead = |key: usize, is_buy: bool| Event::Lead {
+        key,
+        is_buy,
+        lots: 1,
+    };
+    let work = |fate: Fate, is_late: bool| Event::Work { fate, is_late };
+    let fills = || work(Fate::Fills, false);
+    let events = vec![
+        lead(0, false),
+        fills(),
+        lead(1, false),
+        fills(),
+        work(Fate::Fills, true),
+        fills(),
+        Event::Hand(Hand::Take { key: 1, lots: 0 }),
+        lead(1, true),
+        fills(),
+        lead(1, false),
+        fills(),
+        work(Fate::Lost(7), false),
+        Event::LateFill,
+        Event::Hand(Hand::Sells { at: 1, lots: 1 }),
+    ];
+
+    run_all(events, [dec!(3), dec!(1)]).unwrap();
+}
+
 proptest! {
     #![proptest_config(crate::config())]
 
@@ -535,11 +607,6 @@ proptest! {
     fn every_unit_that_the_lead_does_not_hold_is_taken_care_of_or_left(
         events in events(), sizes in [size(), size()],
     ) {
-        let mut world = World::new(sizes);
-        for (at, event) in events.into_iter().enumerate() {
-            world.event(at, event)?;
-            world.check()?;
-        }
-        world.check_the_end()?;
+        run_all(events, sizes)?;
     }
 }

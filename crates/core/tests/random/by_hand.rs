@@ -388,7 +388,7 @@ impl World {
     fn may_have_more(&self, at: Place) -> bool {
         let mut lost = self.lost.iter().map(|(exit, _)| exit);
         lost.any(|exit| {
-            let adds = exit.side.sign() * self.copied[&at] > 0;
+            let adds = exit.side.sign() * self.copied[&at] >= 0;
             place(exit) == at && adds && self.is_in_doubt(exit)
         })
     }
