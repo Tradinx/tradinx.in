@@ -57,7 +57,9 @@ fn beside(alert: &Alert, before: Option<&Alert>, open: &[&Alert]) -> Alert {
 fn about_others(alert: &Alert, open: &[&Alert]) -> Option<String> {
     let is_other = |other: &&&Alert| {
         let is_same_place = other.account == alert.account && other.key == alert.key;
-        is_same_place && names_open_units(other) && !is_about_the_same(other, alert)
+        // Nobody takes sold units for bought ones, and the two never add up.
+        let is_same_side = other.is_sold == alert.is_sold;
+        is_same_place && is_same_side && names_open_units(other) && !is_about_the_same(other, alert)
     };
     let others: Vec<_> = open.iter().filter(is_other).collect();
     let name = match others.len() {

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tradinx_core::{AccountId, Copy, PositionKey};
 
 use crate::alerts::{Alert, AlertChanges, AlertKind, Cause, SavedAlert, Solved};
-use crate::open::{is_about_the_same, KINDS};
+use crate::open::{is_about_the_same, KINDS, SOLD};
 
 use super::error::DUPLICATE_KEY;
 use super::rows::{bson_date, date};
@@ -22,6 +22,8 @@ struct Part {
     setup_id: Option<String>,
     text: String,
     units: Option<i64>,
+    /// Missing in what an older version saved. Then only the text says it.
+    is_sold: Option<bool>,
     cause: Option<Cause>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unsaved: Vec<(String, i64)>,
@@ -393,10 +395,15 @@ impl Part {
             setup_id: alert.setup_id.clone(),
             text: alert.text.clone(),
             units: alert.units,
+            is_sold: Some(alert.is_sold),
             cause: alert.cause.clone(),
             unsaved: alert.unsaved.clone(),
             write,
         }
+    }
+
+    fn is_sold(&self) -> bool {
+        self.is_sold.unwrap_or_else(|| self.text.contains(SOLD))
     }
 
     fn alert(&self, row: &AlertRow) -> Alert {
@@ -408,6 +415,7 @@ impl Part {
             copy_id: self.copy_id.clone(),
             text: self.text.clone(),
             units: self.units,
+            is_sold: self.is_sold(),
             cause: self.cause.clone(),
             unsaved: self.unsaved.clone(),
         }
@@ -450,13 +458,25 @@ fn saved(row: AlertRow) -> SavedAlert {
             setup_id: newest.and_then(|part| part.setup_id.clone()),
             copy_id: newest.and_then(|part| part.copy_id.clone()),
             text: texts.join("\n"),
-            units: row.parts.iter().map(|part| part.units).sum(),
+            units: units_of(&row.parts),
+            is_sold: newest.is_some_and(Part::is_sold),
             cause: newest.and_then(|part| part.cause.clone()),
             unsaved: newest.map_or_else(Vec::new, |part| part.unsaved.clone()),
             account: row.account,
             key: row.key,
         },
     }
+}
+
+/// None as well when some were bought and others sold: there is no sum of those.
+fn units_of(parts: &[Part]) -> Option<i64> {
+    let is_one_side = parts
+        .windows(2)
+        .all(|two| two[0].is_sold() == two[1].is_sold());
+    parts
+        .iter()
+        .map(|part| part.units.filter(|_| is_one_side))
+        .sum()
 }
 
 fn to_bson(value: &impl Serialize) -> Result<Bson, StoreError> {

@@ -17,6 +17,7 @@ fn alert(kind: AlertKind) -> Alert {
         copy_id: Some("C1".into()),
         text: "The first text.".into(),
         units: None,
+        is_sold: false,
         cause: None,
         unsaved: Vec::new(),
     }
@@ -71,6 +72,47 @@ async fn an_alert_is_open_until_all_its_copies_are_solved() {
     assert_eq!(saved.alert.copy_id.as_deref(), Some("C2"));
     store.solve_alerts(USER, &one("C2")).await.unwrap();
     assert!(texts(&db).await.is_empty());
+}
+
+/// They are of the same setup, and there is no sum of bought and sold units. An older
+/// version has saved the side only in the text.
+#[tokio::test]
+async fn bought_and_sold_units_are_two_parts_of_an_alert() {
+    let db = TestDb::new("alert_sides").await;
+    let left = |units: i64, is_sold: bool| Alert {
+        copy_id: None,
+        units: Some(units),
+        is_sold,
+        text: match is_sold {
+            true => format!("{units} units (sold, to be bought back)."),
+            false => format!("{units} units."),
+        },
+        ..alert(AlertKind::LeftBehind)
+    };
+    for (units, is_sold) in [(50, true), (75, false)] {
+        let alert = left(units, is_sold);
+        db.store.raise_alert(USER, &alert).await.unwrap();
+    }
+    let open = || async { db.store.open_alerts(USER).await.unwrap().remove(0).alert };
+    let both = "50 units (sold, to be bought back).\n75 units.";
+    assert_eq!(
+        (open().await.text.as_str(), open().await.units),
+        (both, None)
+    );
+
+    let rows = db.raw.collection::<Document>("alerts");
+    let older = doc! { "$unset": { "parts.0.is_sold": "", "parts.1.is_sold": "" } };
+    rows.update_one(doc! {}, older).await.unwrap();
+    let changed = left(25, true);
+    db.store.raise_alert(USER, &changed).await.unwrap();
+    let text = "75 units.\n25 units (sold, to be bought back).";
+    assert_eq!(
+        (open().await.text.as_str(), open().await.units),
+        (text, None)
+    );
+    let ended = left(0, false);
+    db.store.raise_alert(USER, &ended).await.unwrap();
+    assert_eq!(open().await, changed);
 }
 
 /// Two setups can copy into the same account.

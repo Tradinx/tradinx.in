@@ -36,6 +36,7 @@ fn of_the_user(kind: AlertKind, text: String) -> Alert {
         copy_id: None,
         text,
         units: None,
+        is_sold: false,
         cause: None,
         unsaved: Vec::new(),
     }

@@ -110,6 +110,9 @@ pub struct Alert {
     /// an alert is worked out with every save, and one about 0 units is over. None
     /// for all others.
     pub units: Option<i64>,
+    /// True when these units were sold, so the user has to buy them back.
+    #[serde(default)]
+    pub is_sold: bool,
     /// Why nothing closes them.
     pub cause: Option<Cause>,
     /// Orders of the lead that could not be saved, by ID, with their filled

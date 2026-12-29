@@ -157,3 +157,28 @@ async fn units_of_another_alert_are_not_taken_for_the_same_ones() {
 
     only_own_units_are_left(&house, 75).await;
 }
+
+/// The user has exited what the first book has left, and marks nothing as done. The
+/// next book goes short.
+#[tokio::test]
+async fn units_of_two_sides_are_named_each_on_its_own() {
+    let (house, service) = House::holding("partly_sides", &["F1"], 75).await;
+    turn_off(&house).await;
+    house.answered(service.begin(true)).await.unwrap();
+    house.lead_of("F1", INSTRUMENT, Side::Sell, 75);
+    house.looked_at().await;
+    house.lead(Side::Sell, 150);
+    house.until_held("F1", -75).await;
+    turn_off(&house).await;
+
+    house.answered(service.begin(true)).await.unwrap();
+
+    let text = house.until_alert(AlertKind::LeftBehind).await.alert.text;
+    eprintln!("SIDES {text}");
+    let bought = "75 units of I1 in account F1 are still open";
+    let sold = "75 units of I1 in account F1 (sold, to be bought back) are still open";
+    for part in [bought, sold, "exit them there", "buy them back there"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("150"), "{text}");
+}

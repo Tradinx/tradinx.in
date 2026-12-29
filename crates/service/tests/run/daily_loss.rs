@@ -358,6 +358,7 @@ async fn no_look_ends(house: &House) {
         copy_id: None,
         text: "Paused until tomorrow.".into(),
         units: None,
+        is_sold: false,
         cause: None,
         unsaved: Vec::new(),
     };

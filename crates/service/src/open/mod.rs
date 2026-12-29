@@ -119,11 +119,6 @@ fn places<'a>(book: &'a Book, open: &'a [Alert]) -> Vec<Place<'a>> {
     places
 }
 
-/// True when the units of this alert were sold. Only its text says that.
-fn names_sold(alert: &Alert) -> bool {
-    alert.text.contains(SOLD)
-}
-
 fn place<'a>(
     setup_id: &'a str,
     account: &'a AccountId,
@@ -189,9 +184,11 @@ fn is_change(alert: &Alert, open: &[Alert]) -> bool {
     }
 }
 
-/// True when one takes the place of the other.
+/// True when one takes the place of the other. One book after the other can leave
+/// units behind, some of them bought and some sold. Those never add up.
 pub(crate) fn is_about_the_same(one: &Alert, other: &Alert) -> bool {
     let is_same = match one.kind.about() {
+        _ if one.kind == AlertKind::LeftBehind && one.is_sold != other.is_sold => false,
         About::Copy => one.copy_id == other.copy_id && one.setup_id == other.setup_id,
         About::Setup => one.setup_id == other.setup_id,
         About::Account => true,

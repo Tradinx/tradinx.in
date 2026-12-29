@@ -7,8 +7,7 @@ use tradinx_core::{open_units, Book, Copy, CopyKind, CopyState, Setup, Side};
 use super::late::units_left;
 use super::texts::{too_much, Place, Sale, TooMany};
 use super::{
-    copied_units, is_about_the_same, is_change, is_from_before, names_sold, of_the_book, place,
-    places, Cause,
+    copied_units, is_about_the_same, is_change, is_from_before, of_the_book, place, places, Cause,
 };
 use crate::alerts::{Alert, AlertKind};
 
@@ -70,7 +69,7 @@ pub fn of_the_book_before(before: &Book, open: &[Alert]) -> Vec<Alert> {
             &before.setup_id,
             alert.account.as_ref()?,
             alert.key.as_ref()?,
-            names_sold(alert),
+            alert.is_sold,
         );
         Some(place.behind_in_doubt(alert.copy_id.as_deref()?, alert.units?))
     });

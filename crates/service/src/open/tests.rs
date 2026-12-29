@@ -632,14 +632,14 @@ fn what_a_late_order_has_closed_adds_up_and_no_book_ends_it() {
         side: Side::Buy,
         ..exit()
     };
-    let named = of_the_book_before(&owes(75), &[]);
+    let named = of_the_book_before(&owes(-75), &[]);
     let open = after(&named, &of_units_beyond(&exit, (25, 0), true, &named));
     let open = after(&open, &of_units_beyond(&exit, (50, 0), true, &open));
 
     assert_eq!(summary(&open), [(LeftBehindClosed, Some("C1"), Some(75))]);
     let text = &open[0].text;
     assert!(text.contains("it has bought 75 units of I1 in"), "{text}");
-    for book in [owes(0), owes(75)] {
+    for book in [owes(0), owes(-75)] {
         let now = after(&open, &of_the_book(&book, None, &open, None));
         let replaced = after(&now, &of_the_book_before(&book, &now));
         for alerts in [now, replaced] {
@@ -810,6 +810,35 @@ fn the_side_of_the_units_is_known_wherever_an_alert_comes_from() {
     // What was bought back is not to be bought again.
     assert_eq!(late[1].kind, LeftBehindClosed);
     assert!(!late[1].text.contains(SOLD), "{}", late[1].text);
+}
+
+/// The first book has left bought units and the next one sold ones.
+#[test]
+fn bought_and_sold_units_of_earlier_books_never_add_up() {
+    let first = of_the_book_before(&owes(75), &[]);
+    let open = after(&first, &of_the_book_before(&owes(-50), &first));
+    let sides = |open: &[Alert]| -> Vec<_> {
+        let named = open.iter().filter(|one| !one.is_over());
+        named.map(|one| (one.units, one.is_sold)).collect()
+    };
+    let both = [(Some(75), false), (Some(50), true)];
+    assert_eq!(sides(&open), both);
+    // Neither is told to come in addition to the other.
+    assert_eq!(told_apart(&first, &open[1..]), (open[1..].to_vec(), vec![]));
+
+    // A late order comes off its own side.
+    let buys = Copy {
+        side: Side::Buy,
+        ..exit()
+    };
+    let left = after(&open, &of_units_beyond(&buys, (50, 0), true, &open));
+    let behind = left.into_iter().filter(|one| one.kind == LeftBehind);
+    assert_eq!(sides(&behind.collect::<Vec<_>>()), both[..1]);
+    let left = after(&open, &of_units_beyond(&exit(), (25, 0), true, &open));
+    let behind = left.into_iter().filter(|one| one.kind == LeftBehind);
+    let mut behind = sides(&behind.collect::<Vec<_>>());
+    behind.sort();
+    assert_eq!(behind, [(Some(50), false), (Some(50), true)]);
 }
 
 /// A user who has exited the 75 of one alert must not take those of the next for

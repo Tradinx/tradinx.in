@@ -71,6 +71,21 @@ async fn only_entries_of_the_contract_in_question_are_not_copied() {
     house.until_held("F1", 75).await;
 }
 
+/// Only this service knows of it then.
+#[tokio::test]
+async fn entries_are_not_copied_while_the_alert_cannot_be_saved_either() {
+    let (house, mut service) = House::holding("unclear_unsaved", &["F1"], 75).await;
+    house.world.db.refuse_inserts("alerts", true).await;
+    change_lead(&house, -25);
+    house.pass_with_looks(40).await;
+    assert_eq!(service.told(), [AlertKind::PositionChanged]);
+
+    house.lead(Side::Buy, 75);
+
+    is_skipped(&house, 1).await;
+    assert_eq!(changed(&house).await, None);
+}
+
 /// After a start the difference is measured anew, and that takes a while.
 #[tokio::test]
 async fn entries_are_not_copied_right_after_a_start_either() {
@@ -113,6 +128,7 @@ async fn an_entry_that_waits_is_looked_at_again_before_it_is_sent() {
         copy_id: None,
         text: "x".into(),
         units: None,
+        is_sold: false,
         cause: None,
         unsaved: Vec::new(),
     };

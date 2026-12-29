@@ -19,6 +19,7 @@ pub fn alert(copy: &Copy, kind: AlertKind, text: String) -> Alert {
         copy_id: Some(copy.id.clone()),
         text,
         units: None,
+        is_sold: false,
         cause: None,
         unsaved: Vec::new(),
     }
