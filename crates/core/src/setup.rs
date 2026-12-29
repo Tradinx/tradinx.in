@@ -44,6 +44,7 @@ pub struct Follower {
     pub max_lots: u32,
     pub daily_loss: Decimal,
     pub max_delay_secs: u32,
+    /// Percent of the price that the lead got. It is never less than one tick.
     pub max_gap_pct: Decimal,
     pub state: FollowerState,
 }
