@@ -9,7 +9,7 @@ use common::*;
 use rust_decimal_macros::dec;
 use tradinx_core::{
     before_late, done_by_hand, is_over, lead_differs, on_copy_ended, on_copy_filled, prune,
-    with_expired, with_expiry, Book, CopyKind, InstrumentId, Side,
+    with_expired, with_expiry, Book, CopyKind, InstrumentId, LeadOrder, Side,
 };
 use Side::{Buy, Sell};
 
@@ -247,6 +247,34 @@ fn what_the_user_has_confirmed_does_not_end_with_the_old_contract() {
     // Nothing of it was confirmed.
     let flat = heard_again(&taken(&old, 0));
     assert_eq!((parts(&flat), net(&flat, &i1())), ((0, 0), 0));
+}
+
+/// The lead held it before the setup was turned on. An order that has not filled
+/// says nothing about those units.
+#[test]
+fn what_filled_before_the_start_ends_with_its_contract() {
+    for (filled, left) in [(4, 0), (0, 4)] {
+        let seen = LeadOrder {
+            filled_units: filled,
+            ..ended(order(&id_of(today()), Buy, 4))
+        };
+        let book = Book::begin("S1", &[seen], &[(i1(), 4)]);
+        let known = with_expiry(&book, &instrument(), today(), tomorrow());
+        assert_eq!(net(&with_expired(&known, tomorrow()), &i1()), left);
+    }
+}
+
+/// Nothing of the new contract is held any more when a night passes.
+#[test]
+fn a_night_does_not_make_a_new_contract_the_old_one() {
+    let over = with_expired(&on_the_last_day(), tomorrow());
+    let of = |side| ended(order(&format!("{}{side:?}", id_of(tomorrow())), side, 4));
+    let book = run(&over, &one_to_one(), &[of(Buy), of(Sell)]);
+    assert_eq!(net(&book, &i1()), 0);
+
+    let next = prune(&book, tomorrow() + Days::new(1));
+
+    assert!(!is_over(&next, &instrument()));
 }
 
 /// The broker corrects an order of the old contract after the new one was bought.
