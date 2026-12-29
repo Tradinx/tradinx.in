@@ -1,0 +1,62 @@
+import { useState } from 'react'
+import type { Copy } from '../api/types.ts'
+import { clock, copiedText, price } from '../format.ts'
+import { nameOf, useShared } from '../shared.ts'
+import { copyTag, copyWhy, sideText } from '../words.ts'
+import { Tag } from './basics.tsx'
+import { copyDelay, copyPrice } from './CopyTable.tsx'
+
+/** The copies of each fill of the lead together, the newest fill first. */
+export function byFill(copies: Copy[]): Copy[][] {
+  const ids = [...new Set(copies.map((row) => row.leadFill))]
+  return ids.map((id) => copies.filter((row) => row.leadFill === id))
+}
+
+const firstOf = (copies: Copy[]): Copy | undefined =>
+  copies.reduce<Copy | undefined>((first, row) => (first && Date.parse(first.at) <= Date.parse(row.at) ? first : row), undefined)
+
+export function Feed({ copies }: { copies: Copy[] }) {
+  // What was there when the page opened does not light up.
+  const [before] = useState(() => new Set(copies.map((row) => row.leadFill)))
+  return (
+    <div role="log" aria-label="Live feed">
+      <ol className="feed">
+        {byFill(copies).map((fill) => {
+          const id = fill[0]?.leadFill
+          return <FeedItem key={id} fill={fill} isNew={id !== undefined && !before.has(id)} />
+        })}
+      </ol>
+    </div>
+  )
+}
+
+function FeedItem({ fill, isNew }: { fill: Copy[]; isNew: boolean }) {
+  const first = firstOf(fill)
+  if (!first) return null
+  return (
+    <li className={isNew ? 'new' : undefined}>
+      <div className="fill">
+        <span className="num">{clock(first.at)}</span><b>{sideText(first.side)}</b><span>{first.name}</span>
+        <span className="num">{first.leadPrice === null ? 'Price of the lead not known' : `at ${price(first.leadPrice)}`}</span>
+      </div>
+      <ul>{fill.map((copy) => <FeedCopy key={copy.id} copy={copy} />)}</ul>
+    </li>
+  )
+}
+
+function FeedCopy({ copy }: { copy: Copy }) {
+  const { accounts } = useShared()
+  const { tone, text } = copyTag(copy.state)
+  const lots = copiedText(copy)
+  const why = copyWhy(copy)
+  // Lots stand for the state only where they say the same.
+  const says = lots && (copy.state === 'copied' || copy.state === 'partlyCopied') ? lots : [text, lots].filter(Boolean).join(', ')
+  return (
+    <li>
+      <span>{nameOf(accounts.value, copy.account).name}</span>
+      <Tag tone={tone} text={says} />
+      <span className="num">{[copyPrice(copy), copyDelay(copy)].filter(Boolean).join(', ')}</span>
+      {why && <small>{why}</small>}
+    </li>
+  )
+}

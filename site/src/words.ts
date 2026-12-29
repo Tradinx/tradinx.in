@@ -101,3 +101,13 @@ export const sizeText = (size: Size): string =>
   'fixedLots' in size ? `${lotsText(size.fixedLots)} each time` : `${add(size.multiplier, '0')}x the lead`
 
 export const sideText = (side: Copy['side']): string => (side === 'buy' ? 'Buy' : 'Sell')
+
+const CHECK_FIRST = 'Do this only after you checked the position in your broker’s app.'
+/** What "Mark as done" changes, by the kind of the alert. */
+const DONE_TEXTS: Record<string, string> = {
+  unknownResult: `${CHECK_FIRST} TradinX stops looking for the order and will not exit these units.`,
+  exitNeeded: `${CHECK_FIRST} TradinX counts these units as gone and will not exit them.`,
+  lateFillNotExited: `${CHECK_FIRST} TradinX counts these units as gone and will not exit them.`,
+  positionChanged: 'Compare the followers with the lead first. TradinX then goes on from what the lead holds now.',
+}
+export const doneText = (kind: string): string => lookUp(DONE_TEXTS, kind) ?? CHECK_FIRST

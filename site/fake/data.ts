@@ -96,6 +96,6 @@ export const mainSetup = (day: string): SetupDetail => ({
 
 export const practiceSetup = (): SetupDetail => ({
   id: PRACTICE, name: 'Practice run', state: 'off', lead: 'paper2', start: null, notLoggedIn: [],
-  followers: [follower('paper3', { multiplier: '1' }, null, [openUnits('paper3', PE, 1)])],
+  followers: [follower('paper3', { multiplier: '1' }, '0', [openUnits('paper3', PE, 1)])],
   leadPnl: null, leadOpen: [], feed: 'away', pricesAt: null, copies: [],
 })

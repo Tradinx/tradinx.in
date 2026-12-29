@@ -16,20 +16,24 @@ type Known<T> = Omit<Live<T>, 'refresh'> & { key: string }
 
 const nothing = <T>(key: string): Known<T> => ({ key, value: null, at: null, failure: null })
 
+/** How long to wait before it asks again. It may depend on the last answer. */
+export type Pace<T> = number | ((last: T | null) => number)
+
 /** Asks again and again while the page can be seen, one request at a time. */
-export function useLive<T>(key: string, ask: (signal: AbortSignal) => Promise<T>, everyMs: number): Live<T> {
+export function useLive<T>(key: string, ask: (signal: AbortSignal) => Promise<T>, pace: Pace<T>): Live<T> {
   const [known, setKnown] = useState<Known<T>>(() => nothing(key))
   const onFailure = useFailures()
-  const latest = useRef({ ask, everyMs, onFailure })
+  const latest = useRef({ ask, pace, onFailure })
   const run = useRef<() => void>(() => undefined)
 
   useEffect(() => {
-    latest.current = { ask, everyMs, onFailure }
+    latest.current = { ask, pace, onFailure }
   })
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
     let request = new AbortController()
+    let last: T | null = null
     const start = async () => {
       clearTimeout(timer)
       request.abort()
@@ -40,6 +44,7 @@ export function useLive<T>(key: string, ask: (signal: AbortSignal) => Promise<T>
       try {
         const value = await latest.current.ask(own.signal)
         if (own.signal.aborted) return
+        last = value
         setKnown({ key, value, at, failure: null })
       } catch (error) {
         if (own.signal.aborted) return
@@ -47,7 +52,8 @@ export function useLive<T>(key: string, ask: (signal: AbortSignal) => Promise<T>
         setKnown((old) => ({ ...(old.key === key ? old : nothing<T>(key)), failure }))
         latest.current.onFailure(failure)
       }
-      timer = setTimeout(start, latest.current.everyMs)
+      const { pace } = latest.current
+      timer = setTimeout(start, typeof pace === 'number' ? pace : pace(last))
     }
     const onVisibility = () => {
       clearTimeout(timer)
