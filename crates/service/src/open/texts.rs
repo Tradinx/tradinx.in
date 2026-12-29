@@ -10,6 +10,8 @@ const MARK: &str = "Mark this as done once you have exited them.";
 /// For every text that names units which an earlier alert can have named: nobody
 /// but the user knows that they are the same ones.
 pub const EXITED: &str = "If you have exited them yourself already, only mark this as done.";
+/// The alert before can have named fewer of them.
+pub const EXITED_SOME: &str = "If you have exited some of them, exit only the others.";
 
 /// Why nothing may be exited by hand in a setup that is on.
 pub const UNSEEN: &str = "this service does not see what you exit, and would otherwise exit as \
@@ -30,7 +32,7 @@ pub const CANCEL_AND_EXIT: &str =
 
 /// For units that nothing exits any more.
 fn only_by_the_user() -> String {
-    format!("{EXITED} {CANCEL_AND_EXIT} {MARK}")
+    format!("{EXITED} {EXITED_SOME} {CANCEL_AND_EXIT} {MARK}")
 }
 
 /// `units` of the instrument in the account. With a sign they are sold ones.
@@ -176,8 +178,8 @@ impl Place<'_> {
         let text = format!(
             "The setup was turned on again or deleted before everything was exited. {open}, and \
              nothing exits them, because the setup does not know them any more.{held} {EXITED} \
-             Otherwise check the position in your broker's app and exit them there if you do not \
-             want them. {MARK}"
+             {EXITED_SOME} Otherwise check the position in your broker's app and exit them there if \
+             you do not want them. {MARK}"
         );
         let copy_id = copy_id.map(str::to_string);
         self.alert(AlertKind::LeftBehind, copy_id, units, text)
@@ -187,9 +189,9 @@ impl Place<'_> {
     pub(super) fn behind_in_doubt(&self, copy_id: &str, units: i64) -> Alert {
         let text = format!(
             "The setup was turned on again or deleted, and nobody knows what became of an exit from \
-             before. {} may still be open, and nothing exits them. {EXITED} Otherwise check the \
-             position in your broker's app and exit them there if they are open and you do not want \
-             them. {MARK}",
+             before. {} may still be open, and nothing exits them. {EXITED} {EXITED_SOME} Otherwise \
+             check the position in your broker's app and exit them there if they are open and you do \
+             not want them. {MARK}",
             self.units(units)
         );
         let copy_id = Some(copy_id.to_string());

@@ -31,6 +31,7 @@ mod logs;
 mod mongo;
 mod not_off;
 mod old_units;
+mod partly;
 mod repeats;
 mod stops;
 mod told_twice;

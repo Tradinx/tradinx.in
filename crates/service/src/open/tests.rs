@@ -710,3 +710,23 @@ fn whoever_is_told_to_exit_units_is_told_to_turn_the_setup_off_first() {
     let text = left(Cause::HeldBack);
     assert!(!text.contains("turned off"), "{text}");
 }
+
+/// Each of these can come after another one that has named fewer units.
+#[test]
+fn whoever_has_exited_some_of_the_units_is_told_to_exit_only_the_others() {
+    let (account, key) = (account(), key());
+    let place = place("S1", &account, &key);
+    let all = [
+        place.left(Cause::Failed("Why.".into()), ALL, None),
+        place.left(Cause::Stopped, ALL, None),
+        place.left(Cause::Late(75), ALL, None),
+        place.in_doubt("C1", 75),
+        place.behind(None, Some(75), 0),
+        place.behind(Some("C1"), None, 0),
+        place.behind_in_doubt("C1", 75),
+    ];
+    for told in all {
+        let both = format!("{EXITED} {EXITED_SOME}");
+        assert!(told.text.contains(&both), "{}", told.text);
+    }
+}
