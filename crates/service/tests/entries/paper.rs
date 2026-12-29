@@ -101,8 +101,10 @@ async fn without_an_answer_there_is_no_entry() {
     for (order, behaviour) in [("2", refused), ("3", held)] {
         desk.fake().script(behaviour);
         let entry = desk.lead(order, Side::Buy, 75).await;
-        let sent = timeout(Duration::from_secs(20), desk.send(&entry)).await;
-        assert_eq!(sent.unwrap()[0].reason, Some(SkipReason::OnlyPaper));
+        // Cirrus itself is waited for longer than this.
+        let sent = timeout(Duration::from_secs(4), desk.send(&entry)).await;
+        let sent = sent.expect("the entry has waited too long");
+        assert_eq!(sent[0].reason, Some(SkipReason::OnlyPaper));
     }
     assert_eq!(desk.requests().len(), before);
 }
