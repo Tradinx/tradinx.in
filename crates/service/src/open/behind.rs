@@ -2,7 +2,7 @@
 //! now does not know them, so the alerts and the exits themselves are all there
 //! is.
 
-use tradinx_core::{open_units, Book, Copy, CopyKind, CopyState, Setup, Side};
+use tradinx_core::{open_units, Book, Copy, CopyKind, CopyState, Halt, Side};
 
 use super::late::units_left;
 use super::texts::{too_much, Place, Sale, TooMany};
@@ -182,12 +182,13 @@ pub fn closed_late(before: &Copy, after: &Copy) -> i64 {
     closed_as_due(before, after)
 }
 
-/// How many of them any other exit of the book of now has closed although its
-/// follower gets none any more. Its request had left before.
-pub fn closed_after_stop(before: &Copy, after: &Copy, setup: Option<&Setup>) -> i64 {
+/// How many of them any other exit of the book of now has closed although copying was
+/// stopped since it was given, or since the user asked for it. Its request had left
+/// before. `halt` is None when the setup was deleted.
+pub fn closed_after_stop(before: &Copy, after: &Copy, halt: Option<Halt>) -> i64 {
     let is_exit = matches!(after.kind, CopyKind::Exit { .. });
-    let is_copying = setup.is_some_and(|setup| setup.is_copying(&after.follower));
-    if !is_exit || is_copying || before.never_placed > 0 || before.is_written_off {
+    let is_meant = halt.is_some_and(|halt| halt <= after.asked_while.unwrap_or(Halt::No));
+    if !is_exit || is_meant || before.never_placed > 0 || before.is_written_off {
         return 0;
     }
     closed_as_due(before, after)

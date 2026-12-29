@@ -10,6 +10,7 @@ use super::super::entries::save::Tries;
 use super::super::Ctx;
 use super::count::count_exit;
 use super::ending::{ended_in_book, ended_without_book, is_exiting, is_seen_as_now, Ending};
+use super::gone;
 use super::resting::{others_with_old_orders, units_resting};
 use super::still_open::{others_that_can_fill, told};
 use super::told::at_the_end;
@@ -85,13 +86,7 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
         Some(book) => next_of(ctx, copy, ending, book, setup.as_ref()),
         None => (None, None),
     };
-    let alerts = at_the_end(&after, ending, book.as_ref());
-    let open = others.iter().map(|(before, after)| told(before, after));
-    let raised = alerts.raised.into_iter();
-    let alerts = AlertChanges {
-        raised: raised.chain(open.flat_map(|told| told.raised)).collect(),
-        ..alerts
-    };
+    let alerts = alerts_of(ctx, (&after, ending), book.as_ref(), &others).await?;
     let cause = ending.cause();
     let change = CopyChange {
         book: book.as_ref(),
@@ -106,6 +101,23 @@ pub async fn finish_once(ctx: &Ctx, copy: &Copy, ending: &Ending) -> Result<Fini
     ctx.save(&change).await?;
     alerts.raised.iter().for_each(|alert| ctx.tell(alert));
     Ok(Finished::Ended(next.map(Box::new)))
+}
+
+/// All that this end says about itself and about `others`, each before and after it.
+async fn alerts_of(
+    ctx: &Ctx,
+    (exit, ending): (&Copy, &Ending),
+    book: Option<&Book>,
+    others: &[(Copy, Copy)],
+) -> Result<AlertChanges, StoreError> {
+    let alerts = at_the_end(exit, ending, book);
+    let gone = gone::told(ctx, exit, ending).await?;
+    let open = others.iter().map(|(before, after)| told(before, after));
+    let open = open.flat_map(|told| told.raised);
+    Ok(AlertChanges {
+        raised: alerts.raised.into_iter().chain(gone).chain(open).collect(),
+        ..alerts
+    })
 }
 
 /// True while open orders can still close all that is due.

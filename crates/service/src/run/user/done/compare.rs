@@ -6,12 +6,13 @@ use futures_util::future::join_all;
 use tradinx_cirrus::OrderData;
 use tradinx_core::{AccountId, Book, PositionKey};
 
-use super::super::super::exits::new_net;
+use super::super::super::exits::{behind, new_net};
 use super::super::super::orders::product;
 use super::super::super::Ctx;
+use super::super::numbers::Unfit;
 use super::super::state::UserLoop;
-use super::{Change, DoneError, Next, Unfit};
-use crate::alerts::{Alert, AlertKind, SavedAlert};
+use super::{Change, DoneError, Next};
+use crate::alerts::SavedAlert;
 use crate::open::copied_units;
 use crate::store::StoreError;
 
@@ -38,31 +39,23 @@ pub async fn read_all(ctx: &Ctx, places: Vec<(AccountId, PositionKey)>) -> Vec<P
     join_all(reads).await
 }
 
+/// None when nobody can say what the account holds there.
+pub fn position_of<'a>(
+    read: &'a [Position],
+    (account, key): (&AccountId, &PositionKey),
+) -> Option<&'a Position> {
+    let mut read = read.iter();
+    let own = read.find(|row| row.account == *account && row.key == *key);
+    own.filter(|row| row.net.is_some())
+}
+
 /// More fills since a position was read mean that it is an old one.
-fn filled(ctx: &Ctx, account: &AccountId, key: &PositionKey) -> i64 {
+pub fn filled(ctx: &Ctx, account: &AccountId, key: &PositionKey) -> i64 {
     let is_own = |row: &OrderData| {
         row.instrument_token == key.instrument && product(row.product).ok() == Some(key.product)
     };
     let orders = ctx.known.orders(account).into_iter();
     orders.filter(is_own).map(|row| row.filled_qty).sum()
-}
-
-/// What an alert names of an earlier book, with its sign. No book has it.
-fn behind(open: &[SavedAlert], account: &AccountId, key: &PositionKey) -> i64 {
-    let parts = open.iter().flat_map(|row| &row.parts);
-    let own = parts.filter(|part| {
-        part.kind == AlertKind::LeftBehind
-            && part.account.as_ref() == Some(account)
-            && part.key.as_ref() == Some(key)
-    });
-    let units = |part: &Alert| {
-        let units = part.units.unwrap_or(0);
-        match part.is_sold {
-            true => -units,
-            false => units,
-        }
-    };
-    own.map(units).sum()
 }
 
 /// Whether an account holds more than the setups would count: then units that are said
@@ -114,6 +107,7 @@ impl UserLoop {
                     key,
                     holds: net,
                     would_count,
+                    closed_by_others: 0,
                 });
             }
         }

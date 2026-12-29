@@ -58,9 +58,12 @@ async fn an_order_that_explains_an_empty_account_was_not_too_much() {
     settled(&room, &lost).await;
     room.follow_to_the_end().await;
     assert_eq!((room.sold("F1"), room.desk.held("F1").await), (75, 0));
+    // Until then nobody can say who has closed them.
+    assert_eq!(room.gone().await.len(), 1);
 
     shows_up(&room, &lost).await;
 
+    assert_eq!(room.gone().await, []);
     assert!(room.alerts().await.is_empty());
     assert_eq!(room.desk.held("F1").await, 0);
 }

@@ -1,7 +1,7 @@
 use rust_decimal::Decimal;
 use tradinx_core::{
-    AccountId, Book, Copy, CopyKind, CopyState, Exiting, Follower, Held, InDoubt, InstrumentId,
-    PositionKey, Product, SetupState, Share, Side, Size,
+    AccountId, Book, Copy, CopyKind, CopyState, Exiting, Follower, Halt, Held, InDoubt,
+    InstrumentId, PositionKey, Product, SetupState, Share, Side, Size,
 };
 
 use super::*;
@@ -424,15 +424,19 @@ fn an_exit_that_has_left_is_told_when_it_fills_after_a_stop() {
         closed_too_many,
         ..settled(&exit(), 100)
     };
-    let sold = |setup: Option<&Setup>| closed_after_stop(&exit(), &after(25), setup);
-    let off = Setup {
-        state: SetupState::Off,
-        ..copying()
+    let sold = |asked_while, halt| {
+        let after = Copy {
+            asked_while,
+            ..after(25)
+        };
+        closed_after_stop(&exit(), &after, halt)
     };
-    assert_eq!(
-        [sold(None), sold(Some(&off)), sold(Some(&copying()))],
-        [75, 75, 0]
-    );
+    let (no, stopped, off) = (Halt::No, Halt::Stopped, Halt::Off);
+    let of_the_rules = [None, Some(off), Some(stopped), Some(no)];
+    assert_eq!(of_the_rules.map(|halt| sold(None, halt)), [75, 75, 75, 0]);
+    // The user wanted these gone, and has stopped copying further since or not.
+    let asked = |halt| sold(Some(stopped), halt);
+    assert_eq!([Some(stopped), Some(off), None].map(asked), [0, 75, 75]);
     let elsewhere = [
         Copy {
             never_placed: 150,

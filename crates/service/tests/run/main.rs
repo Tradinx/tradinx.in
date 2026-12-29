@@ -20,6 +20,7 @@ mod differing;
 mod done;
 mod done_compared;
 mod exit_now;
+mod exit_seen;
 mod failing;
 mod feed;
 #[allow(dead_code)]

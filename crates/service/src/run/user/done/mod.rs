@@ -16,11 +16,13 @@ use tradinx_core::{open_units, AccountId, Book, Copy, NotYet, PositionKey, Setup
 
 use super::begin::NotReady;
 use super::conflicts::Conflicts;
+use super::exit_now::ExitNow;
+use super::numbers::{in_words, list, Unfit};
 use super::state::{Report, UserLoop};
 use crate::alerts::{AlertKind, SavedAlert};
 use crate::store::{DoneChange, StoreError};
 use claims::{after, all_of, asks, exits_of, without, Asks, Claim};
-pub(super) use compare::Position;
+pub(super) use compare::{filled, position_of, Position};
 
 /// An open alert as the user was told it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,16 +46,42 @@ impl From<&SavedAlert> for Seen {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+impl Seen {
+    /// The open alert about the same, whatever it says now.
+    pub(super) fn find<'a>(&self, open: &'a [SavedAlert]) -> Option<&'a SavedAlert> {
+        open.iter().find(|row| {
+            let alert = &row.alert;
+            (alert.kind, &alert.account, &alert.key) == (self.kind, &self.account, &self.key)
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Says {
     /// The units are gone. The account must not hold more than is left without them.
     #[default]
     Gone,
-    /// The same after `DoesNotFit` or `PositionUnknown`: the user has seen the numbers,
-    /// and what the account holds in addition is their own.
-    GoneForSure,
+    /// The same after `DoesNotFit`, with its numbers: the user has seen them, and what
+    /// the account holds in addition is their own. When they are others by now, nothing
+    /// is done. Without any after `PositionUnknown`.
+    GoneForSure(Vec<Unfit>),
     /// Only for `ExitedTooMuch`: no order has closed them, so nothing changes.
     StillThere,
+}
+
+impl Says {
+    /// True when the user has seen this answer before, with these numbers.
+    fn knows(&self, next: &Next) -> bool {
+        match (self, next) {
+            (Says::GoneForSure(seen), Next::Answer(Err(DoneError::DoesNotFit(places)))) => {
+                seen == places
+            }
+            (Says::GoneForSure(seen), Next::Answer(Err(DoneError::PositionUnknown))) => {
+                seen.is_empty()
+            }
+            _ => false,
+        }
+    }
 }
 
 /// The alert is closed.
@@ -72,16 +100,6 @@ pub struct InDoubt {
     pub account: AccountId,
     pub key: PositionKey,
     pub units: i64,
-}
-
-/// What an account holds of a position, with its sign.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Unfit {
-    pub account: AccountId,
-    pub key: PositionKey,
-    pub holds: i64,
-    /// What all setups would count there afterwards.
-    pub would_count: i64,
 }
 
 /// Nothing was changed.
@@ -108,24 +126,19 @@ pub enum DoneError {
 
 impl fmt::Display for DoneError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+        let text = match self {
             DoneError::NotReady(why) => return why.fmt(f),
             DoneError::NotYet(why) => return why.fmt(f),
             DoneError::Store(error) => return error.fmt(f),
             DoneError::DoesNotFit(places) => {
-                let place = |place: &Unfit| {
-                    format!(
-                        "Account {} holds {} units of {}, but without these units it should hold \
-                         {}.",
-                        place.account.0, place.holds, place.key.instrument.0, place.would_count
-                    )
+                let counted = |place: &Unfit| {
+                    let units = in_words(place.would_count);
+                    format!("without these units it should hold {units}")
                 };
-                let places: Vec<_> = places.iter().map(place).collect();
-                let confirm = "Confirm it if the others are your own, or if you exit these \
-                               yourself now.";
-                return write!(f, "{} {confirm}", places.join(" "));
+                list(f, places, counted)?;
+                "Confirm it if the others are your own, or if you exit these yourself now."
             }
-            DoneError::NotFound => "This alert is closed already.",
+            DoneError::NotFound => IS_CLOSED,
             DoneError::Changed => "This alert has changed. Read it again.",
             DoneError::ClosesItself => "This alert closes by itself when it is over.",
             DoneError::AsksForTheLead => "This alert asks about the position of the lead.",
@@ -136,9 +149,15 @@ impl fmt::Display for DoneError {
                  yourself now."
             }
             DoneError::GoesOn => "This takes longer. Look at the alerts in a minute.",
-        })
+        };
+        f.write_str(text)
     }
 }
+
+/// Units can move from one alert to another while the user reads.
+pub(super) const IS_CLOSED: &str = "This alert is closed already. Look at the other alerts of \
+                                    this position before you exit anything: they can name its \
+                                    units now.";
 
 impl std::error::Error for DoneError {}
 
@@ -159,15 +178,20 @@ pub struct Finish {
     pub answer: oneshot::Sender<Result<Done, DoneError>>,
 }
 
-/// A request that waits for positions.
+/// Those that wait for positions.
+pub(super) enum Asked {
+    Done(Finish),
+    ExitNow(ExitNow),
+}
+
 pub(super) struct Reading {
-    request: Finish,
+    pub request: Asked,
     /// How often they were read.
-    count: u32,
+    pub count: u32,
 }
 
 /// After so many reads with a fill in between, the user has to try again.
-const MOST_READS: u32 = 3;
+pub(super) const MOST_READS: u32 = 3;
 
 enum Next {
     Answer(Result<Done, DoneError>),
@@ -191,7 +215,7 @@ struct Change {
 
 impl UserLoop {
     pub(super) async fn on_done(&mut self, request: Finish) -> Result<(), StoreError> {
-        self.go_on_with(Reading { request, count: 0 }, None).await
+        self.go_on_with_done((request, 0), None).await
     }
 
     /// None when the work broke off.
@@ -200,21 +224,21 @@ impl UserLoop {
         number: u64,
         read: Option<Vec<Position>>,
     ) -> Result<(), StoreError> {
-        match self.reading.remove(&number) {
-            Some(reading) => {
-                self.go_on_with(reading, Some(read.unwrap_or_default()))
-                    .await
-            }
-            None => Ok(()),
+        let Some(Reading { request, count }) = self.reading.remove(&number) else {
+            return Ok(());
+        };
+        let read = Some(read.unwrap_or_default());
+        match request {
+            Asked::Done(request) => self.go_on_with_done((request, count), read).await,
+            Asked::ExitNow(request) => self.go_on_with_exit((request, count), read).await,
         }
     }
 
-    async fn go_on_with(
+    async fn go_on_with_done(
         &mut self,
-        reading: Reading,
+        (request, count): (Finish, u32),
         read: Option<Vec<Position>>,
     ) -> Result<(), StoreError> {
-        let Reading { request, count } = reading;
         let mut conflicts = Conflicts::default();
         let next = loop {
             match self.try_to_end(&request, read.as_deref()).await {
@@ -228,7 +252,7 @@ impl UserLoop {
             Next::Answer(answer) => answer,
             Next::Read(_) if count >= MOST_READS => Err(DoneError::NotYet(NotYet::OnItsWay)),
             Next::Read(places) => {
-                let count = count + 1;
+                let (request, count) = (Asked::Done(request), count + 1);
                 self.read_positions(Reading { request, count }, places);
                 return Ok(());
             }
@@ -238,7 +262,11 @@ impl UserLoop {
         Ok(())
     }
 
-    fn read_positions(&mut self, reading: Reading, places: Vec<(AccountId, PositionKey)>) {
+    pub(super) fn read_positions(
+        &mut self,
+        reading: Reading,
+        places: Vec<(AccountId, PositionKey)>,
+    ) {
         self.readings += 1;
         let (number, ctx) = (self.readings, self.ctx.clone());
         self.reading.insert(number, reading);
@@ -256,17 +284,13 @@ impl UserLoop {
         let (store, user) = (&self.ctx.store, &self.ctx.user);
         let seen = &request.seen;
         let open = store.open_alerts(user).await?;
-        let is_it = |row: &&SavedAlert| {
-            let alert = &row.alert;
-            (alert.kind, &alert.account, &alert.key) == (seen.kind, &seen.account, &seen.key)
-        };
-        let Some(alert) = open.iter().find(is_it) else {
+        let Some(alert) = seen.find(&open) else {
             return Ok(DoneError::NotFound.into());
         };
         if Seen::from(alert) != *seen {
             return Ok(DoneError::Changed.into());
         }
-        let claims = match asks(alert, request.says) {
+        let claims = match asks(alert, &request.says) {
             Ok(Asks::Units(claims)) => claims,
             Ok(Asks::AllThatIsOff) => self.all_that_is_off().await?,
             Err(why) => return Ok(why.into()),
@@ -275,8 +299,9 @@ impl UserLoop {
             Ok(change) => change,
             Err(why) => return Ok(DoneError::NotYet(why).into()),
         };
-        if request.says == Says::Gone && change.has_units() {
-            if let Some(next) = self.compare(&change, &open, read).await? {
+        if change.has_units() {
+            let next = self.compare(&change, &open, read).await?;
+            if let Some(next) = next.filter(|next| !request.says.knows(next)) {
                 return Ok(next);
             }
         }

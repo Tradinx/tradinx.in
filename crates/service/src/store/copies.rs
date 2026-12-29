@@ -3,11 +3,11 @@ use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{doc, serialize_to_bson, Bson, Document};
 use mongodb::ClientSession;
 use serde::Serialize;
-use tradinx_core::{AccountId, Book, Copy, CopyKind, CopyState, Setup};
+use tradinx_core::{AccountId, Book, Copy, CopyKind, CopyState, Halt, PositionKey, Setup};
 
-use crate::alerts::{Alert, AlertChanges, Cause};
+use crate::alerts::{Alert, AlertChanges, AlertKind, Cause, Solved};
 use crate::india;
-use crate::open::{closed_after_stop, closed_late, News, Sale};
+use crate::open::{closed_after_stop, closed_late, is_explained_now, News, Sale};
 
 use super::books::next;
 use super::open::{Bookless, Units, Writer};
@@ -184,6 +184,23 @@ impl Store {
     ) -> Result<Vec<Copy>, StoreError> {
         let any = with_old_orders(now).to_vec();
         let filter = doc! { "user": user, "copy.follower": &follower.0, "$or": any };
+        Ok(self.found_sorted(filter).await?.rows)
+    }
+
+    /// All exits of today for one position of a follower, in every setup.
+    pub async fn exits_of_today(
+        &self,
+        user: &str,
+        (follower, key): (&AccountId, &PositionKey),
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Copy>, StoreError> {
+        let filter = doc! {
+            "user": user,
+            "copy.follower": &follower.0,
+            "copy.key": to_bson(key)?,
+            "copy.kind.Exit": { "$exists": true },
+            "created_at": { "$gte": bson_date(india::midnight(now)) },
+        };
         Ok(self.found_sorted(filter).await?.rows)
     }
 
@@ -441,12 +458,44 @@ impl Work for SaveCopy<'_> {
             let write = store.write_alerts(self.user, alerts, self.write, now, session);
             write.await?;
         }
+        self.end_gone(store, session, now).await?;
         let versions = (row.version, &others[..]);
         self.tell_open_units(store, versions, session, now).await
     }
 }
 
 impl SaveCopy<'_> {
+    /// The user need not ask any more who has closed units that were gone, once our own
+    /// orders have closed them all.
+    async fn end_gone(
+        &self,
+        store: &Store,
+        session: &mut ClientSession,
+        now: DateTime<Utc>,
+    ) -> Result<(), Failure> {
+        let own = (self.change.before, self.change.after);
+        let others = self
+            .change
+            .others
+            .iter()
+            .map(|(before, after)| (before, after));
+        let explained = others.chain([own]);
+        let explained = explained.filter(|(before, after)| is_explained_now(before, after));
+        let solved = explained.map(|(_, exit)| Solved {
+            kinds: vec![AlertKind::HeldFewer, AlertKind::ClosedElsewhere],
+            account: Some(exit.follower.clone()),
+            key: Some(exit.key.clone()),
+            setup_id: Some(exit.setup_id.clone()),
+            copy_id: Some(exit.id.clone()),
+        });
+        let changes = AlertChanges {
+            solved: solved.collect(),
+            raised: Vec::new(),
+        };
+        let write = store.write_alerts(self.user, &changes, self.write, now, session);
+        write.await
+    }
+
     /// Whoever finds more of these later must know that no book has their units
     /// any more. Those of an earlier book know it, and one that is not worked out
     /// yet can be for units that are copied later.
@@ -482,14 +531,17 @@ impl SaveCopy<'_> {
     ) -> Result<i64, Failure> {
         let (before, copy) = (self.change.before, self.change.after);
         let most = closed_after_stop(before, copy, None);
-        if most == 0 || self.change.is_off {
-            return Ok(most);
+        if most == 0 {
+            return Ok(0);
+        }
+        if self.change.is_off {
+            return Ok(closed_after_stop(before, copy, Some(Halt::Off)));
         }
         let setup = store
             .setup_row(self.user, &copy.setup_id, session)
             .await?
-            .map(|row| row.setup);
-        Ok(closed_after_stop(before, copy, setup.as_ref()))
+            .map(|row| row.setup.halt_of(&copy.follower));
+        Ok(closed_after_stop(before, copy, setup))
     }
 
     /// The versions are those of the copy and of the others.

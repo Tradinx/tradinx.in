@@ -52,7 +52,7 @@ fn units_of(asks: Asks) -> Vec<Units> {
 
 #[test]
 fn each_kind_is_done_or_says_why_not() {
-    let asked = |part: Alert| asks(&saved(part), Says::Gone).map(units_of);
+    let asked = |part: Alert| asks(&saved(part), &Says::Gone).map(units_of);
     let of = |kind, units| asked(part(kind, units));
     use AlertKind::*;
     for kind in [StillOpen, DailyLoss, LoginNeeded, FeedLost] {
@@ -92,7 +92,7 @@ fn an_alert_that_still_goes_on_is_not_done() {
             unsaved: unsaved.iter().map(|id| (id.to_string(), 0)).collect(),
             ..part(kind, None)
         };
-        asks(&saved(part), Says::Gone).map(units_of)
+        asks(&saved(part), &Says::Gone).map(units_of)
     };
     let (removed, stopped) = (AlertKind::AccessRemoved, AlertKind::CopyingStopped);
     let not_yet = Err(DoneError::ClosesItself);
@@ -106,7 +106,7 @@ fn an_alert_that_still_goes_on_is_not_done() {
 
 #[test]
 fn only_units_that_were_said_to_be_closed_can_still_be_there() {
-    let asked = |part: Alert| asks(&saved(part), Says::StillThere).map(units_of);
+    let asked = |part: Alert| asks(&saved(part), &Says::StillThere).map(units_of);
     let too_much = |uncounted| Alert {
         uncounted,
         ..part(AlertKind::ExitedTooMuch, None)

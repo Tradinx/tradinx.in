@@ -23,6 +23,8 @@ use crate::world::USER;
 /// Far longer than any test works.
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 const EXIT_PATH: &str = "/v1/positions/exit";
+/// About units that an exit did not find any more.
+const GONE: [AlertKind; 2] = [AlertKind::HeldFewer, AlertKind::ClosedElsewhere];
 
 type Act = Box<dyn FnOnce(&FakeCirrus) + Send>;
 
@@ -400,8 +402,20 @@ impl Room {
         asked.unwrap();
     }
 
+    /// Without those about units that an exit did not find any more, see `gone`.
     pub async fn alerts(&self) -> Vec<SavedAlert> {
-        self.desk.ctx.store.open_alerts(USER).await.unwrap()
+        let mut alerts = self.desk.ctx.store.open_alerts(USER).await.unwrap();
+        alerts.retain(|row| !GONE.contains(&row.alert.kind));
+        alerts
+    }
+
+    /// The kinds and the texts of those.
+    pub async fn gone(&self) -> Vec<(AlertKind, String)> {
+        let alerts = self.desk.ctx.store.open_alerts(USER).await.unwrap();
+        let gone = alerts
+            .into_iter()
+            .map(|row| (row.alert.kind, row.alert.text));
+        gone.filter(|(kind, _)| GONE.contains(kind)).collect()
     }
 
     pub async fn alert_kinds(&self) -> Vec<AlertKind> {

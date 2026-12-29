@@ -25,8 +25,12 @@ async fn already_flat_clears_what_is_held() {
         assert_eq!(exit.reason, Some(SkipReason::AlreadyFlat));
         let held = room.desk.book().await.held.remove(0);
         assert_eq!((held.units, held.shares.len()), (0, 0));
-        assert_eq!(room.desk.told(), []);
+        // An order of the user has closed them, and has come with the order book.
+        assert_eq!(room.desk.told(), [(exit.id, AlertKind::ClosedElsewhere)]);
         assert!(room.alerts().await.is_empty());
+        let [(kind, text)] = <[_; 1]>::try_from(room.gone().await).unwrap();
+        assert_eq!(kind, AlertKind::ClosedElsewhere);
+        assert!(text.contains("75 units of I1 in account F1"), "{text}");
     }
 }
 

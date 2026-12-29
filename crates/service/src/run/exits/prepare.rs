@@ -5,13 +5,14 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use tokio::task::JoinHandle;
-use tradinx_core::{on_units_gone, plan_exit, Book, Copy, CopyKind, CopyState, SkipReason};
+use tradinx_core::{plan_exit, plan_exit_within, Copy, CopyKind, CopyState, SkipReason};
 
 use super::super::entries::count::book_of;
 use super::super::entries::follow::{end_unknown, settle_entry};
 use super::super::entries::save::{find, Tries};
 use super::super::Ctx;
 use super::answer::Refusal;
+use super::elsewhere::most_of;
 use super::ending::{fills_of, is_exiting, Ending};
 use super::finish::{ended_before, finish, finish_once, Finished};
 use super::position::net_now;
@@ -19,6 +20,11 @@ use crate::store::{CopyChange, StoreError};
 
 /// How long an exit waits for the entries before it.
 const LONGEST_SETTLING: Duration = Duration::from_secs(15);
+
+const NO_WHOLE_LOT: &str = "The account holds less than one lot of them, so nothing was sent.";
+const OF_ANOTHER_SETUP: &str =
+    "What the account still holds was copied by another setup, or another alert names it, so \
+     nothing was sent. If you have exited these units yourself, choose \"Done\".";
 
 type Settling = JoinHandle<Result<Copy, StoreError>>;
 
@@ -142,16 +148,6 @@ async fn look(ctx: &Ctx, exit: &Copy) -> Result<Option<Looked>, StoreError> {
     Ok(net.map(|net| Looked { net, fills }))
 }
 
-/// The book with no more units than the account holds. One that is flat or has
-/// turned is left to the request: its answer writes off what else is open too.
-fn as_held(book: &Book, exit: &Copy, looked: &Looked) -> Book {
-    let (account, key) = (&exit.follower, &exit.key);
-    match looked.net * exit.side.sign() < 0 {
-        true => on_units_gone(book, account, key, looked.net.abs()),
-        false => book.clone(),
-    }
-}
-
 async fn plan_once(
     ctx: &Ctx,
     exit: &Copy,
@@ -165,10 +161,22 @@ async fn plan_once(
     if looked.is_some_and(|looked| looked.fills != fills_of(&book, exit)) {
         return Ok(Some(Finished::LookAgain));
     }
-    let book = looked.map_or(book.clone(), |looked| as_held(&book, exit, looked));
-    let (book, units) = plan_exit(&book, exit);
+    let most = match looked {
+        // Read after the position, so what another setup copies meanwhile is not sold.
+        Some(looked) => most_of(ctx, exit, looked.net).await?,
+        None => None,
+    };
+    let (planned, due) = plan_exit(&book, exit);
+    let (book, units) = match most.filter(|most| *most < due) {
+        Some(most) => plan_exit_within(&book, exit, most),
+        None => (planned, due),
+    };
     if units <= 0 {
-        let ending = Ending::NothingToSend(Box::new(book));
+        let ending = match (due > 0, most) {
+            (true, Some(0)) => Ending::failed(OF_ANOTHER_SETUP.to_string()),
+            (true, _) => Ending::failed(NO_WHOLE_LOT.to_string()),
+            (false, _) => Ending::NothingToSend(Box::new(book)),
+        };
         return finish_once(ctx, exit, &ending).await.map(Some);
     }
     let planned = Copy {

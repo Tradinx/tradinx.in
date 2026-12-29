@@ -12,14 +12,14 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tradinx_cirrus::{Cirrus, FeedTimings};
-use tradinx_core::{AccountId, PositionKey};
+use tradinx_core::PositionKey;
 use url::Url;
 
 use super::term::Term;
 use super::user::{
     DeleteError, Deleted, Deletion, Done, DoneError, ExitAsked, ExitNow, ExitNowError, Finish,
     NotReady, Request, Says, Seen, Source, TakeLead, TakeLeadError, TakenOver, TurnOn, TurnOnError,
-    TurnedOn,
+    TurnedOn, Unfit,
 };
 use super::{Gate, Notice, Parts, Timings};
 use crate::clock::Clock;
@@ -338,21 +338,22 @@ impl Runner {
     }
 
     /// "Exit now": exits what the follower holds of this position and the lead does
-    /// not. The follower goes on copying, if it does. Units from before the setup was
-    /// turned on again (`LeftBehind`) are not known here any more.
+    /// not, as this alert names it: one exit for each setup that it is about. The
+    /// follower goes on copying, if it does. Units from before the setup was turned on
+    /// again (`LeftBehind`) are not known here any more.
+    ///
+    /// `numbers_seen` are those of `DoesNotFit` when the user says yes to them.
     pub async fn exit_now(
         &self,
         user: &str,
-        setup_id: &str,
-        account: &AccountId,
-        key: &PositionKey,
-    ) -> Result<ExitAsked, ExitNowError> {
+        seen: Seen,
+        numbers_seen: Vec<Unfit>,
+    ) -> Result<Vec<ExitAsked>, ExitNowError> {
         let asked_at = self.parts.clock.now();
         let request = |answer| {
             Request::ExitNow(ExitNow {
-                setup_id: setup_id.to_string(),
-                account: account.clone(),
-                key: key.clone(),
+                seen,
+                numbers_seen,
                 asked_at,
                 answer,
             })

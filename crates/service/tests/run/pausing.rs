@@ -6,16 +6,16 @@ use std::time::Duration;
 
 use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
-use tradinx::run::{NotReady, Resumed, Says, StateError};
+use tradinx::run::{NotReady, Resumed, StateError};
 use tradinx_core::{AccountId, Copy, CopyState, FollowerState, SetupState, Side, SkipReason};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::access_back::{remove, until_text};
 use crate::daily_loss::{holding, until_paused};
-use crate::done::done;
+use crate::done::done_for_sure;
 use crate::exit_now::{all_is_over, one_refused, until_position};
 use crate::house::*;
-use crate::repeats::{sell_by_hand, GIVEN_UP};
+use crate::repeats::{sell_by_hand, turn_off, GIVEN_UP};
 use crate::taking_over::by_hand;
 use crate::world::USER;
 
@@ -253,6 +253,18 @@ async fn a_follower_without_units_stops_and_goes_on() {
     assert_eq!(house.position("F1"), 0);
 }
 
+/// Nothing is exited with the lead then, so there is nothing that they must know.
+#[tokio::test]
+async fn a_follower_of_a_setup_that_is_off_stops_at_once() {
+    let (house, service) = House::holding("stop_off", &["F1"], 75).await;
+    turn_off(&house).await;
+
+    changed(&house, &service, What::Stop).await;
+
+    let state = house.state_of("S1", "F1").await;
+    assert_eq!(state, FollowerState::Stopped);
+}
+
 /// An exit that Cirrus wants later does not go once the follower has stopped.
 #[tokio::test]
 async fn no_exit_is_repeated_after_a_stop() {
@@ -304,7 +316,7 @@ async fn units_from_before_a_stop_go_only_by_hand_when_it_goes_on() {
         house.pass(GIVEN_UP).await;
         assert_eq!(house.position("F1"), before, "{is_sold}");
         if is_sold {
-            let answer = done(&house, &service, AlertKind::ExitNeeded, Says::GoneForSure).await;
+            let answer = done_for_sure(&house, &service, AlertKind::ExitNeeded).await;
             answer.unwrap();
             all_is_over(&house, 0, 75).await;
         } else {

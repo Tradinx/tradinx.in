@@ -34,6 +34,12 @@ pub enum AlertKind {
     PositionChanged,
     /// A late fill closed units that the follower rightly held.
     HoldsLess,
+    /// The account held fewer units than were copied when they were to go. The user has
+    /// closed them, or units of their own on the other side hide them, and then they
+    /// are still open. The setup does not count them any more.
+    HeldFewer,
+    /// The same when orders that TradinX has not placed explain all of them. Not urgent.
+    ClosedElsewhere,
     /// Three cancels did not end an entry. It can still fill.
     StillOpen,
     /// An entry filled after it was given up, and no exit follows, because the
@@ -77,6 +83,8 @@ impl AlertKind {
             | AlertKind::ProtectionLeft
             | AlertKind::ExitedTooMuch
             | AlertKind::LeftBehind
+            | AlertKind::HeldFewer
+            | AlertKind::ClosedElsewhere
             | AlertKind::LeftBehindClosed => About::Copy,
             AlertKind::LoginNeeded
             | AlertKind::AccessRemoved

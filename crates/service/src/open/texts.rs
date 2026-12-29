@@ -326,9 +326,47 @@ fn still_counted(exit: &Copy, units: i64) -> String {
     )
 }
 
+/// The account did not have the units of the exit any more, and they have left the book.
+/// Orders that TradinX has not placed can explain all of them.
+///
+/// It names no open units: nobody knows whether they are.
+pub fn gone_unseen(exit: &Copy, is_explained: bool) -> Alert {
+    let gone = units_at(
+        &exit.follower,
+        &exit.key,
+        -exit.side.sign() * exit.found_gone,
+    );
+    let (closed, closed_them, same) = match exit.side {
+        Side::Sell => ("exited", "exited them", "sell"),
+        Side::Buy => ("bought back", "bought them back", "buy"),
+    };
+    if is_explained {
+        let text = format!(
+            "{gone} were not there any more when they were to be {closed}: they were closed by an \
+             order in your broker's app or in Cirrus. The setup does not count them any more. If \
+             that is right, there is nothing to do but to choose \"Done\"."
+        );
+        return told_of(exit, AlertKind::ClosedElsewhere, text);
+    }
+    let text = format!(
+        "The account held fewer units than were copied: {gone} were missing when they were to be \
+         {closed}. The setup does not count them any more, and nothing closes them from now on. If \
+         you have {closed_them} yourself, choose \"Done\". If you have not, compare this with the \
+         orders in your broker's app. When no order there has closed them, units of your own on \
+         the other side hide them: then they are still open. To close them, {same} as many there, \
+         and then choose \"Done\"."
+    );
+    told_of(exit, AlertKind::HeldFewer, text)
+}
+
 fn exited_too_much(exit: &Copy, text: String) -> Alert {
+    told_of(exit, AlertKind::ExitedTooMuch, text)
+}
+
+/// About one exit, without a number that is worked out.
+fn told_of(exit: &Copy, kind: AlertKind, text: String) -> Alert {
     Alert {
-        kind: AlertKind::ExitedTooMuch,
+        kind,
         setup_id: Some(exit.setup_id.clone()),
         account: Some(exit.follower.clone()),
         key: Some(exit.key.clone()),

@@ -1,10 +1,10 @@
 //! A user who does exactly what a text says, and knows no more than it.
 
 use tradinx::alerts::AlertKind;
-use tradinx::run::{Done, DoneError, Says};
+use tradinx::run::Done;
 use tradinx_core::Side;
 
-use crate::done::done;
+use crate::done::done_for_sure;
 use crate::house::*;
 
 const ALL_OF_THEM: &str = " units in all. Count what you have ";
@@ -98,10 +98,7 @@ impl Reader {
 
     /// Units of their own do not fit the numbers, so they are asked again.
     async fn is_done(&self, house: &House, service: &Service, kind: AlertKind) {
-        let mut answer = done(house, service, kind, Says::Gone).await;
-        if let Err(DoneError::DoesNotFit(_) | DoneError::PositionUnknown) = answer {
-            answer = done(house, service, kind, Says::GoneForSure).await;
-        }
+        let answer = done_for_sure(house, service, kind).await;
         assert_eq!(answer, Ok(Done::default()), "{kind:?}");
     }
 }

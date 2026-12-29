@@ -7,7 +7,7 @@ use tradinx_core::Side;
 use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::access_back::{remove, until_text, BACK};
-use crate::done::{click, done, seen};
+use crate::done::{click, done, done_for_sure, seen};
 use crate::exit_now::{one_refused, refused};
 use crate::failing::two_setups;
 use crate::house::*;
@@ -121,7 +121,7 @@ async fn a_setup_that_is_on_again_keeps_what_it_has() {
     house.looked_at().await;
 
     let kind = AlertKind::AccessRemoved;
-    let answer = done(&house, &service, kind, Says::GoneForSure).await;
+    let answer = done_for_sure(&house, &service, kind).await;
 
     assert_eq!(answer, Ok(Done::default()));
     assert_eq!(house.held("F1").await, 75);

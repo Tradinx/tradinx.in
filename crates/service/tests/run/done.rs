@@ -2,12 +2,12 @@
 //! again, whatever happens next, and what they have not taken care of stays named.
 
 use tradinx::alerts::AlertKind;
-use tradinx::run::{Done, DoneError, Says, Seen, Unfit};
+use tradinx::run::{Done, DoneError, Says, Seen};
 use tradinx_core::{CopyState, NotYet, OrderState, SetupState, Side};
 use tradinx_fake_cirrus::{Behaviour, Gate, Settlement};
 
 use crate::access_back::{remove, until_text, BACK};
-use crate::exit_now::{all_is_over, one_refused, refused, until_position};
+use crate::exit_now::{all_is_over, one_refused, refused, unfit, until_position};
 use crate::house::*;
 use crate::repeats::{sell_by_hand, turn_off, GIVEN_UP};
 use crate::unreadable::until_open;
@@ -33,13 +33,18 @@ pub async fn done(house: &House, service: &Service, kind: AlertKind, says: Says)
     house.answered(click(service, &seen, says)).await
 }
 
+/// The same, and the user says yes to the numbers that they are asked with.
+pub async fn done_for_sure(house: &House, service: &Service, kind: AlertKind) -> Answer {
+    let numbers = match done(house, service, kind, Says::Gone).await {
+        Err(DoneError::DoesNotFit(numbers)) => numbers,
+        Err(DoneError::PositionUnknown) => Vec::new(),
+        answer => return answer,
+    };
+    done(house, service, kind, Says::GoneForSure(numbers)).await
+}
+
 fn does_not_fit(holds: i64, would_count: i64) -> Answer {
-    Err(DoneError::DoesNotFit(vec![Unfit {
-        account: account("F1"),
-        key: key(INSTRUMENT),
-        holds,
-        would_count,
-    }]))
+    Err(DoneError::DoesNotFit(unfit((holds, would_count, 0))))
 }
 
 /// The user also has 75 units of their own, and has exited in the app what the alert
@@ -57,7 +62,8 @@ async fn units_that_the_user_has_exited_are_not_exited_again() {
     assert_eq!(answer, does_not_fit(150, 75));
     assert_eq!(house.until_alert(kind).await.alert.units, Some(75));
     assert_eq!(house.held("F1").await, 150);
-    let answer = done(&house, &service, kind, Says::GoneForSure).await;
+    let sure = Says::GoneForSure(unfit((150, 75, 0)));
+    let answer = done(&house, &service, kind, sure).await;
 
     assert_eq!(answer, Ok(Done::default()));
     all_is_over(&house, 75, 150).await;
@@ -175,7 +181,7 @@ async fn an_exit_that_is_done_sells_nothing_whatever_became_of_it() {
 async fn units_that_no_order_has_closed_twice_stay_in_the_book() {
     let (house, service, tag) = one_lost("done_same").await;
     let kind = AlertKind::UnknownResult;
-    let answer = done(&house, &service, kind, Says::GoneForSure).await;
+    let answer = done_for_sure(&house, &service, kind).await;
     assert_eq!(answer, Ok(Done::default()));
     house.fake().settle(&tag, Settlement::Filled);
 
@@ -234,7 +240,7 @@ async fn two_clicks_and_an_alert_that_has_changed() {
     };
     house.pass_until("no more is named", is_more).await;
     house.fake().clear_script();
-    let answer = house.answered(click(&service, &first, Says::GoneForSure));
+    let answer = house.answered(click(&service, &first, Says::Gone));
     assert_eq!(answer.await, Err(DoneError::Changed));
 
     let now = seen(&house, kind).await;
@@ -263,7 +269,7 @@ async fn nothing_is_done_while_an_order_is_on_its_way() {
     house.until_reached(&gate).await;
     let kind = AlertKind::UnknownResult;
 
-    let answer = done(&house, &service, kind, Says::GoneForSure).await;
+    let answer = done(&house, &service, kind, Says::GoneForSure(Vec::new())).await;
 
     assert_eq!(answer, Err(DoneError::NotYet(NotYet::OnItsWay)));
     gate.open();
@@ -318,7 +324,7 @@ async fn the_user_can_be_sure_when_the_position_cannot_be_read() {
     assert_eq!(answer, Err(DoneError::PositionUnknown));
 
     sell_by_hand(&house);
-    let answer = done(&house, &service, kind, Says::GoneForSure).await;
+    let answer = done(&house, &service, kind, Says::GoneForSure(Vec::new())).await;
     assert_eq!(answer, Ok(Done::default()));
     house.change_account("F1", |row| row.status = "ready");
     house.looked_at().await;
@@ -331,7 +337,7 @@ async fn everything_is_done_after_the_access_was_removed() {
     let (house, service) = one_refused("done_access").await;
     remove(&house).await;
     let kind = AlertKind::AccessRemoved;
-    let answer = done(&house, &service, kind, Says::GoneForSure).await;
+    let answer = done(&house, &service, kind, Says::GoneForSure(Vec::new())).await;
     assert_eq!(answer, Err(DoneError::ClosesItself));
     house.world.logged_in(USER).await;
     until_text(&house, BACK).await;

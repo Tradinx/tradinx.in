@@ -31,9 +31,9 @@ pub use behind::{
 };
 use cause::cause_and_units;
 pub use cause::Cause;
-pub use late::{late, own_units, units_left, Late};
+pub use late::{is_explained_now, late, own_units, units_left, Late};
 pub use stop::{of_a_start, of_a_stop, started};
-pub use texts::{too_much, units_at, Sale, TooMany};
+pub use texts::{gone_unseen, too_much, units_at, Sale, TooMany};
 use texts::{Left, Place};
 pub use total::{bare, in_all};
 pub use words::{off_first, SOLD, UNSEEN};

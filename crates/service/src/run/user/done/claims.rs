@@ -46,7 +46,7 @@ pub enum Asks {
 }
 
 /// An error when "Done" cannot end this alert.
-pub fn asks(seen: &SavedAlert, says: Says) -> Result<Asks, DoneError> {
+pub fn asks(seen: &SavedAlert, says: &Says) -> Result<Asks, DoneError> {
     let is_over = match seen.alert.kind {
         AlertKind::StillOpen
         | AlertKind::DailyLoss
@@ -68,7 +68,7 @@ pub fn asks(seen: &SavedAlert, says: Says) -> Result<Asks, DoneError> {
         .collect();
     let is_about_open = |claim: &Claim| !matches!(claim.units, Units::Unseen { .. });
     let is_all = seen.alert.kind == AlertKind::AccessRemoved;
-    if says == Says::StillThere && (is_all || claims.iter().any(is_about_open)) {
+    if *says == Says::StillThere && (is_all || claims.iter().any(is_about_open)) {
         return Err(DoneError::StillOpen);
     }
     Ok(match is_all {
@@ -78,7 +78,7 @@ pub fn asks(seen: &SavedAlert, says: Says) -> Result<Asks, DoneError> {
 }
 
 /// None for one that names no units of a book.
-fn claim_of(part: &Alert, says: Says) -> Option<Claim> {
+fn claim_of(part: &Alert, says: &Says) -> Option<Claim> {
     let units = match part.kind {
         AlertKind::ExitNeeded | AlertKind::LateFillNotExited => Units::Open(part.units?),
         // Those about lost entries have no number.
@@ -89,7 +89,7 @@ fn claim_of(part: &Alert, says: Says) -> Option<Claim> {
         AlertKind::ExitedTooMuch if part.uncounted > 0 => Units::Unseen {
             copy_id: part.copy_id.clone()?,
             units: part.uncounted,
-            are_gone: says != Says::StillThere,
+            are_gone: *says != Says::StillThere,
         },
         _ => return None,
     };

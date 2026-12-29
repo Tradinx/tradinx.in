@@ -1,7 +1,11 @@
 //! "Exit now": the units that the lead does not hold go, once, and nothing else does.
 
+use std::time::Duration;
+
+use tokio::task::JoinHandle;
+use tokio::time::sleep;
 use tradinx::alerts::AlertKind;
-use tradinx::run::{ExitAsked, ExitNowError};
+use tradinx::run::{ExitAsked, ExitNowError, Seen, Unfit};
 use tradinx_core::{CopyState, FollowerState, NotYet, OrderState, SetupState, Side};
 use tradinx_fake_cirrus::{Behaviour, Gate, Settlement};
 
@@ -10,24 +14,90 @@ use crate::repeats::{no_answer, turn_off, GIVEN_UP};
 use crate::taking_over::by_hand;
 use crate::world::{HOUR, USER};
 
-pub type Answer = Result<ExitAsked, ExitNowError>;
+pub type Answer = Result<Vec<ExitAsked>, ExitNowError>;
 
-/// The user chooses "Exit now" for what F1 holds.
-pub fn press(service: &Service) -> tokio::task::JoinHandle<Answer> {
-    let runner = service.runner.clone();
-    tokio::spawn(async move {
-        let (account, key) = (account("F1"), key(INSTRUMENT));
-        runner.exit_now(USER, "S1", &account, &key).await
-    })
+/// What the user reads that offers it for F1. Without such an alert, one that is closed.
+pub async fn to_exit(house: &House) -> Seen {
+    for kind in [AlertKind::ExitNeeded, AlertKind::LateFillNotExited] {
+        if let Some(row) = house.alert(kind).await {
+            return Seen::from(&row);
+        }
+    }
+    Seen {
+        kind: AlertKind::ExitNeeded,
+        account: Some(account("F1")),
+        key: Some(key(INSTRUMENT)),
+        at: house.world.db.clock.now(),
+        units: None,
+    }
+}
+
+/// The user chooses "Exit now" for what they have read, and has said yes to these
+/// numbers.
+pub fn exit_seen(service: &Service, seen: &Seen, numbers: Vec<Unfit>) -> JoinHandle<Answer> {
+    let (runner, seen) = (service.runner.clone(), seen.clone());
+    tokio::spawn(async move { runner.exit_now(USER, seen, numbers).await })
+}
+
+pub async fn press(house: &House, service: &Service) -> JoinHandle<Answer> {
+    exit_seen(service, &to_exit(house).await, Vec::new())
 }
 
 pub async fn pressed(house: &House, service: &Service) -> Answer {
-    house.answered(press(service)).await
+    house.answered(press(house, service).await).await
 }
 
-fn units(answer: &Answer) -> Option<i64> {
-    let asked = answer.as_ref().ok();
-    asked.map(|asked| -asked.side.sign() * asked.units)
+/// The user is asked again with these numbers, `(holds, would_count, closed)`, and says
+/// yes to them.
+pub async fn confirmed(house: &House, service: &Service, numbers: (i64, i64, i64)) -> Answer {
+    let seen = to_exit(house).await;
+    let sent = house.sends();
+    let answer = house.answered(exit_seen(service, &seen, Vec::new())).await;
+    let numbers = unfit(numbers);
+    assert_eq!(answer, Err(ExitNowError::DoesNotFit(numbers.clone())));
+    assert_eq!((to_exit(house).await, house.sends()), (seen.clone(), sent));
+    house.answered(exit_seen(service, &seen, numbers)).await
+}
+
+pub fn unfit((holds, would_count, closed_by_others): (i64, i64, i64)) -> Vec<Unfit> {
+    vec![Unfit {
+        account: account("F1"),
+        key: key(INSTRUMENT),
+        holds,
+        would_count,
+        closed_by_others,
+    }]
+}
+
+/// The same as `pressed`, and the exit has not left.
+async fn pressed_and_held(house: &House, service: &Service) -> (Answer, Gate) {
+    let seen = to_exit(house).await;
+    answered_and_held(house, || exit_seen(service, &seen, Vec::new())).await
+}
+
+/// What the service reads after the answer waits for the gate.
+pub async fn answered_and_held<T>(house: &House, ask: impl FnOnce() -> JoinHandle<T>) -> (T, Gate) {
+    let mut gate = Gate::new();
+    house.fake().script(Behaviour::HoldRead(gate.clone()));
+    let asked = ask();
+    loop {
+        house.until_reached(&gate).await;
+        // An answer that was given is here by then.
+        sleep(Duration::from_millis(50)).await;
+        if asked.is_finished() {
+            return (asked.await.unwrap(), gate);
+        }
+        let next = Gate::new();
+        house.fake().script(Behaviour::HoldRead(next.clone()));
+        gate.open();
+        gate = next;
+    }
+}
+
+/// How many are exited, below 0 for units that are bought back.
+pub fn units(answer: &Answer) -> Option<i64> {
+    let asked = answer.as_ref().ok()?.iter();
+    Some(asked.map(|asked| -asked.side.sign() * asked.units).sum())
 }
 
 pub fn refused() -> Behaviour {
@@ -74,8 +144,7 @@ pub async fn until_position(house: &House, units: i64) {
 pub async fn all_is_over(house: &House, held: i64, position: i64) {
     house
         .pass_until("something is still open", || async {
-            let is_told = house.alert(AlertKind::ExitNeeded).await.is_some();
-            house.open_copies().await.is_empty() && !is_told
+            house.open_copies().await.is_empty() && house.alerts().await.is_empty()
         })
         .await;
     let sent = house.sends();
@@ -137,20 +206,20 @@ async fn it_works_for_a_follower_that_has_stopped_and_with_the_setup_off() {
 #[tokio::test]
 async fn two_clicks_at_once_sell_once() {
     let (house, service) = one_refused("now_twice").await;
-    let (first, second) = (press(&service), press(&service));
+    let (first, second) = (press(&house, &service).await, press(&house, &service).await);
 
     let answers = [house.answered(first).await, house.answered(second).await];
 
     let refused = [
         Err(ExitNowError::NotYet(NotYet::OnItsWay)),
-        Err(ExitNowError::NothingOpen),
+        Err(ExitNowError::NotFound),
     ];
     assert_eq!(answers.iter().filter_map(units).count(), 1);
     assert!(answers.iter().any(|answer| refused.contains(answer)));
     until_position(&house, 75).await;
     all_is_over(&house, 75, 75).await;
     let answer = pressed(&house, &service).await;
-    assert_eq!(answer, Err(ExitNowError::NothingOpen));
+    assert_eq!(answer, Err(ExitNowError::NotFound));
 }
 
 /// The lead closes the rest before the exit has left.
@@ -188,21 +257,30 @@ async fn no_more_goes_than_the_account_holds() {
         house.lead_of("F1", INSTRUMENT, Side::Sell, sold);
         house.looked_at().await;
 
-        let answer = pressed(&house, &service).await;
+        let answer = confirmed(&house, &service, (150 - sold, 150, sold)).await;
 
-        assert_eq!(units(&answer), Some(150), "{name}");
+        assert_eq!(units(&answer), Some((150 - sold).max(0)), "{name}");
         until_position(&house, left).await;
+        // Nobody knows whether the 75 are gone, so they stay named until "Done".
+        let named = if name == "some" { 75 } else { 0 };
         house
             .pass_until("units are still counted", || async {
-                house.held("F1").await + by_hand(&house).await == 0
+                house.held("F1").await + by_hand(&house).await == named
+                    && house.open_copies().await.is_empty()
             })
             .await;
         house.pass(GIVEN_UP).await;
         assert_eq!(house.position("F1"), left, "{name}");
-        assert!(house.alert(AlertKind::ExitNeeded).await.is_none(), "{name}");
+        let told = house.alert(AlertKind::ExitNeeded).await;
+        let told = told.and_then(|row| row.alert.units).unwrap_or(0);
+        assert_eq!(told, named, "{name}");
         if name == "some" {
             let exit = house.exits("F1").await.pop().unwrap();
-            assert_eq!(exit.units, 75, "the others are gone");
+            assert_eq!(exit.units, 75);
+        }
+        if name == "all" {
+            let told = house.until_alert(AlertKind::ClosedElsewhere).await.alert;
+            assert!(told.text.contains("150 units of I1"), "{}", told.text);
         }
         if name == "turned" {
             // All of them have left the book, and not only those that were short.
@@ -218,10 +296,8 @@ async fn no_more_goes_than_the_account_holds() {
 async fn units_that_fill_meanwhile_do_not_count_as_gone() {
     let (house, service) = one_refused("now_meanwhile").await;
     let tag = one_given_up(&house).await;
-    let gate = Gate::new();
-    house.fake().script(Behaviour::HoldRead(gate.clone()));
-    let asked = units(&pressed(&house, &service).await).unwrap();
-    house.until_reached(&gate).await;
+    let (answer, gate) = pressed_and_held(&house, &service).await;
+    let asked = units(&answer).unwrap();
 
     house.fake().settle(&tag, Settlement::Filled);
     let is_counted = || async { house.held("F1").await + by_hand(&house).await == 225 };
@@ -241,7 +317,7 @@ async fn nothing_goes_for_a_caller_that_has_gone() {
     let (house, service) = one_refused("now_gone").await;
     house.looked_at().await;
     let sent = house.sends();
-    let asked = press(&service);
+    let asked = press(&house, &service).await;
     // It has asked by then, and the answer needs more than that.
     tokio::task::yield_now().await;
 
@@ -283,10 +359,8 @@ async fn units_that_filled_late_go_and_are_not_named_again() {
     until_position(&house, 75).await;
     all_is_over(&house, 75, 75).await;
     assert!(house.alert(AlertKind::LateFillNotExited).await.is_none());
-    assert_eq!(
-        pressed(&house, &service).await,
-        Err(ExitNowError::NothingOpen)
-    );
+    let answer = pressed(&house, &service).await;
+    assert_eq!(answer, Err(ExitNowError::NotFound));
 }
 
 /// It waits for the user again, whatever asks for exits.
@@ -329,19 +403,19 @@ async fn one_that_fails_is_not_tried_again_by_itself() {
 async fn it_ends_when_copying_is_stopped_after_it_was_asked_for() {
     for has_left in [false, true] {
         let (house, service) = one_refused(&format!("now_then_off_{has_left}")).await;
-        let gate = Gate::new();
-        house.fake().script(match has_left {
-            true => no_answer(99),
-            false => Behaviour::HoldRead(gate.clone()),
-        });
         let sent = house.sends();
-        assert_eq!(units(&pressed(&house, &service).await), Some(75));
+        let (answer, gate) = match has_left {
+            true => {
+                house.fake().script(no_answer(99));
+                (pressed(&house, &service).await, Gate::new())
+            }
+            false => pressed_and_held(&house, &service).await,
+        };
+        assert_eq!(units(&answer), Some(75));
         if has_left {
             let what = "it was not sent again";
             let is_repeated = || async { house.sends() >= sent + 2 };
             house.pass_until(what, is_repeated).await;
-        } else {
-            house.until_reached(&gate).await;
         }
 
         turn_off(&house).await;
@@ -367,9 +441,8 @@ async fn it_ends_when_copying_is_stopped_after_it_was_asked_for() {
 #[tokio::test]
 async fn one_that_was_asked_for_long_ago_is_not_sent() {
     let (house, service) = one_refused("now_old").await;
-    let gate = Gate::new();
-    house.fake().script(Behaviour::HoldRead(gate.clone()));
-    assert_eq!(units(&pressed(&house, &service).await), Some(75));
+    let (answer, gate) = pressed_and_held(&house, &service).await;
+    assert_eq!(units(&answer), Some(75));
     let sent = house.sends();
     service.kill();
     house.fake().clear_script();
@@ -398,16 +471,13 @@ async fn nothing_goes_while_nobody_can_say_what_the_account_holds() {
         .fake()
         .script(Behaviour::RefuseReads { code, times: 999 });
 
-    assert_eq!(units(&pressed(&house, &service).await), Some(75));
+    let answer = pressed(&house, &service).await;
 
-    house
-        .pass_until("it has not ended", || async {
-            house.open_copies().await.is_empty()
-        })
-        .await;
+    assert_eq!(answer, Err(ExitNowError::PositionUnknown));
     house.fake().clear_script();
+    assert_eq!(house.open_copies().await, []);
     let told = house.until_alert(AlertKind::ExitNeeded).await.alert;
-    assert!(told.text.contains("not certain what the account holds"));
+    assert_eq!(told.units, Some(75));
     house.pass(GIVEN_UP).await;
     assert_eq!((house.sends(), house.position("F1")), (sent, 150));
 }
@@ -426,9 +496,8 @@ async fn it_is_refused_once_the_access_is_removed() {
 #[tokio::test]
 async fn it_goes_on_after_a_restart() {
     let (house, service) = one_refused("now_restart").await;
-    let gate = Gate::new();
-    house.fake().script(Behaviour::HoldRead(gate.clone()));
-    assert_eq!(units(&pressed(&house, &service).await), Some(75));
+    let (answer, gate) = pressed_and_held(&house, &service).await;
+    assert_eq!(units(&answer), Some(75));
     service.kill();
     house.fake().clear_script();
     gate.open();
@@ -443,9 +512,13 @@ async fn it_goes_on_after_a_restart() {
 
 #[tokio::test]
 async fn it_says_why_not() {
-    let (house, service) = House::holding("now_why_not", &["F1"], 75).await;
+    let (house, service) = House::holding("now_why_not", &["F1"], 150).await;
     let ask = async || pressed(&house, &service).await;
-    assert_eq!(ask().await, Err(ExitNowError::NothingOpen));
+    assert_eq!(ask().await, Err(ExitNowError::NotFound));
+    house.fake().script(refused());
+    house.lead(Side::Sell, 75);
+    house.until_alert(AlertKind::ExitNeeded).await;
+    house.fake().clear_script();
 
     let state = OrderState::Unknown;
     house.fake().script(Behaviour::UnknownSlice { state });
@@ -464,25 +537,24 @@ async fn it_says_why_not() {
         })
         .await;
 
-    house.fake().script(refused());
-    house.lead(Side::Sell, 75);
-    house.until_alert(AlertKind::ExitNeeded).await;
-    house.fake().clear_script();
     house.change_account("F1", |row| row.status = "login_required");
     house.looked_at().await;
     assert_eq!(ask().await, Err(ExitNowError::LoginNeeded));
     house.change_account("F1", |row| row.status = "ready");
     house.looked_at().await;
-    until_position(&house, 75).await;
+    // The login has given the exit again.
+    until_position(&house, 150).await;
 
     house.world.time.pass(14 * HOUR);
     in_charge(&service).await;
     house.looked_at().await;
     assert_eq!(ask().await, Err(ExitNowError::MarketClosed));
-    let runner = &service.runner;
-    let (account, key) = (account("F1"), key(INSTRUMENT));
-    let other = in_time(runner.exit_now(USER, "S9", &account, &key)).await;
-    assert_eq!(other, Err(ExitNowError::MarketClosed));
+    let other = Seen {
+        kind: AlertKind::UnknownResult,
+        ..to_exit(&house).await
+    };
+    let answer = in_time(exit_seen(&service, &other, Vec::new())).await;
+    assert_eq!(answer.unwrap(), Err(ExitNowError::NoExit));
 }
 
 /// The setup is on again with a new book, and knows nothing of these.
@@ -496,6 +568,11 @@ async fn units_from_an_earlier_book_are_for_the_app_of_the_broker() {
 
     let answer = pressed(&house, &service).await;
 
-    assert_eq!(answer, Err(ExitNowError::NothingOpen));
+    assert_eq!(answer, Err(ExitNowError::NotFound));
+    let named = Seen::from(&house.until_alert(AlertKind::LeftBehind).await);
+    let answer = house
+        .answered(exit_seen(&service, &named, Vec::new()))
+        .await;
+    assert_eq!(answer, Err(ExitNowError::NoExit));
     assert_eq!(house.position("F1"), 75);
 }
