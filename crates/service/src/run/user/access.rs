@@ -1,9 +1,7 @@
 //! The user has taken the access back, or the login has ended for good. Nothing
 //! can be sent any more, so copying ends and the user is told what is open.
 
-use std::collections::BTreeSet;
-
-use tradinx_core::{Book, CopyKind, CopyState, Setup, SetupState, SkipReason};
+use tradinx_core::{CopyKind, CopyState, Setup, SetupState, SkipReason};
 
 use super::super::entries::save::skip;
 use super::super::hours::{is_open, Purpose};
@@ -12,7 +10,6 @@ use super::lead::Waits;
 use super::state::UserLoop;
 use super::texts;
 use crate::alerts::{Alert, AlertKind};
-use crate::open::{copied_units, units_at};
 use crate::store::{Found, StoreError};
 
 impl UserLoop {
@@ -32,7 +29,7 @@ impl UserLoop {
         };
         self.is_copying = false;
         self.owed.clear();
-        if (was_on || !held.is_empty()) && !self.has_alert(AlertKind::AccessRemoved).await {
+        if (was_on || !held.is_empty()) && !self.is_removal_told().await {
             self.ctx.raise(texts::access_removed(&held)).await;
         }
         Ok(())
@@ -81,18 +78,8 @@ impl UserLoop {
         // Their setup is off, so they end without a request.
         let exits: Vec<_> = exits.into_iter().cloned().collect();
         self.hand_on(&exits);
-        let mut held = Vec::new();
-        for setup_id in setups.iter().map(|setup| &setup.id).chain(&unreadable) {
-            let book = match store.book(&user, setup_id).await {
-                Err(error) if !is_passing(&error, conflicts) => {
-                    tracing::error!(setup_id, %error, "a book was not read");
-                    continue;
-                }
-                book => book?,
-            };
-            held.extend(book.iter().flat_map(open_places));
-        }
-        Ok(held)
+        let ids = setups.iter().map(|setup| &setup.id);
+        self.open_in(ids.chain(&unreadable)).await
     }
 
     pub(super) async fn turn_off_again(&mut self) {
@@ -118,6 +105,19 @@ impl UserLoop {
         }
     }
 
+    /// False when the open alert says that the login works again.
+    async fn is_removal_told(&self) -> bool {
+        let is_it = |alert: &Alert| {
+            alert.kind == AlertKind::AccessRemoved
+                && alert.account.is_none()
+                && !texts::is_told_as_back(alert)
+        };
+        match self.ctx.store.open_alerts(&self.ctx.user).await {
+            Ok(open) => open.iter().any(|row| is_it(&row.alert)),
+            Err(_) => false,
+        }
+    }
+
     /// True when an alert of this kind is open that is about no single account.
     async fn has_alert(&self, kind: AlertKind) -> bool {
         let is_it = |alert: &Alert| alert.kind == kind && alert.account.is_none();
@@ -134,7 +134,6 @@ impl UserLoop {
             return;
         }
         self.is_out = false;
-        self.solve(AlertKind::AccessRemoved, None).await;
         self.open_feed();
     }
 
@@ -164,47 +163,11 @@ impl UserLoop {
     }
 }
 
-/// Each position with copied units, also with those that go only by hand.
-fn open_places(book: &Book) -> Vec<String> {
-    let rows = book.held.iter().chain(&book.by_hand);
-    let places: BTreeSet<_> = rows.map(|row| (&row.account, &row.key)).collect();
-    let units = places
-        .into_iter()
-        .map(|(account, key)| (account, key, copied_units(book, account, key)));
-    units
-        .filter(|(_, _, units)| *units != 0)
-        .map(|(account, key, units)| units_at(account, key, units))
-        .collect()
-}
-
 /// Another try can work, or this loop is to end.
 fn is_passing(error: &StoreError, conflicts: &Conflicts) -> bool {
     match error {
         StoreError::Conflict | StoreError::NotFound => conflicts.can_go_on(),
         StoreError::Unavailable | StoreError::LeaseLost => true,
         _ => false,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::samples::held;
-
-    /// Nobody exits any of them once the access is gone.
-    #[test]
-    fn units_that_go_only_by_hand_are_named_with_the_others() {
-        let row = |account, units| held(account, "I1", units);
-        let book = Book {
-            held: vec![row("F1", 4), row("F2", 0), row("F3", 5)],
-            by_hand: vec![row("F1", 6), row("F2", 7)],
-            ..Book::begin("S1", &[], &[])
-        };
-        let units = [("F1", 10), ("F2", 7), ("F3", 5)];
-        let named = units.map(|(account, units)| {
-            let row = row(account, units);
-            units_at(&row.account, &row.key, row.units)
-        });
-        assert_eq!(open_places(&book), named);
     }
 }

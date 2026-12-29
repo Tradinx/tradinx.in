@@ -5,14 +5,17 @@ use std::collections::BTreeSet;
 use tradinx_core::{AccountId, Book, Follower, LeadDiffers, PositionKey, Setup};
 
 use crate::alerts::{Alert, AlertKind};
-use crate::open::{copied_units, units_at};
+use crate::open::{copied_units, off_first, units_at, CANCEL_AND_EXIT, UNSEEN};
 
 /// About the whole account, so there is one however many exits wait.
 pub fn exit_waits(account: &AccountId, key: &PositionKey) -> Alert {
     let text = format!(
         "The broker needs a new login for account {}. An exit of {} waits for it. Log in to the \
-         broker in Cirrus, or close the position in your broker's app.",
-        account.0, key.instrument.0
+         broker in Cirrus. After that it is sent by itself while the setup that copies to this \
+         account is on. If you cannot log in, exit the copied units in your broker's app. But {}",
+        account.0,
+        key.instrument.0,
+        off_first("the setup that copies to this account is")
     );
     Alert {
         account: Some(account.clone()),
@@ -40,8 +43,8 @@ pub fn access_removed(held: &[String]) -> Alert {
     let open = match held.is_empty() {
         true => "No copied units are open.".to_string(),
         false => format!(
-            "These copied units are still open, and nothing closes them now: {}. Close them in \
-             your broker's app.",
+            "These copied units still count as open, and nothing closes them now: {}. \
+             {CANCEL_AND_EXIT} {LOOK_FIRST}",
             held.join(", ")
         ),
     };
@@ -52,12 +55,37 @@ pub fn access_removed(held: &[String]) -> Alert {
     of_the_user(AlertKind::AccessRemoved, text)
 }
 
+/// The next login. `open` names the copied units that the setups still count.
+pub fn access_is_back(open: &[String]) -> Alert {
+    let text = format!(
+        "{BACK}, but the setups that were turned off with the old login stay off. What their leads \
+         did meanwhile was not copied, and that includes exits. These copied units still count as \
+         open, and nothing closes them now: {}. Compare them with the positions of the leads in \
+         your broker's app. {CANCEL_AND_EXIT} {LOOK_FIRST} Then mark this as done. A setup that you \
+         turn on again does not know them any more, and never exits them.",
+        open.join(", ")
+    );
+    of_the_user(AlertKind::AccessRemoved, text)
+}
+
+/// Whoever exits what an exit of before has sold sells units of their own.
+const LOOK_FIRST: &str = "Before you exit any, look first how many are still there: an exit that \
+                          had begun before may have sold some already.";
+
+const BACK: &str = "Cirrus accepts the login again";
+
+pub fn is_told_as_back(alert: &Alert) -> bool {
+    alert.kind == AlertKind::AccessRemoved && alert.text.starts_with(BACK)
+}
+
 pub fn copying_failed(setup: &Setup) -> Alert {
     let text = format!(
         "Copying from account {} has stopped working, because a trade of this lead could not be \
          saved. It is tried again by itself. Until then nothing that this lead does is copied, \
-         and that includes exits. Check the positions of the followers in your broker's app.",
-        setup.lead.0
+         and that includes exits. Check the positions of the followers in your broker's app. If \
+         you exit something there, {}",
+        setup.lead.0,
+        off_first("this setup is")
     );
     of_the_lead(setup, text)
 }
@@ -67,9 +95,10 @@ pub fn exit_may_be_missing(setup: &Setup) -> Alert {
     let text = format!(
         "A trade of account {} could not be copied, so an exit may be missing in its followers. \
          New trades are copied again. Compare the positions of the followers with those of this \
-         lead in your broker's app, close what should not be open any more, and then mark this as \
-         done.",
-        setup.lead.0
+         lead in your broker's app, exit there what should not be open any more, and then mark \
+         this as done. But {}",
+        setup.lead.0,
+        off_first("this setup is")
     );
     of_the_lead(setup, text)
 }
@@ -83,7 +112,9 @@ pub fn setup_unreadable(setup_id: &str, lead: Option<&AccountId>) -> Alert {
     let text = format!(
         "{what} cannot be read in the database of this service, so nothing that its lead does is \
          copied, and that includes exits. It is tried again by itself. Check the positions of its \
-         followers in your broker's app, and tell whoever runs this service."
+         followers in your broker's app, and tell whoever runs this service. If you exit something \
+         there, tell them that too, so that the setup is repaired as one that is turned off: \
+         {UNSEEN}"
     );
     Alert {
         setup_id: Some(setup_id.to_string()),
@@ -115,7 +146,12 @@ pub fn copy_unreadable(setup_id: Option<&str>, followers: &BTreeSet<&AccountId>)
     let text = format!(
         "A copied order{of} cannot be read in the database of this service, so nobody follows it: \
          it can still fill, and an exit may be missing. Compare your positions in your broker's app \
-         with those of the lead, and tell whoever runs this service."
+         with those of the lead, and tell whoever runs this service. If you exit something there, \
+         {}",
+        off_first(match setup_id {
+            Some(_) => "this setup is",
+            None => "your setups are",
+        })
     );
     Alert {
         setup_id: setup_id.map(String::from),
@@ -124,30 +160,39 @@ pub fn copy_unreadable(setup_id: Option<&str>, followers: &BTreeSet<&AccountId>)
 }
 
 pub fn copying_stopped() -> Alert {
-    let text = "Copying has stopped working for all of your setups, because this service fails \
-                again and again. Until it works, nothing that a lead does is copied, and that \
-                includes exits. It is tried again by itself. Check the positions of your followers \
-                in your broker's app."
-        .to_string();
+    let text = format!(
+        "Copying has stopped working for all of your setups, because this service fails again and \
+         again. Until it works, nothing that a lead does is copied, and that includes exits. It is \
+         tried again by itself. Check the positions of your followers in your broker's app. If you \
+         exit something there, {}",
+        off_first("your setups are")
+    );
     of_the_user(AlertKind::CopyingStopped, text)
 }
 
-/// `accounts` says which followers to compare with which lead.
-pub fn copying_works_again(accounts: &[String]) -> Alert {
+/// `accounts` says which followers to compare with which lead. With `is_out` the
+/// access is gone, so nothing is copied whatever works.
+pub fn copying_works_again(accounts: &[String], is_out: bool) -> Alert {
+    let what = if is_out { WORKS_WITHOUT } else { WORKS_AGAIN };
     let text = format!(
-        "{WORKS_AGAIN} But it had stopped on an earlier day, and nobody can see any more what the \
-         leads did until it worked again. So an exit may be missing. Compare the positions in \
-         your broker's app: {}. Close what should not be open any more, and then mark this as \
-         done.",
-        accounts.join("; ")
+        "{what} Copying had stopped on an earlier day, and nobody can see any more what the \
+         leads did until then. So an exit may be missing. Compare the positions in \
+         your broker's app: {}. Exit there what should not be open any more, and then mark this \
+         as done. But {}",
+        accounts.join("; "),
+        off_first("the setups of these leads are")
     );
     of_the_user(AlertKind::CopyingStopped, text)
 }
 
 const WORKS_AGAIN: &str = "Copying works again.";
+/// Also true after the next login, when the alert is still open.
+const WORKS_WITHOUT: &str = "This service runs again, and all setups were turned off because \
+                             Cirrus did not accept the login any more.";
 
 pub fn is_told_as_working(alert: &Alert) -> bool {
-    alert.kind == AlertKind::CopyingStopped && alert.text.starts_with(WORKS_AGAIN)
+    let is_working = |text: &&str| alert.text.starts_with(text);
+    alert.kind == AlertKind::CopyingStopped && [WORKS_AGAIN, WORKS_WITHOUT].iter().any(is_working)
 }
 
 fn of_the_lead(setup: &Setup, text: String) -> Alert {
@@ -206,8 +251,67 @@ pub fn position_changed(setup: &Setup, book: &Book, differs: &LeadDiffers) -> Al
 }
 
 pub fn feed_lost() -> Alert {
-    let text = "There is no live connection to Cirrus. Until it is back, nothing that the lead \
-                does is copied, and that includes exits. Check your positions in your broker's app."
-        .to_string();
+    let text = format!(
+        "There is no live connection to Cirrus. Until it is back, nothing that the lead does is \
+         copied, and that includes exits. Check your positions in your broker's app. If you exit \
+         something there, {}",
+        off_first("your setups are")
+    );
     of_the_user(AlertKind::FeedLost, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use tradinx_core::{InstrumentId, Product, SetupState};
+
+    use super::*;
+
+    /// The alert stays until the login, also when the setup is turned off.
+    #[test]
+    fn an_exit_that_waits_is_sent_by_itself_only_while_the_setup_is_on() {
+        let key = PositionKey {
+            instrument: InstrumentId("I1".into()),
+            product: Product::Mis,
+        };
+        let text = exit_waits(&AccountId("F".into()), &key).text;
+        let when = "sent by itself while the setup that copies to this account is on.";
+        assert!(text.contains(when), "{text}");
+    }
+
+    /// See the same test of the alerts about open units.
+    #[test]
+    fn whoever_may_exit_units_is_told_to_turn_the_setups_off_first() {
+        let account = AccountId("F".into());
+        let key = PositionKey {
+            instrument: InstrumentId("I1".into()),
+            product: Product::Mis,
+        };
+        let setup = Setup {
+            id: "S1".into(),
+            user: "U1".into(),
+            lead: AccountId("L".into()),
+            followers: Vec::new(),
+            state: SetupState::On,
+        };
+        let names = BTreeSet::from([&account]);
+        let texts = [
+            exit_waits(&account, &key),
+            copying_failed(&setup),
+            exit_may_be_missing(&setup),
+            copy_unreadable(Some("S1"), &names),
+            copy_unreadable(None, &names),
+            copying_stopped(),
+            copying_works_again(&["F".into()], false),
+            copying_works_again(&["F".into()], true),
+            feed_lost(),
+            setup_unreadable("S1", None),
+        ];
+        for alert in texts {
+            let text = alert.text;
+            assert!(
+                text.contains("turned off: this service does not see"),
+                "{text}"
+            );
+        }
+    }
 }

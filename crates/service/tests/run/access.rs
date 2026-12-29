@@ -6,6 +6,7 @@ use tradinx_core::{SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::house::*;
+use crate::unreadable::until_open;
 use crate::world::USER;
 
 #[tokio::test]
@@ -31,15 +32,17 @@ async fn access_removed_turns_setups_off() {
     let after = house.fake().requests().len();
     assert_eq!((after, house.streams()), (before, streams));
 
-    // The next login ends the alert, and turns nothing on.
+    // The next login turns nothing on. The alert ends with the old book.
     house.world.logged_in(USER).await;
     house
-        .until("the alert stays", || async {
-            house.alert(AlertKind::AccessRemoved).await.is_none()
+        .pass_until("nobody says that the login works", || async {
+            let alert = house.alert(AlertKind::AccessRemoved).await.unwrap();
+            alert.alert.text.contains("accepts the login again")
         })
         .await;
     assert_eq!(house.setup().await.state, SetupState::Off);
     house.answered(service.begin(true)).await.unwrap();
+    until_open(&house, AlertKind::AccessRemoved, false).await;
     house.lead_of("L1", OTHER, Side::Buy, 75);
     house.until_held("F1", 75).await;
 }
@@ -66,4 +69,16 @@ async fn copies_that_wait_end_with_the_access() {
     // The user is told that the units are still there.
     let owed = house.until_alert(AlertKind::ExitNeeded).await;
     assert!(owed.alert.text.contains("75 units"), "{}", owed.alert.text);
+}
+
+#[tokio::test]
+async fn the_next_login_ends_the_alert_when_no_copied_units_are_open() {
+    let (house, _service) = House::on("nothing_open", &["F1"]).await;
+    house.fake().script(Behaviour::RevokeAccess);
+    until_open(&house, AlertKind::AccessRemoved, true).await;
+
+    house.world.logged_in(USER).await;
+
+    until_open(&house, AlertKind::AccessRemoved, false).await;
+    assert_eq!(house.setup().await.state, SetupState::Off);
 }

@@ -2,6 +2,7 @@
 //! Docker.
 
 mod access;
+mod access_back;
 mod accounts;
 mod beginning;
 mod breaking;
@@ -27,11 +28,13 @@ mod logs;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;
+mod repeats;
 mod stops;
 mod turning;
 mod unreadable;
 mod unreadable_day;
 mod waiting;
+mod works;
 #[allow(dead_code)]
 #[path = "../login/world.rs"]
 mod world;

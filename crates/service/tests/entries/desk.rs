@@ -12,7 +12,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tradinx::alerts::AlertKind;
 use tradinx::run::entries::{follow_entries, send_entries, take_orders};
 use tradinx::run::{Ctx, Gate, Notice, Parts, Timings};
-use tradinx::store::Lease;
+use tradinx::store::{Lease, Saved, StoreError};
 use tradinx_cirrus::{Cirrus, OrderData, Timeouts};
 use tradinx_core::{
     on_lead_order, AccountId, Book, Conditions, Copy, CopyState, Follower, InstrumentId, LeadOrder,
@@ -224,8 +224,32 @@ impl Desk {
         book.waiting[0].copy_id.clone()
     }
 
-    /// Takes an update of the lead, and saves it with its copies.
+    /// Takes an update of the lead, and saves it with its copies. As the service
+    /// does, it tries again when the database does not answer in time.
     pub async fn step(&self, order: &LeadOrder) -> Step {
+        loop {
+            let (book, step, saved) = self.try_step(order).await;
+            match saved {
+                Ok(_) => return step,
+                Err(StoreError::Unavailable) => {}
+                Err(error) => panic!("the step is not saved: {error}"),
+            }
+            // It may be saved all the same.
+            let now = self.book().await;
+            let version = now.version;
+            if version > book.version
+                && now
+                    == (Book {
+                        version,
+                        ..step.book.clone()
+                    })
+            {
+                return step;
+            }
+        }
+    }
+
+    async fn try_step(&self, order: &LeadOrder) -> (Book, Step, Result<Saved, StoreError>) {
         self.renew_lease().await;
         let setup = self.setup().await;
         let followers = setup.followers.iter();
@@ -237,12 +261,10 @@ impl Desk {
         };
         let book = self.book().await;
         let step = on_lead_order(&book, &setup, order, TICK, "app", Seen::Live, &conditions);
-        let saved = self
-            .ctx
-            .store
-            .save_step(&self.lease, USER, &setup, book.version, &step);
-        saved.await.unwrap();
-        step
+        let store = &self.ctx.store;
+        let saved = store.save_step(&self.lease, USER, &setup, book.version, &step);
+        let saved = saved.await;
+        (book, step, saved)
     }
 
     /// The copies for a new order of the lead that has filled.

@@ -7,7 +7,8 @@ use tradinx_core::{Book, Copy, Setup};
 
 use crate::alerts::Alert;
 use crate::open::{
-    is_about_units, of_an_earlier_exit, of_the_book, of_the_book_before, of_units_beyond, News,
+    is_about_units, of_an_earlier_exit, of_named_units, of_the_book, of_the_book_before,
+    of_units_beyond, News,
 };
 
 use super::transaction::Failure;
@@ -84,6 +85,23 @@ impl Store {
         self.change_each(by.user, &changed, by.write, by.now, session)
             .await?;
         Ok(changed.into_iter().filter(|one| !one.is_over()).collect())
+    }
+
+    /// So many units that the user was asked to exit were closed by a late order
+    /// of this exit.
+    pub(super) async fn tell_named_units(
+        &self,
+        by: Writer<'_>,
+        (exit, units): (&Copy, i64),
+        session: &mut ClientSession,
+    ) -> Result<Option<Alert>, Failure> {
+        let open = self
+            .alerts_about_units(by.user, &exit.setup_id, session)
+            .await?;
+        let told = of_named_units(exit, units, &open);
+        self.change_each(by.user, told.as_slice(), by.write, by.now, session)
+            .await?;
+        Ok(told)
     }
 
     /// The same for an exit that was saved without a book, and for the `others`

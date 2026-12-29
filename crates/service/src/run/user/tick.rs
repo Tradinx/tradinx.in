@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use tradinx_core::{AccountId, Setup, SetupState};
 
 use super::super::hours::{is_open, Purpose};
+use super::access_back::removals;
 use super::state::UserLoop;
 use super::sweep::is_open_exit;
 use crate::alerts::{Alert, AlertKind};
@@ -25,6 +26,7 @@ impl UserLoop {
                 error => Err(error),
             };
         }
+        self.look_at_the_next_login().await;
         self.look_at_accounts_when_due();
         self.tell_who_must_log_in().await;
         self.sweep().await?;
@@ -53,6 +55,7 @@ impl UserLoop {
         let open = copies.rows.iter().filter(|copy| is_open_exit(copy));
         let open = open.map(|copy| (copy.follower.clone(), copy.key.clone()));
         let told: Vec<_> = alerts.iter().map(|row| &row.alert).collect();
+        self.removals = removals(&told);
         self.remember_failing(&told, &found);
         self.tell_unreadable_setups(&found).await;
         self.tell_unreadable_copies(&copies.unreadable, &told).await;

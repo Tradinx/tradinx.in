@@ -395,6 +395,23 @@ fn the_alert_of_a_lost_exit_goes_down_with_its_fills() {
     assert_eq!(summary(&changed(75)), wanted);
 }
 
+/// An order of 100 units shows up. The lead held 25 of them, which another alert
+/// tells.
+#[test]
+fn a_late_order_closes_only_what_was_due() {
+    let before = Copy {
+        never_placed: 150,
+        ..settled(&exit(), 0)
+    };
+    let after = |closed_too_many| Copy {
+        closed_too_many,
+        ..settled(&before, 100)
+    };
+    assert_eq!(closed_late(&before, &after(25)), 75);
+    assert_eq!(closed_late(&before, &after(0)), 100);
+    assert_eq!(closed_late(&exit(), &settled(&exit(), 100)), 0);
+}
+
 /// The user has seen to it, or the account was seen without them.
 #[test]
 fn a_solved_alert_comes_back_only_for_more_units() {
@@ -477,12 +494,38 @@ fn only_units_that_no_alert_had_named_were_closed_too_much() {
     assert!(text.contains("The setup does not count them"), "{text}");
 }
 
+/// Units were bought later only when the ones of the exit were gone.
+#[test]
+fn units_that_were_still_held_are_not_said_to_be_bought_later() {
+    let text = |exit: Copy| of_units_beyond(&exit, (0, 75), true, &[]).remove(0).text;
+    let maybe = |copy| Copy {
+        maybe_too_many: 75,
+        ..copy
+    };
+    let gone = maybe(Copy {
+        is_written_off: true,
+        ..exit()
+    });
+    let held = maybe(Copy {
+        never_placed: 75,
+        ..exit()
+    });
+    assert!(text(gone).contains("bought later"));
+    let held = text(held);
+    assert!(!held.contains("later"), "{held}");
+    assert!(
+        held.contains("Those that still count as held would be sold again"),
+        "{held}"
+    );
+}
+
 /// The exit of a short position buys.
 #[test]
 fn an_exit_that_buys_is_told_as_one() {
     let told = |units, unclear| {
         let exit = Copy {
             side: Side::Buy,
+            found_gone: 75,
             closed_too_many: units,
             maybe_too_many: unclear,
             ..exit()
@@ -586,4 +629,50 @@ fn no_next_exit_is_named_when_the_setup_is_gone() {
         assert_eq!(named, times, "{}", told.text);
         assert!(told.text.contains(" 25 units of I1"), "{}", told.text);
     }
+}
+
+const ALL: Left = Left {
+    units: 75,
+    by_hand: 0,
+};
+
+/// This service does not see what is exited by hand. Once it exits as many again,
+/// units of the user's own are gone.
+#[test]
+fn whoever_is_told_to_exit_units_is_told_to_turn_the_setup_off_first() {
+    let exit = exit();
+    let place = Place {
+        setup_id: "S1",
+        account: &exit.follower,
+        key: &exit.key,
+        is_copying: true,
+    };
+    let left = |cause| place.left(cause, ALL, None).text;
+    let rule = format!("But {}", off_first("the setup is"));
+    for cause in [
+        Cause::Failed("Why.".into()),
+        Cause::Stopped,
+        Cause::NoExit,
+        Cause::Late(75),
+    ] {
+        let text = left(cause);
+        assert!(text.contains("in your broker's app"), "{text}");
+        assert!(text.ends_with(&rule), "{text}");
+    }
+    let text = place.in_doubt("C1", 75).text;
+    assert!(text.ends_with(&rule), "{text}");
+    // Nothing is said to happen by itself once the account gets no exits.
+    let stopped = Place {
+        is_copying: false,
+        ..place
+    };
+    let failed = stopped.left(Cause::Failed("Why.".into()), ALL, None);
+    for told in [failed, stopped.in_doubt("C1", 75)] {
+        assert!(told.text.contains(CANCEL_AND_EXIT), "{}", told.text);
+        assert!(told.text.ends_with(&rule), "{}", told.text);
+        assert!(!told.text.contains("by themselves"), "{}", told.text);
+    }
+    // These must not be exited by hand at all.
+    let text = left(Cause::HeldBack);
+    assert!(!text.contains("turned off"), "{text}");
 }

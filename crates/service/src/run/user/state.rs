@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use tokio::sync::mpsc;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tradinx_cirrus::{open_feed_with, AccountView, FeedEvent, FeedTimings, OrderData};
@@ -14,6 +15,7 @@ use url::Url;
 
 use super::super::entries::forget_all_positions;
 use super::super::{Ctx, UserTokens};
+use super::access_back::Removal;
 use super::accounts::Away;
 use super::begin::LeadRead;
 use super::daily::Daily;
@@ -58,6 +60,11 @@ pub struct UserLoop {
     pub(super) began: Duration,
     /// The alert about a task that fails is closed.
     pub(super) is_told_to_work: bool,
+    /// The failures before this task are in an alert, if there were any.
+    pub(super) is_stop_saved: bool,
+    /// Since when copying had stopped, until the alert about that is closed or
+    /// says what may be missing.
+    pub(super) stopped_at: Option<DateTime<Utc>>,
     /// Ends with this loop, however that ends, and everything it has started
     /// with it.
     pub(super) stop: CancellationToken,
@@ -77,6 +84,8 @@ pub struct UserLoop {
     pub(super) is_recovered: bool,
     /// The user has taken the access back.
     pub(super) is_out: bool,
+    /// The open alerts about that, at the last look.
+    pub(super) removals: Vec<Removal>,
     /// Setups that could not be turned off then. They copy nothing.
     pub(super) not_off: BTreeSet<String>,
 
@@ -125,6 +134,8 @@ impl UserLoop {
             source: source.clone(),
             began: ctx.clock.steady(),
             is_told_to_work: false,
+            is_stop_saved: false,
+            stopped_at: None,
             _stop_at_the_end: stop.clone().drop_guard(),
             stop,
             reports,
@@ -136,6 +147,7 @@ impl UserLoop {
             is_loss_told: false,
             is_recovered: false,
             is_out: false,
+            removals: Vec::new(),
             not_off: BTreeSet::new(),
             rows: OrderRows::default(),
             heard: BTreeSet::new(),

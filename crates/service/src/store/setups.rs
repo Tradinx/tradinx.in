@@ -6,7 +6,7 @@ use mongodb::bson::{doc, Document};
 use mongodb::ClientSession;
 use tradinx_core::{validate, Setup, SetupState};
 
-use crate::open::holds_copied;
+use crate::open::{holds_copied, of_a_stop};
 
 use super::error::{code, DUPLICATE_KEY};
 use super::rows::{by_id, AccountRow, BookRow, RowId, SetupRow};
@@ -289,7 +289,7 @@ impl Work for SaveSetup<'_> {
         &self,
         store: &Store,
         session: &mut ClientSession,
-        _now: DateTime<Utc>,
+        now: DateTime<Utc>,
     ) -> Result<(), Failure> {
         let (user, id) = (self.user, &self.after.id);
         let saved = store.setup_row(user, id, session).await?;
@@ -299,6 +299,11 @@ impl Work for SaveSetup<'_> {
         let setups = store.setup_rows();
         let replace = setups.replace_one(by_id(user, id), self.row());
         replace.upsert(true).session(&mut *session).await?;
+        let open = store.alerts_about_units(user, id, session).await?;
+        let changed = of_a_stop(self.after, &open);
+        store
+            .change_each(user, &changed, self.write, now, session)
+            .await?;
         store.free_accounts(user, id, session).await?;
         let accounts = store.setup_accounts();
         let insert = accounts.insert_many(self.account_rows()).session(session);

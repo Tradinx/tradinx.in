@@ -10,12 +10,13 @@ use tradinx::alerts::AlertKind;
 use tradinx::clock::Clock;
 use tradinx::run::Ctx;
 use tradinx_cirrus::OrderData;
-use tradinx_core::{CopyState, Side};
+use tradinx_core::{Copy, CopyState, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeCirrus, Settlement};
 
 use crate::desk::*;
 use crate::endings::trades_options;
 use crate::lost::FORGOTTEN;
+use crate::open_after_all::lose;
 use crate::room::*;
 use crate::settled::answered_with_a_tag;
 use crate::still_open::refuse_cancels;
@@ -279,26 +280,49 @@ async fn units_beyond_those_of_the_exit_are_told_and_leave_the_book() {
 async fn an_order_that_is_seen_open_before_the_next_try_holds_it_back() {
     let mut in_time = 0;
     for look in 1..=LOOKS {
-        let (mut room, lost, tag) = answered_with_a_tag(&format!("seen_open_{look}")).await;
+        let (room, lost, tag) = answered_with_a_tag(&format!("seen_open_{look}")).await;
         room.fake().settle(&tag, Settlement::Resting);
         room.fake().leave_out_order(&tag);
-        let (code, times) = ("rate_limited", 1);
-        room.fake().script(Behaviour::RefuseTimes { code, times });
-        room.desk.pass(FORGOTTEN).await;
-        // The one after the refusal.
-        let begin = (Duration::from_secs(2), 2);
-        let show: fn(&FakeCirrus, &str) = |fake, _| fake.show_orders();
-        let moment = fill_at(&mut room, (begin, look), show).await;
-        refuse_cancels(&room);
-
-        room.follow_until_known(&lost.id).await;
-        room.ends_by_itself(&format!("{}:next", lost.id)).await;
-
-        if moment.sent_by_then.load(Ordering::SeqCst) != 2 {
-            continue;
-        }
-        in_time += 1;
-        assert_eq!((room.exits().len(), room.sold("F1")), (2, 0), "look {look}");
+        in_time += u32::from(is_held_back_at(look, room, &lost).await);
     }
     assert!(in_time > 2, "{in_time} came in time");
+}
+
+/// The same when nobody knows yet which exit has placed it.
+#[tokio::test]
+async fn an_order_that_belongs_to_no_exit_yet_holds_back_the_next_try() {
+    let mut in_time = 0;
+    for look in 1..=2 * LOOKS {
+        let room = Room::holding(&format!("unknown_open_{look}"), &["F1"], 150).await;
+        room.by_hand("F1", Side::Buy, 75);
+        room.tell().await;
+        room.desk.pass(10).await;
+        let lost = lose(&room, "2", 75).await;
+        in_time += u32::from(is_held_back_at(look, room, &lost).await);
+    }
+    assert!(in_time > 2, "{in_time} came in time");
+}
+
+/// The order of `lost` is seen at this look before the second try of the exit
+/// after it. False when that try had left by then.
+async fn is_held_back_at(look: u32, mut room: Room, lost: &Copy) -> bool {
+    let (code, times) = ("rate_limited", 1);
+    room.fake().script(Behaviour::RefuseTimes { code, times });
+    room.desk.pass(FORGOTTEN).await;
+    // The one after the refusal.
+    let refused = room.exits().len() + 1;
+    let begin = (Duration::from_secs(2), refused);
+    let show: fn(&FakeCirrus, &str) = |fake, _| fake.show_orders();
+    let moment = fill_at(&mut room, (begin, look), show).await;
+    refuse_cancels(&room);
+
+    room.follow_until_known(&lost.id).await;
+    room.ends_by_itself(&format!("{}:next", lost.id)).await;
+
+    if moment.sent_by_then.load(Ordering::SeqCst) != refused {
+        return false;
+    }
+    let sent = (room.exits().len(), room.sold("F1"));
+    assert_eq!(sent, (refused, 0), "look {look}");
+    true
 }

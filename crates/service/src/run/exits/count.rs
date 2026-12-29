@@ -331,7 +331,8 @@ pub async fn count_order(ctx: &Ctx, account: &AccountId, tag: &str) -> Result<()
 /// The other exits of the same setup and position, once all is counted that is
 /// known of them. An order of one that ended can still fill, and the next exit
 /// must not sell those units again. Those of which an order may still show up are
-/// among them, so that whoever sends looks for that until the last moment.
+/// among them. One that shows up later is of none of them until this is called
+/// again, so whoever sends also looks for new orders.
 pub async fn others_counted(ctx: &Ctx, exit: &Copy) -> Result<Vec<Copy>, StoreError> {
     // Nobody has the orders of a settled exit until they are looked for.
     search_settled(ctx, &exit.follower).await?;
