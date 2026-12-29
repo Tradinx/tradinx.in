@@ -1,6 +1,6 @@
-//! The user has exited by hand some of what an alert names, or the units were sold
-//! ones. Then they do exactly what the text says, and their own units must still be
-//! there afterwards.
+//! The user has exited by hand some of what an alert names, or units that another
+//! alert names, or the units were sold ones. Then they do exactly what the text says,
+//! and their own units must still be there afterwards.
 
 use tradinx::alerts::AlertKind;
 use tradinx_core::{OrderState, Side};
@@ -12,6 +12,7 @@ use crate::unreadable::{is_marked_as_done, until_open};
 
 const EXITED: &str = "yourself already, only mark this as done.";
 const EXITED_SOME: &str = "If you have exited some of them, exit only the others.";
+const ADDED: &str = "These units come in addition to the 75 that another alert names.";
 
 fn refused() -> Behaviour {
     let code = "invalid_request";
@@ -25,6 +26,7 @@ async fn does_what_it_says(house: &House, kind: AlertKind, units: i64, exited: i
     let named = format!("{units} units of I1 in account F1");
     assert!(text.contains(&named), "{text}");
     let left = match exited {
+        _ if text.contains(ADDED) => units,
         _ if exited >= units && text.contains(EXITED) => 0,
         _ if text.contains(EXITED_SOME) => units - exited,
         _ => units,
@@ -135,4 +137,23 @@ async fn units_that_were_sold_are_bought_back() {
 
     does_what_it_says(&house, AlertKind::LeftBehind, 75, 0).await;
     only_own_units_are_left(&house, 150).await;
+}
+
+/// The first exit has no answer, and the next one still waits for it when the setup
+/// is turned off.
+#[tokio::test]
+async fn units_of_another_alert_are_not_taken_for_the_same_ones() {
+    let (house, _service) = with_own_units("partly_two", 150).await;
+    without_an_answer(&house, Side::Sell).await;
+    house.lead(Side::Sell, 75);
+    until_exits(&house, 2).await;
+    turn_off(&house).await;
+    house.pass(GIVEN_UP).await;
+    until_open(&house, AlertKind::UnknownResult, true).await;
+    until_open(&house, AlertKind::ExitNeeded, true).await;
+
+    does_what_it_says(&house, AlertKind::UnknownResult, 75, 0).await;
+    does_what_it_says(&house, AlertKind::ExitNeeded, 75, 75).await;
+
+    only_own_units_are_left(&house, 75).await;
 }

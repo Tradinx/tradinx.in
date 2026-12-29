@@ -811,3 +811,52 @@ fn the_side_of_the_units_is_known_wherever_an_alert_comes_from() {
     assert_eq!(late[1].kind, LeftBehindClosed);
     assert!(!late[1].text.contains(SOLD), "{}", late[1].text);
 }
+
+/// A user who has exited the 75 of one alert must not take those of the next for
+/// them.
+#[test]
+fn units_of_other_alerts_are_told_apart() {
+    let (account, key, other) = (account(), key(), AccountId("G".into()));
+    let place = place("S1", &account, &key, false);
+    let elsewhere = Place {
+        account: &other,
+        ..place
+    };
+    let left = place.left(Cause::Stopped, ALL, None);
+    let doubt = place.in_doubt("C1", 75);
+    let unknown = place.behind(Some("C2"), None, 0);
+    let is_not_counted = vec![
+        elsewhere.left(Cause::Stopped, ALL, None),
+        place.closed_late(&exit(), 75, Sale::Earlier),
+        place.in_doubt("C3", 0),
+    ];
+    let with = |start: &str, alert: &Alert| Alert {
+        text: format!("These units come in addition to {start}. {}", alert.text),
+        ..alert.clone()
+    };
+    let one = |alert: &Alert| with("the 75 that another alert names", alert);
+    let new = |alert: &Alert| [alert.clone()];
+    let same = |alert: &Alert| (vec![alert.clone()], vec![]);
+    assert_eq!(told_apart(&is_not_counted, &new(&left)), same(&left));
+
+    // Both say it as soon as there are two, and it is said once.
+    let open = after(&is_not_counted, &new(&left));
+    let both = (vec![one(&doubt)], vec![one(&left)]);
+    assert_eq!(told_apart(&open, &new(&doubt)), both);
+    let open = after(&open, &[one(&doubt), one(&left)]);
+    assert_eq!(told_apart(&open, &[]), (vec![], vec![]));
+    assert_eq!(told_apart(&open, &new(&left)).0, [one(&left)]);
+    assert!(bare(&open).contains(&left));
+    let more = with("those that other alerts name", &left);
+    assert!(told_apart(&open, &new(&unknown)).1.contains(&more));
+
+    // The other one is marked as done, and these are still not the same units.
+    let marked = [one(&left)];
+    assert_eq!(told_apart(&marked, &[]), (vec![], vec![]));
+    let changed = place.left(Cause::Failed("Why.".into()), ALL, None);
+    assert_eq!(told_apart(&marked, &new(&changed)).0, [one(&changed)]);
+    // They are among these now.
+    let all = Left { units: 150, ..ALL };
+    let all = place.left(Cause::Stopped, all, None);
+    assert_eq!(told_apart(&open, &[all.clone(), doubt.ended()]).0[0], all);
+}

@@ -9,6 +9,7 @@
 //! An alert about 0 units ends what was told about them.
 
 mod behind;
+mod beside;
 mod cause;
 mod late;
 mod stop;
@@ -26,6 +27,7 @@ pub use behind::{
     closed_after_stop, closed_late, of_an_earlier_exit, of_named_units, of_the_book_before,
     of_units_beyond,
 };
+pub use beside::{bare, told_apart};
 use cause::cause_and_units;
 pub use cause::Cause;
 pub use late::{late, own_units, units_left, Late};
