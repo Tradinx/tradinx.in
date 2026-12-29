@@ -4,6 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tradinx::record::Recorder;
@@ -12,6 +13,8 @@ use tradinx_core::Side;
 use crate::house::*;
 use crate::logs;
 use crate::world::USER;
+
+const LONGEST_HANG: Duration = Duration::from_secs(40);
 
 fn folder(name: &str) -> PathBuf {
     let name = format!("tradinx-feed-{}-{name}", std::process::id());
@@ -92,6 +95,12 @@ async fn copying_does_not_wait_for_a_disk_that_hangs() {
     let file = folder.join(format!("{}-2027-01-15.jsonl", USER.replace('-', "%2D")));
     let made = Command::new("mkfifo").arg(&file).status().unwrap();
     assert!(made.success());
+    // If somebody waits for the disk after all, this ends it, and the test fails.
+    let (pipe, began) = (file.clone(), Instant::now());
+    std::thread::spawn(move || {
+        std::thread::sleep(LONGEST_HANG);
+        let _ = fs::read(pipe);
+    });
     let mut house = House::new("record_hangs", &["F1"]).await;
     let (service, recorder) = recorded(&mut house, &folder).await;
     for _ in 0..5000 {
@@ -101,8 +110,9 @@ async fn copying_does_not_wait_for_a_disk_that_hangs() {
     house.until_held("F1", 75).await;
     assert!(recorder.dropped() > 0);
     service.stop().await;
-    let began = std::time::Instant::now();
+    let stopped = Instant::now();
     recorder.stop();
-    assert!(began.elapsed().as_secs() < 5);
+    assert!(stopped.elapsed().as_secs() < 5);
+    assert!(began.elapsed() < LONGEST_HANG, "the copying has waited");
     fs::remove_dir_all(folder).unwrap();
 }

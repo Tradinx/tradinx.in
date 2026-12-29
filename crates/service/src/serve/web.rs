@@ -12,7 +12,7 @@ use axum::Router;
 use tokio_util::sync::CancellationToken;
 
 use crate::login::Login;
-use crate::run::Runner;
+use crate::run::{Health, Runner};
 
 /// Until the database is there, everything is answered with 503.
 pub async fn while_away(listener: TcpListener, ready: CancellationToken) -> io::Result<()> {
@@ -40,7 +40,10 @@ pub async fn serve(
 /// 200 while this copy of the service copies. It says no more, because anybody
 /// can ask.
 async fn health(State(runner): State<Arc<Runner>>) -> StatusCode {
-    let health = runner.health();
+    status_of(&runner.health())
+}
+
+fn status_of(health: &Health) -> StatusCode {
     match health.is_in_charge && health.database_away_since.is_none() {
         true => StatusCode::OK,
         false => StatusCode::SERVICE_UNAVAILABLE,
@@ -65,6 +68,29 @@ async fn page(
         (_, Err(_)) => {
             let text = "The database cannot be reached. Try again.\n";
             (StatusCode::SERVICE_UNAVAILABLE, text)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::DateTime;
+
+    use super::*;
+
+    #[test]
+    fn it_is_healthy_only_in_charge_and_with_a_database() {
+        let well = Health {
+            is_in_charge: true,
+            ..Health::default()
+        };
+        let away = Health {
+            database_away_since: Some(DateTime::UNIX_EPOCH),
+            ..well
+        };
+        assert_eq!(status_of(&well), StatusCode::OK);
+        for ill in [Health::default(), away] {
+            assert_eq!(status_of(&ill), StatusCode::SERVICE_UNAVAILABLE);
         }
     }
 }
