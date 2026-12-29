@@ -494,7 +494,7 @@ impl World {
 }
 
 /// What may be sold already, and never more than is open.
-fn in_doubt(position: &Position, all: i64) -> Vec<(String, i64)> {
+pub fn in_doubt(position: &Position, all: i64) -> Vec<(String, i64)> {
     let mut left = all;
     let mut doubt = Vec::new();
     let closing = position.lost.iter();

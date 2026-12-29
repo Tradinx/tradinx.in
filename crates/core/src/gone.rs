@@ -39,32 +39,51 @@ pub struct HoldsLess {
 /// With nothing left, nothing is in doubt either. When one of those exits is
 /// found later, it changes nothing here.
 pub fn on_units_gone(book: &Book, account: &AccountId, key: &PositionKey, left: i64) -> Book {
-    let left = match left.max(0) {
-        0 => 0,
-        left => left + book.maybe_sold(account, key),
-    };
-    let held = book.held_by(account, key).map_or(0, |row| row.units.abs());
-    let book = &book.with_less_aside(account, key, (left - held).max(0));
-    let book = match left {
-        0 => book.without_doubt(account, key),
-        _ => book.clone(),
-    };
-    let row = book.held_by(account, key);
-    match row.filter(|row| row.units.abs() > left) {
-        Some(row) => {
-            let others = row.units.abs() - row.lot_due;
-            book.with_held(Held {
-                units: row.units.signum() * left,
-                carried: row.carried_without(left),
-                lot_due: (left - others).max(0),
-                ..with_shares_within(row, Decimal::from(left))
-            })
+    match left.max(0) {
+        0 => {
+            let book = book.with_no_more(account, key, 0);
+            book.without_doubt(account, key)
         }
-        None => book,
+        left => book.with_no_more(account, key, left + book.maybe_sold(account, key)),
     }
 }
 
+/// The user says that an order has closed so many units of which the book knows
+/// nothing. What is in doubt stays in doubt.
+pub fn on_units_closed_unseen(
+    book: &Book,
+    account: &AccountId,
+    key: &PositionKey,
+    units: i64,
+) -> Book {
+    let rows = [book.held_by(account, key), book.aside(account, key)];
+    let counted: i64 = rows.into_iter().flatten().map(|row| row.units.abs()).sum();
+    book.with_no_more(account, key, (counted - units).max(0))
+}
+
 impl Book {
+    /// At most `left` units of the position. Those that go only by hand go first.
+    fn with_no_more(&self, account: &AccountId, key: &PositionKey, left: i64) -> Book {
+        let held = self.held_by(account, key).map_or(0, |row| row.units.abs());
+        let book = self.with_less_aside(account, key, (left - held).max(0));
+        book.with_less_held(account, key, left)
+    }
+
+    /// The same without those that go only by hand.
+    pub(crate) fn with_less_held(&self, account: &AccountId, key: &PositionKey, left: i64) -> Book {
+        let row = self.held_by(account, key);
+        let Some(row) = row.filter(|row| row.units.abs() > left) else {
+            return self.clone();
+        };
+        let others = row.units.abs() - row.lot_due;
+        self.with_held(Held {
+            units: row.units.signum() * left,
+            carried: row.carried_without(left),
+            lot_due: (left - others).max(0),
+            ..with_shares_within(row, Decimal::from(left))
+        })
+    }
+
     /// Units that open exits may have closed without anybody knowing it yet.
     fn maybe_sold(&self, account: &AccountId, key: &PositionKey) -> i64 {
         let units = [self.held_by(account, key), self.aside(account, key)];

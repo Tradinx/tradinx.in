@@ -6,13 +6,14 @@
 
 use proptest::prelude::*;
 use tradinx_core::{
-    done_by_hand, exit_by_hand, on_copy_ended, on_exit_dropped, on_exit_failed, on_exit_unknown,
-    on_units_gone, open_units, plan_exit, put_aside, take_lead_position, units_by_hand, units_due,
-    units_too_many, Book, Copy, CopyKind, FollowerState, LeadOrder, NotYet, OpenUnits, Side, Whose,
+    done_by_hand, done_in_doubt, exit_by_hand, on_copy_ended, on_exit_dropped, on_exit_failed,
+    on_exit_unknown, on_units_gone, open_units, plan_exit, put_aside, take_lead_position,
+    units_by_hand, units_due, units_too_many, Book, Copy, CopyKind, FollowerState, LeadOrder,
+    NotYet, OpenUnits, Side, Whose,
 };
 
 use crate::common::*;
-use crate::open::{place, Fate, Place, World, FOLLOWERS, KEYS};
+use crate::open::{in_doubt, place, Fate, Place, World, FOLLOWERS, KEYS};
 use crate::position::LOT;
 use crate::world::Checked;
 
@@ -34,6 +35,8 @@ pub enum Hand {
         is_all: bool,
     },
     Done(usize),
+    /// The same for units of which nobody knows whether an exit has sold them.
+    DoneInDoubt(usize),
     /// The user sells some of them in the app of the broker.
     Sells {
         at: usize,
@@ -50,6 +53,7 @@ pub fn hands() -> impl Strategy<Value = Hand> {
         4 => at().prop_map(Hand::Press),
         2 => (at(), any::<bool>()).prop_map(|(at, is_all)| Hand::Aside { at, is_all }),
         1 => at().prop_map(Hand::Done),
+        1 => at().prop_map(Hand::DoneInDoubt),
         1 => (at(), 1..4i64).prop_map(|(at, lots)| Hand::Sells { at, lots }),
         2 => at().prop_map(Hand::Login),
     ]
@@ -151,6 +155,7 @@ impl World {
                 self.done(at(place));
                 Ok(())
             }
+            Hand::DoneInDoubt(place) => self.done_in_doubt(at(place)),
             Hand::Sells { at: place, lots } => {
                 self.user_sells(at(place), lots * LOT);
                 Ok(())
@@ -258,6 +263,45 @@ impl World {
         self.goes(at, left);
         // They are gone, or they are the user's own from now on.
         self.leaves(at, (left - missing).max(0));
+    }
+
+    /// The user has sold what the exit has not, or keeps it. All of it is theirs.
+    fn done_in_doubt(&mut self, at: Place) -> Checked {
+        let mut lost = self.lost.iter();
+        let Some(which) = lost.position(|(exit, _)| place(exit) == at && self.is_in_doubt(exit))
+        else {
+            return Ok(());
+        };
+        let (exit, filled) = self.lost[which].clone();
+        let is_on_its_way = self.line.iter().any(|copy| place(copy) == at);
+        let done = done_in_doubt(&self.book, &exit.id);
+        prop_assert_eq!(done.is_err(), is_on_its_way, "at {:?}", at);
+        let Ok(book) = done else {
+            return Ok(());
+        };
+        self.book = book;
+        self.lost.remove(which);
+        // What the alert about this exit names.
+        let named = |doubt: Vec<(String, i64)>| {
+            let mut doubt = doubt.into_iter();
+            doubt.find(|(id, _)| *id == exit.id).map_or(0, |of| of.1)
+        };
+        let others = self.doubt_beyond(at);
+        let by_hand = named(self.asides[&at].open(&others).in_doubt);
+        let position = self.positions.get_mut(&at).unwrap();
+        let all = position.not_of_the_lead(&self.leads[at.1]);
+        let of_rules = named(in_doubt(position, all));
+        let aside = self.asides.get_mut(&at).unwrap();
+        aside.lost.retain(|(id, _)| *id != exit.id);
+        aside.close(by_hand);
+        if !is_by_hand(&exit) {
+            position.close(&exit, of_rules, &self.leads[at.1]);
+            position.end(&exit.id, &self.leads[at.1]);
+        }
+        let all = of_rules + by_hand;
+        self.goes(at, all);
+        self.leaves(at, (all - filled).max(0));
+        Ok(())
     }
 
     fn user_sells(&mut self, at: Place, units: i64) {

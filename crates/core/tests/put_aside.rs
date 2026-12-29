@@ -6,8 +6,9 @@ use common::hand::*;
 use common::*;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    on_copy_ended, on_exit_failed, on_exit_unknown, on_late_fill, open_units, plan_exit, put_aside,
-    Book, CatchUp, Copy, FollowerState, Halt, NotYet, Setup, SetupState, Side, Whose,
+    done_by_hand, done_in_doubt, on_copy_ended, on_exit_failed, on_exit_unknown, on_late_fill,
+    on_units_closed_unseen, open_units, plan_exit, put_aside, Book, CatchUp, Copy, FollowerState,
+    Halt, NotYet, Setup, SetupState, Side, Whose,
 };
 use Side::{Buy, Sell};
 
@@ -183,4 +184,95 @@ fn an_exit_in_doubt_by_hand_stays_in_doubt() {
     assert_eq!(again, lost);
     let press = tradinx_core::exit_by_hand(&again, &account("F"), &i1(), "x", now());
     assert_eq!(press, None::<(Book, Copy)>);
+}
+
+/// Nobody answered the exit of 4 of 10 units.
+fn lost_four() -> (Book, Copy) {
+    let sold = step(&both_hold(), &one_to_one(), &ended(order("B", Sell, 4)));
+    let (book, units) = plan_exit(&sold.book, &sold.copies[0]);
+    let exit = Copy {
+        units,
+        ..sold.copies[0].clone()
+    };
+    (on_exit_unknown(&book, &exit), exit)
+}
+
+/// The user has looked, and nobody sells them any more, whatever the exit did.
+#[test]
+fn units_in_doubt_that_are_done_leave_the_book() {
+    let (lost, exit) = lost_four();
+
+    let book = done_in_doubt(&lost, &exit.id).unwrap();
+
+    assert_eq!((parts(&book), left(&book)), ((6, 0), 0));
+    assert_eq!(open(&book, &one_to_one()).in_doubt, []);
+    assert_eq!(asked(&on_exit_failed(&book, &exit)), CatchUp::Nothing);
+    let all = [ended(order("C", Sell, 6))];
+    let sold = step(&book, &one_to_one(), &all[0]);
+    assert_eq!(plan_exit(&sold.book, &sold.copies[0]).1, 6);
+    assert_eq!(done_in_doubt(&book, &exit.id), Ok(book.clone()));
+}
+
+#[test]
+fn units_in_doubt_by_hand_that_are_done_leave_those() {
+    let aside = aside(&both_hold(), Whose::AtLeast(4));
+    let (given, exit) = pressed(&aside, "now");
+    let lost = on_exit_unknown(&given, &exit);
+    // They stay with the others, because the exit may have sold them.
+    assert_eq!(parts(&done_by_hand(&lost, &account("F"), &i1())), (6, 4));
+
+    let book = done_in_doubt(&lost, &exit.id).unwrap();
+
+    assert_eq!((parts(&book), left(&book)), ((6, 0), 0));
+}
+
+/// All of the rules' units are gone, so the lost exit may have sold some of these.
+#[test]
+fn units_in_doubt_that_the_rules_do_not_hold_are_taken_from_those_by_hand() {
+    let (lost, exit) = lost_four();
+    let aside = aside(&lost, Whose::AtLeast(3));
+    let order = ended(order("C", Sell, 6));
+    let next = step(&aside, &one_to_one(), &order);
+    let (book, units) = plan_exit(&next.book, &next.copies[0]);
+    let others = Copy {
+        units,
+        ..next.copies[0].clone()
+    };
+    // It sells more than its own, as a late order can.
+    let sold = on_copy_ended(&fill(&book, &others, 7), &others.id);
+    let before = parts(&sold);
+    assert_eq!(before.0 + before.1, 3);
+
+    let book = done_in_doubt(&sold, &exit.id).unwrap();
+
+    assert_eq!(parts(&book), (0, 0));
+}
+
+#[test]
+fn what_is_in_doubt_is_not_done_while_an_order_is_on_its_way() {
+    let (lost, exit) = lost_four();
+    let next = step(&lost, &one_to_one(), &ended(order("C", Sell, 6)));
+
+    assert_eq!(done_in_doubt(&next.book, &exit.id), Err(NotYet::OnItsWay));
+}
+
+/// An order of an earlier book has sold them, so no exit may sell as many again.
+#[test]
+fn units_that_an_unknown_order_has_closed_leave_the_book() {
+    let less = |book: &Book, units| on_units_closed_unseen(book, &account("F"), &i1(), units);
+
+    let book = less(&both_hold(), 4);
+
+    let sold = step(&book, &one_to_one(), &ended(order("B", Sell, 10)));
+    assert_eq!(plan_exit(&sold.book, &sold.copies[0]).1, 6);
+    // Those by hand go first, and what is in doubt stays so.
+    assert_eq!(
+        parts(&less(&aside(&both_hold(), Whose::AtLeast(4)), 5)),
+        (5, 0)
+    );
+    let (lost, _) = lost_four();
+    let book = less(&lost, 3);
+    assert_eq!(parts(&book), (7, 0));
+    assert_eq!(book.in_doubt, lost.in_doubt);
+    assert_eq!(parts(&less(&lost, 99)), (0, 0));
 }

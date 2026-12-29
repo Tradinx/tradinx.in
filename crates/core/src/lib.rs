@@ -50,7 +50,7 @@ pub use entry::{
 pub use exit::{exit_units, Share};
 pub use exposure::is_within_maximum;
 pub use fills::{broker_time, late_price, see, Fill, Seen};
-pub use gone::{on_units_gone, HoldsLess};
+pub use gone::{on_units_closed_unseen, on_units_gone, HoldsLess};
 pub use held::{
     holds_other_side, on_copy_ended, on_copy_filled, on_late_fill, plan_exit, units_against,
     LateFill,
@@ -60,7 +60,7 @@ pub use lead_position::{lead_differs, LeadDiffers};
 pub use open::{open_by_hand, open_units, units_due, units_too_many, OpenUnits};
 pub use pnl::{day_pnl, day_pnls, kept_today, start_day, with_closes};
 pub use prune::{day_of, prune};
-pub use put_aside::{put_aside, Whose};
+pub use put_aside::{done_in_doubt, put_aside, Whose};
 pub use secret::Secret;
 pub use setup::{validate, Follower, FollowerState, Halt, Setup, SetupError, SetupState, Size};
 pub use step::{on_lead_order, Step};
