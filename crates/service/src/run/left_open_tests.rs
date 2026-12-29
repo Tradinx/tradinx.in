@@ -63,6 +63,10 @@ fn only_a_try_that_may_have_an_order_has_left() {
     let waits = (texts(&["150 units"]), texts(&[]));
     let left = (texts(&["75 units"]), texts(&["75 units"]));
     let refused = one_try(75, true, 0);
+    let lost_part = ExitTry {
+        refusal: Some("part_unknown".into()),
+        ..refused.clone()
+    };
     for (tries, expected) in [
         (vec![], &waits),
         // Nothing was asked for, because the position was not certain.
@@ -71,6 +75,8 @@ fn only_a_try_that_may_have_an_order_has_left() {
         (vec![one_try(75, false, 0)], &left),
         (vec![one_try(75, true, 75)], &left),
         (vec![one_try(75, false, 0), refused], &left),
+        // Nobody knows what became of a part, and there is nothing to look for.
+        (vec![lost_part], &left),
     ] {
         assert_eq!(named(&book, &[sent(&tries)]), *expected, "{tries:?}");
     }

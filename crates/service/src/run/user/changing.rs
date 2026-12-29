@@ -61,7 +61,7 @@ impl fmt::Display for ChangeError {
                         still.open.join(", ")
                     )
                 });
-                let texts: Vec<_> = open.into_iter().chain(still.notes()).collect();
+                let texts: Vec<_> = open.into_iter().chain(still.notes(true)).collect();
                 f.write_str(&texts.join("\n"))
             }
             ChangeError::NotOff => write!(

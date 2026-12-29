@@ -4,8 +4,9 @@
 //! it may have closed its units already, and whoever exits them once more trades units of their own.
 
 use serde::{Deserialize, Serialize};
-use tradinx_core::{AccountId, Book, Copy, Exiting, Held, InDoubt, PositionKey, Side};
+use tradinx_core::{AccountId, Book, Copy, ExitTry, Exiting, Held, InDoubt, PositionKey, Side};
 
+use super::exits::is_part_unknown;
 use super::user::open_places;
 use crate::open::units_at;
 use crate::store::{Store, StoreError};
@@ -38,11 +39,20 @@ impl LeftOpen {
     }
 
     /// What there is to say besides `open`, a sentence or more for each.
-    pub fn notes(&self) -> Vec<String> {
+    ///
+    /// A look at the position is not enough for units whose exit has left: it can
+    /// still close them after that. Once the setup is off, an alert always says how
+    /// the exit has ended. Before, one that has worked is only gone from the list.
+    pub fn notes(&self, is_on: bool) -> Vec<String> {
+        let end = "an alert says what became of the exit";
+        let end = match is_on {
+            true => format!("this line is gone from `tradinx setups` or {end}"),
+            false => end.to_string(),
+        };
         let leaving = (!self.leaving.is_empty()).then(|| {
             format!(
-                "An exit has left for these units and may have closed them already: {}. Look at \
-                 the position in your broker's app before you exit any of them by hand.",
+                "An exit for these units has left. It may have closed them already, or may still \
+                 do so: {}. Do not exit them by hand before {end}.",
                 self.leaving.join(", ")
             )
         });
@@ -137,8 +147,10 @@ fn of(book: &Book, copies: &[Copy]) -> LeftOpen {
 
 /// Each try is saved before it leaves. One that was refused has closed nothing.
 fn has_left(exit: &Copy) -> bool {
+    let may_have_an_order =
+        |one: &ExitTry| !one.is_answered || one.placed_units > 0 || is_part_unknown(one);
     let mut tries = exit.tries.iter();
-    tries.any(|one| one.units > 0 && (!one.is_answered || one.placed_units > 0))
+    tries.any(|one| one.units > 0 && may_have_an_order(one))
 }
 
 /// The rest of an exit of the rules can have closed units that go only by hand, when

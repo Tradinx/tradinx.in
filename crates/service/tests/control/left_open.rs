@@ -2,17 +2,21 @@
 //! exits units that an exit has closed already trades units of their own.
 
 use mongodb::bson::{doc, Document};
+use tradinx::alerts::AlertKind;
 use tradinx::control::print::answer;
 use tradinx::control::wire::{Ask, Reason};
 use tradinx_core::{SetupState, Side};
-use tradinx_fake_cirrus::Behaviour;
+use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::house::{House, Service, INSTRUMENT};
 use crate::world::USER;
 use crate::{turn_off, turn_on, Office};
 
 const NOBODY: &str = "nobody exits them for you";
-const LEFT: &str = "may have closed them already";
+const LEFT: &str = "may have closed them already, or may still do so";
+/// As long as the setup is on, no alert tells of an exit that has worked.
+const WAIT_ON: &str = "before this line is gone from `tradinx setups`";
+const WAIT_OFF: &str = "before an alert says what became of the exit";
 
 async fn said(office: &Office, what: Ask) -> String {
     answer(&office.ask(what).await)
@@ -55,17 +59,68 @@ async fn units_whose_exit_has_left_are_never_to_be_exited_by_hand() {
     ] {
         let (house, _service, office) = exit_has_left(name, sides, (75, 75)).await;
         let units = format!("75 units of I1 in {of}");
-        let asks = [Ask::Setups, turn_off(false), turn_off(true)];
-        for what in asks.into_iter().chain([turn_off(false), Ask::Setups]) {
+        for (what, wait) in [
+            (Ask::Setups, WAIT_ON),
+            (turn_off(false), WAIT_ON),
+            (turn_off(true), WAIT_OFF),
+            (turn_off(false), WAIT_OFF),
+            (Ask::Setups, WAIT_OFF),
+        ] {
             let text = said(&office, what).await;
-            assert!(part(&text, LEFT).contains(&units), "{text}");
-            assert!(text.contains("before you exit any"), "{text}");
+            let line = part(&text, LEFT);
+            assert!(line.contains(&units), "{text}");
+            assert!(line.contains("Do not exit them by hand"), "{text}");
+            assert!(line.contains(wait), "{text}");
             assert_eq!(text.matches("75 units").count(), 1, "{text}");
             for wrong in [NOBODY, "do it yourself", "count as open"] {
                 assert!(!text.contains(wrong), "{text}");
             }
         }
         assert_eq!(house.setup().await.state, SetupState::Off);
+    }
+}
+
+/// The exit is still on its way, so the position shows all units, and it closes them
+/// after the user has looked. Whoever waits as told keeps their own.
+#[tokio::test]
+async fn who_waits_as_told_keeps_their_own_units() {
+    for (name, is_off, (open, close)) in [
+        ("ctl_own_off_long", true, (Side::Buy, Side::Sell)),
+        ("ctl_own_off_short", true, (Side::Sell, Side::Buy)),
+        ("ctl_own_on_long", false, (Side::Buy, Side::Sell)),
+        ("ctl_own_on_short", false, (Side::Sell, Side::Buy)),
+    ] {
+        let (house, service) = House::on(name, &["F1"]).await;
+        house.lead(open, 75);
+        house.until_held("F1", 75 * open.sign()).await;
+        house.lead_of("F1", INSTRUMENT, open, 75);
+        house.looked_at().await;
+        let gate = Gate::new();
+        house.fake().script(Behaviour::HoldRequest(gate.clone()));
+        house.lead(close, 75);
+        gate.reached().await;
+        let office = Office::open(&house, &service);
+
+        let (ask, wait) = match is_off {
+            true => (turn_off(true), WAIT_OFF),
+            false => (Ask::Setups, WAIT_ON),
+        };
+        let text = said(&office, ask).await;
+        assert!(part(&text, LEFT).contains(wait), "{text}");
+        assert_eq!(house.position("F1"), 150 * open.sign());
+        assert!(house.alerts().await.is_empty());
+
+        gate.open();
+        let is_told = || async {
+            match is_off {
+                true => house.alert(AlertKind::LeftBehindClosed).await.is_some(),
+                false => !said(&office, Ask::Setups).await.contains(LEFT),
+            }
+        };
+        house.pass_until("the user waits for ever", is_told).await;
+        let shown = said(&office, Ask::Setups).await;
+        assert!(!shown.contains("75 units"), "{shown}");
+        assert_eq!(house.position("F1"), 75 * open.sign());
     }
 }
 

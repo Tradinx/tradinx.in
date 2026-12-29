@@ -136,7 +136,8 @@ fn setup(row: &SetupRow) -> String {
     // It has said so already.
     let notes = match row.state {
         ShownState::Unreadable => Vec::new(),
-        _ => row.left_open.notes(),
+        ShownState::On | ShownState::Paused => row.left_open.notes(true),
+        ShownState::Off | ShownState::BeingTurnedOff => row.left_open.notes(false),
     };
     for note in notes {
         let _ = write!(text, "\n  {note}");
@@ -223,8 +224,8 @@ fn reason(reason: SkipReason) -> &'static str {
         SkipReason::ProductOff => "this product is not copied",
         SkipReason::ProductNotSupported => "this product cannot be copied",
         SkipReason::TooLate => "it was too late",
-        SkipReason::NoPrice => "the price of the lead is not known",
         SkipReason::MarketClosed => "the market is closed, as far as TradinX knows",
+        SkipReason::NoPrice => "the price of the lead is not known",
         SkipReason::PriceMoved => "the price moved too far",
         SkipReason::HoldsOtherSide => "the account still holds the other side",
         SkipReason::MaxLots => "too many lots would be open",
@@ -277,10 +278,8 @@ fn turned_off(was_on: bool, has_ended_a_start: bool, left_open: &LeftOpen) -> St
             left_open.open.join(", ")
         )
     });
-    let told = (!left_open.leaving.is_empty())
-        .then(|| "An alert says what became of that exit.".to_string());
     let texts = [off.to_string()].into_iter().chain(open);
-    let texts: Vec<_> = texts.chain(left_open.notes()).chain(told).collect();
+    let texts: Vec<_> = texts.chain(left_open.notes(false)).collect();
     texts.join("\n")
 }
 

@@ -39,6 +39,7 @@ mod told;
 mod unseen;
 mod watch;
 
+pub(super) use answer::is_part_unknown;
 pub(super) use count::count_order;
 pub use follow::follow_exits;
 pub(super) use lanes::Lanes;
