@@ -7,17 +7,18 @@ mod socket;
 mod waits;
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout, timeout_at, Instant};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_util::sync::CancellationToken;
 use tradinx_core::{AccountId, Secret};
 use url::Url;
 
-use crate::transport::is_safe;
+use crate::transport::{is_safe, without_token};
 use crate::wire::{auth_message, resync_message, subscribe_message, OrderData, PositionRow};
 use reader::{Next, Reader};
 use refusals::{Advice, Refusals};
@@ -122,6 +123,29 @@ impl Default for FeedTimings {
     }
 }
 
+/// A message of the stream as it came.
+#[derive(Clone)]
+pub struct Heard {
+    text: Utf8Bytes,
+    token: Secret,
+}
+
+impl Heard {
+    /// The text with the access token of this connection taken out, wherever
+    /// Cirrus may repeat it. This reads all of it, so do it where nobody waits.
+    pub fn without_token(&self) -> String {
+        without_token(&self.text, &self.token)
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.text.len()
+    }
+}
+
+/// Gets each message before it is read. The feed waits for it, so it must be
+/// done at once.
+pub type Listener = Arc<dyn Fn(Heard) + Send + Sync>;
+
 /// Opens the feed of the user of these tokens. It ends with `stop`, when the
 /// receiver is dropped, or after `Lost` with `access_removed`.
 pub fn open_feed(
@@ -138,9 +162,26 @@ pub fn open_feed_with(
     stop: CancellationToken,
     timings: FeedTimings,
 ) -> mpsc::Receiver<FeedEvent> {
+    open_feed_heard(base, tokens, stop, timings, None)
+}
+
+/// The same with somebody who hears every message.
+pub fn open_feed_heard(
+    base: Url,
+    tokens: impl TokenSource,
+    stop: CancellationToken,
+    timings: FeedTimings,
+    listener: Option<Listener>,
+) -> mpsc::Receiver<FeedEvent> {
     let (events, receiver) = mpsc::channel(CHANNEL_SIZE);
     tokio::spawn(async move {
-        let feed = Feed::new(base, tokens, events, timings);
+        let feed = Feed {
+            base,
+            tokens,
+            events,
+            timings,
+            listener,
+        };
         let gone = feed.events.clone();
         tokio::select! {
             () = stop.cancelled() => {}
@@ -170,18 +211,10 @@ struct Feed<T> {
     tokens: T,
     events: mpsc::Sender<FeedEvent>,
     timings: FeedTimings,
+    listener: Option<Listener>,
 }
 
 impl<T: TokenSource> Feed<T> {
-    fn new(base: Url, tokens: T, events: mpsc::Sender<FeedEvent>, timings: FeedTimings) -> Self {
-        Feed {
-            base,
-            tokens,
-            events,
-            timings,
-        }
-    }
-
     /// Waits while the consumer is slow.
     async fn tell(&self, event: FeedEvent) {
         // When nobody listens any more, the whole task is about to end.
@@ -265,7 +298,7 @@ impl<T: TokenSource> Feed<T> {
             return End::early(false);
         }
         let mut reader = Reader::new();
-        let is_refused = self.listen(&mut socket, &mut reader).await;
+        let is_refused = self.listen(&mut socket, &mut reader, token).await;
         End {
             is_refused,
             was_logged_in: reader.is_logged_in,
@@ -274,7 +307,7 @@ impl<T: TokenSource> Feed<T> {
     }
 
     /// Reads until the connection is over. True when Cirrus refused the login.
-    async fn listen(&self, socket: &mut Socket, reader: &mut Reader) -> bool {
+    async fn listen(&self, socket: &mut Socket, reader: &mut Reader, token: &Secret) -> bool {
         let mut snapshots_end = Instant::now() + self.timings.snapshots;
         loop {
             let silence_end = Instant::now() + self.timings.silence;
@@ -293,6 +326,12 @@ impl<T: TokenSource> Feed<T> {
                 Ok(Some(Ok(_))) => continue,
                 Ok(Some(Err(_)) | None) | Err(_) => return false,
             };
+            if let Some(listener) = &self.listener {
+                listener(Heard {
+                    text: text.clone(),
+                    token: token.clone(),
+                });
+            }
             let was_logged_in = reader.is_logged_in;
             let (events, next) = reader.read(&text);
             for event in events {

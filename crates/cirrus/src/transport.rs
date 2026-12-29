@@ -175,6 +175,20 @@ fn redact(body: &[u8], token: &Secret) -> Vec<u8> {
     (clean + rest).into_bytes()
 }
 
+/// The same for a text that may be no JSON. There the token can stand outside of
+/// quotes too.
+pub(crate) fn without_token(text: &str, token: &Secret) -> String {
+    let clean = String::from_utf8(redact(text.as_bytes(), token)).unwrap_or_default();
+    let clean = match clean.is_empty() {
+        true => text.to_string(),
+        false => clean,
+    };
+    match token.expose() {
+        "" => clean,
+        secret => clean.replace(secret, "***"),
+    }
+}
+
 /// The text as it was written, or without the token when that is in it.
 fn hide<'a>(written: &'a str, decoded: &str, secret: &str) -> Cow<'a, str> {
     if secret.is_empty() || !decoded.contains(secret) {

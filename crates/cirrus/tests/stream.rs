@@ -11,7 +11,9 @@ use rust_decimal_macros::dec;
 use tokio::sync::mpsc::Receiver;
 use tokio::time::{advance, pause, resume, sleep, timeout};
 use tokio_util::sync::CancellationToken;
-use tradinx_cirrus::{open_feed_with, FeedEvent, FeedTimings, NoToken, TokenSource};
+use tradinx_cirrus::{
+    open_feed_heard, open_feed_with, FeedEvent, FeedTimings, Heard, Listener, NoToken, TokenSource,
+};
 use tradinx_core::{AccountId, OrderState, Product, Secret, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeAccount, FakeCirrus};
 
@@ -693,4 +695,39 @@ async fn the_token_never_goes_to_an_unsafe_address() {
     assert_eq!(events.recv().await, Some(lost(false)));
     assert_eq!(events.recv().await, None);
     assert_eq!(tokens.asked(), 0);
+}
+
+/// Also those that cannot be read, and never with the token.
+#[tokio::test]
+async fn whoever_listens_hears_every_message_as_it_came() {
+    let fake = fake().await;
+    let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+    let kept = heard.clone();
+    let listener: Listener = Arc::new(move |message: Heard| {
+        kept.lock().unwrap().push(message.without_token());
+    });
+    let stop = CancellationToken::new();
+    let tokens = Tokens::default();
+    let events = open_feed_heard(fake.url(), tokens, stop.clone(), timings(), Some(listener));
+    let mut feed = Feed { events, stop };
+    feed.ready().await;
+    let odd = format!(r#"{{ "type":"x",  "price":1.10, "note":"say {TOKEN}" }}"#);
+    fake.send_raw(USER, &odd);
+    fake.send_raw(USER, &format!("no JSON with {TOKEN}"));
+    until_done(|| {
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|text| text.starts_with("no JSON"))
+    })
+    .await;
+
+    let heard = heard.lock().unwrap();
+    assert!(heard[0].contains(r#""type":"hello""#), "{}", heard[0]);
+    let kinds = |kind: &str| heard.iter().filter(|text| text.contains(kind)).count();
+    assert!(kinds("snapshot_done") >= 1 && kinds(r#""type":"snapshot""#) >= 1);
+    let odd = odd.replace(TOKEN, "***");
+    assert!(heard.contains(&odd), "{heard:?}");
+    assert!(heard.contains(&"no JSON with ***".to_string()));
 }

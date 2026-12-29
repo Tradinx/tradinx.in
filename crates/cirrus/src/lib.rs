@@ -15,7 +15,10 @@ pub mod wire;
 pub use error::{CirrusError, LOGIN_NEEDED, NO_SESSION, RETRYABLE, RETRYABLE_SLICES};
 pub use oauth::{LoginRequest, OAuth, OAuthError, TokenPair, OUR_FAULT};
 pub use rest::Cirrus;
-pub use stream::{open_feed, open_feed_with, FeedEvent, FeedTimings, NoToken, TokenSource};
+pub use stream::{
+    open_feed, open_feed_heard, open_feed_with, FeedEvent, FeedTimings, Heard, Listener, NoToken,
+    TokenSource,
+};
 pub use transport::{http_client, Timeouts, NOTHING_DONE};
 pub use wire::{
     AccountPositions, AccountReadiness, AccountUpdates, AccountView, EntryOrder, ExitOrder,
