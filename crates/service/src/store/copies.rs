@@ -7,7 +7,7 @@ use tradinx_core::{AccountId, Book, Copy, CopyKind, CopyState, Setup};
 
 use crate::alerts::{Alert, AlertChanges, Cause};
 use crate::india;
-use crate::open::{closed_late, News};
+use crate::open::{closed_after_stop, closed_late, News, Sale};
 
 use super::books::next;
 use super::open::{Bookless, Units, Writer};
@@ -462,6 +462,24 @@ impl SaveCopy<'_> {
         Ok(versions)
     }
 
+    /// The setup is asked for only when something was closed.
+    async fn sold_after_stop(
+        &self,
+        store: &Store,
+        session: &mut ClientSession,
+    ) -> Result<i64, Failure> {
+        let (before, copy) = (self.change.before, self.change.after);
+        let most = closed_after_stop(before, copy, None);
+        if most == 0 || self.change.is_off {
+            return Ok(most);
+        }
+        let setup = store
+            .setup_row(self.user, &copy.setup_id, session)
+            .await?
+            .map(|row| row.setup);
+        Ok(closed_after_stop(before, copy, setup.as_ref()))
+    }
+
     /// The versions are those of the copy and of the others.
     async fn tell_open_units(
         &self,
@@ -492,15 +510,18 @@ impl SaveCopy<'_> {
             return tell.await;
         };
         // Asked before the alerts of now change.
-        let named = match closed_late(before, copy) {
-            0 => 0,
-            units => units.min(store.asked_to_exit(self.user, copy, session).await?),
+        let sold = match closed_late(before, copy) {
+            0 => (self.sold_after_stop(store, session).await?, Sale::Stopped),
+            units => {
+                let asked = store.asked_to_exit(self.user, copy, session).await?;
+                (units.min(asked), Sale::Lost)
+            }
         };
         let news = self.change.cause.map(|cause| News { copy, cause });
         let is_off = self.change.is_off;
         let units = Units::Book { book, news, is_off };
         let told = store.tell_open_units(by, units, session).await?;
-        let late = store.tell_named_units(by, (copy, named), session).await?;
+        let late = store.tell_named_units(by, (copy, sold), session).await?;
         Ok(told.into_iter().chain(late).collect())
     }
 }

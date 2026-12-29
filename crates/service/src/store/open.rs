@@ -8,7 +8,7 @@ use tradinx_core::{Book, Copy, Setup, SetupState};
 use crate::alerts::Alert;
 use crate::open::{
     is_about_units, of_a_stop, of_an_earlier_exit, of_named_units, of_the_book, of_the_book_before,
-    of_units_beyond, News,
+    of_units_beyond, News, Sale,
 };
 
 use super::transaction::{Failure, Work};
@@ -139,18 +139,18 @@ impl Store {
         Ok(changed.into_iter().filter(|one| !one.is_over()).collect())
     }
 
-    /// So many units that the user was asked to exit were closed by a late order
-    /// of this exit.
+    /// So many units that the user was told to exit were closed by an order of this
+    /// exit after all.
     pub(super) async fn tell_named_units(
         &self,
         by: Writer<'_>,
-        (exit, units): (&Copy, i64),
+        (exit, sold): (&Copy, (i64, Sale)),
         session: &mut ClientSession,
     ) -> Result<Option<Alert>, Failure> {
         let open = self
             .alerts_about_units(by.user, &exit.setup_id, session)
             .await?;
-        let told = of_named_units(exit, units, &open);
+        let told = of_named_units(exit, sold, &open);
         self.change_each(by.user, told.as_slice(), by.write, by.now, session)
             .await?;
         Ok(told)

@@ -204,11 +204,12 @@ fn open_places(book: &Book) -> Vec<String> {
     });
     let gone = book.in_doubt.iter().filter(|doubt| !is_held(doubt));
     let gone = gone.map(|row| {
-        let units = units_at(&row.account, &row.key, row.units);
+        // An exit is on the other side of what it closes.
+        let units = units_at(&row.account, &row.key, -row.units * row.side.sign());
         format!("{units} that {MAY_BE_GONE}")
     });
     let waiting = book.waiting.iter().map(|row| {
-        let units = units_at(&row.account, &row.key, row.units);
+        let units = units_at(&row.account, &row.key, row.units * row.side.sign());
         format!("{units} that an open order may still add")
     });
     named.chain(gone).chain(waiting).collect()
@@ -276,6 +277,34 @@ mod tests {
 
         let expected = "75 units of I1 in account F1 that may have been exited already";
         assert_eq!(named, [expected]);
+    }
+
+    /// To exit them is to buy them back.
+    #[test]
+    fn units_that_were_sold_are_named_without_a_sign() {
+        let sell = |doubt: InDoubt| InDoubt {
+            side: Side::Buy,
+            ..doubt
+        };
+        let of = "of I1 in account F1 (sold, to be bought back)";
+        let begun = Book::begin("S1", &[], &[]);
+        let short = Book {
+            held: vec![held("F1", "I1", -75)],
+            in_doubt: vec![sell(doubt(1))],
+            ..begun.clone()
+        };
+        let lost = Book {
+            in_doubt: vec![sell(doubt(1))],
+            ..begun
+        };
+
+        let named = [short, lost].map(|book| open_places(&book));
+
+        let expected = [
+            format!("75 units {of}, of which 1 may have been exited already"),
+            format!("1 unit {of} that may have been exited already"),
+        ];
+        assert_eq!(named, expected.map(|text| vec![text]));
     }
 
     /// Nobody exits any of them once the access is gone.

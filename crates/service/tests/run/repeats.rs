@@ -104,7 +104,9 @@ async fn an_exit_that_did_arrive_counts_after_the_setup_is_off() {
     assert_eq!((exit.state, exit.filled_units), (CopyState::Copied, 75));
     assert_eq!((house.position("F1"), house.sends()), (75, sends));
     until_open(&house, AlertKind::FeedLost, false).await;
-    assert!(house.alerts().await.is_empty());
+    // They may have sold the copied ones as soon as the setup was off.
+    let told = house.alerts().await.into_iter().map(|row| row.alert.kind);
+    assert_eq!(told.collect::<Vec<_>>(), [AlertKind::LeftBehindClosed]);
 }
 
 /// Whatever it is that ends the exits of the follower.

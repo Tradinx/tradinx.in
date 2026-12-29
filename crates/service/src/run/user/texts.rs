@@ -6,7 +6,7 @@ use tradinx_core::{AccountId, Book, Follower, LeadDiffers, PositionKey, Setup};
 
 use super::access_back::LeftOver;
 use crate::alerts::{Alert, AlertKind};
-use crate::open::{copied_units, off_first, units_at, CANCEL_AND_EXIT, EXITED, UNSEEN};
+use crate::open::{copied_units, off_first, units_at, CANCEL_AND_EXIT, EXITED, SOLD, UNSEEN};
 
 /// About the whole account, so there is one however many exits wait.
 pub fn exit_waits(account: &AccountId, key: &PositionKey) -> Alert {
@@ -253,6 +253,11 @@ pub fn daily_loss(setup: &Setup, follower: &Follower) -> Alert {
     }
 }
 
+fn of_a_position(units: i64) -> String {
+    let side = if units < 0 { SOLD } else { "" };
+    format!("{}{side}", units.abs())
+}
+
 /// The lead does not hold what its orders say.
 pub fn position_changed(setup: &Setup, book: &Book, differs: &LeadDiffers) -> Alert {
     let (lead, key) = (&setup.lead, &differs.key);
@@ -276,7 +281,10 @@ pub fn position_changed(setup: &Setup, book: &Book, differs: &LeadDiffers) -> Al
          Something changed the position without a trade that could be copied. {open} Compare the \
          positions in your broker's app, and then choose \"Done\" to go on from what the lead \
          holds now.",
-        lead.0, differs.held, key.instrument.0, differs.expected
+        lead.0,
+        of_a_position(differs.held),
+        key.instrument.0,
+        of_a_position(differs.expected)
     );
     Alert {
         setup_id: Some(setup.id.clone()),
@@ -301,6 +309,29 @@ mod tests {
     use tradinx_core::{InstrumentId, Product, SetupState};
 
     use super::*;
+
+    #[test]
+    fn a_lead_that_has_sold_short_is_told_without_a_sign() {
+        let account = |name: &str| AccountId(name.into());
+        let setup = Setup {
+            id: "S1".into(),
+            user: "U1".into(),
+            lead: account("L"),
+            state: SetupState::On,
+            followers: Vec::new(),
+        };
+        let differs = LeadDiffers {
+            key: PositionKey {
+                instrument: InstrumentId("I1".into()),
+                product: Product::Mis,
+            },
+            expected: 25,
+            held: -75,
+        };
+        let text = position_changed(&setup, &Book::begin("S1", &[], &[]), &differs).text;
+        let said = "holds 75 (sold, to be bought back) of I1 at the broker, but 25 by the orders";
+        assert!(text.contains(said), "{text}");
+    }
 
     /// The alert stays until the login, also when the setup is turned off.
     #[test]

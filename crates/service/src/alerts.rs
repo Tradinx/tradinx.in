@@ -50,7 +50,8 @@ pub enum AlertKind {
     /// only the user or an account that holds nothing ends this.
     LeftBehind,
     /// An order that showed up late has closed units that `LeftBehind` had named,
-    /// or `ExitNeeded` or `LateFillNotExited` since its exit was given.
+    /// or `ExitNeeded` or `LateFillNotExited` since its exit was given. Or an exit
+    /// that had left has closed units after its follower was stopped.
     /// Nobody knows whether the user had exited those already. Then the order has
     /// closed units of their own, so only the user ends this.
     LeftBehindClosed,

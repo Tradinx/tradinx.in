@@ -22,13 +22,16 @@ use tradinx_core::{
 };
 
 pub use behind::{
-    closed_late, of_an_earlier_exit, of_named_units, of_the_book_before, of_units_beyond,
+    closed_after_stop, closed_late, of_an_earlier_exit, of_named_units, of_the_book_before,
+    of_units_beyond,
 };
 use cause::cause_and_units;
 pub use cause::Cause;
 pub use late::{late, own_units, units_left, Late};
 pub use stop::{of_a_start, of_a_stop, started};
-pub use texts::{off_first, too_much, units_at, TooMany, CANCEL_AND_EXIT, EXITED, UNSEEN};
+pub use texts::{
+    off_first, too_much, units_at, Sale, TooMany, CANCEL_AND_EXIT, EXITED, SOLD, UNSEEN,
+};
 use texts::{Left, Place};
 
 use crate::alerts::{About, Alert, AlertKind};

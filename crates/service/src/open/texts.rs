@@ -33,17 +33,23 @@ fn only_by_the_user() -> String {
     format!("{EXITED} {CANCEL_AND_EXIT} {MARK}")
 }
 
-/// `units` of the instrument in the account.
+/// `units` of the instrument in the account. With a sign they are sold ones.
 pub fn units_at(account: &AccountId, key: &PositionKey, units: i64) -> String {
-    let name = match units {
+    let name = match units.abs() {
         1 => "unit",
         _ => "units",
     };
+    let side = if units < 0 { SOLD } else { "" };
     format!(
-        "{units} {name} of {} in account {}",
-        key.instrument.0, account.0
+        "{} {name} of {} in account {}{side}",
+        units.abs(),
+        key.instrument.0,
+        account.0
     )
 }
+
+/// After the number of units of a short position.
+pub const SOLD: &str = " (sold, to be bought back)";
 
 /// Units that nothing closes.
 #[derive(Clone, Copy)]
@@ -190,23 +196,41 @@ impl Place<'_> {
         self.alert(AlertKind::LeftBehind, copy_id, Some(units), text)
     }
 
-    /// `units` that an alert had named, and that an order has closed after all.
-    /// With `is_of_now` the book still had them.
-    pub(super) fn closed_late(&self, exit: &Copy, units: i64, is_of_now: bool) -> Alert {
-        let (_, done, _) = acts(exit);
-        let what = match is_of_now {
-            true => "An order of an exit that seemed never to have reached the broker",
-            false => "An order from before the setup was turned on again or deleted",
+    /// `units` that the user was told to exit, and that an order has closed after all.
+    pub(super) fn closed_late(&self, exit: &Copy, units: i64, sale: Sale) -> Alert {
+        let ((_, done, _), units_at) = (acts(exit), self.units(units));
+        let what = match sale {
+            Sale::Lost => format!(
+                "An order of an exit that seemed never to have reached the broker has filled \
+                 late: it has {done} {units_at}. They were named as still open."
+            ),
+            Sale::Earlier => format!(
+                "An order from before the setup was turned on again or deleted has filled late: \
+                 it has {done} {units_at}. They were named as still open."
+            ),
+            Sale::Stopped => format!(
+                "An exit had already left when copying was stopped, and it has {done} {units_at}."
+            ),
         };
         let text = format!(
-            "{what} has filled late: it has {done} {}. They were named as still open. If you had \
-             already exited them yourself, these were units of your own. Compare that with the \
-             position in your broker's app, and mark this as done.",
-            self.units(units)
+            "{what} If you had already exited them yourself, these were units of your own. \
+             Compare that with the position in your broker's app, and mark this as done."
         );
         let copy_id = Some(exit.id.clone());
         self.alert(AlertKind::LeftBehindClosed, copy_id, Some(units), text)
     }
+}
+
+/// Which order has closed units although the user was told to exit them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sale {
+    /// One that seemed never to have been placed. The book still had them.
+    Lost,
+    /// One from before the setup was turned on again or deleted.
+    Earlier,
+    /// One that had left when the follower was stopped, the setup turned off or the
+    /// access removed. Nobody can call that back.
+    Stopped,
 }
 
 /// Units that an exit has closed and that were not to be exited any more.

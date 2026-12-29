@@ -15,6 +15,7 @@ use crate::unreadable::is_marked_as_done;
 use crate::world::{DAY, USER};
 
 const UNITS: &str = "75 units of I1 in account F1";
+const UNITS_SOLD: &str = "it has sold 75 units of I1 in account F1";
 const NOT_OFF: &str = "could not be saved as turned off: the one of lead account L1.";
 
 async fn cannot_be_saved(house: &House, is_refused: bool) {
@@ -105,6 +106,27 @@ async fn an_exit_does_not_leave_for_a_setup_that_could_not_be_turned_off() {
         until_off(&house, "S1").await;
         until_all_are_off(&house).await;
         assert_eq!((house.position("F1"), house.sends()), (75, sends), "{name}");
+    }
+}
+
+/// The order is at the broker when the access is removed, and nobody has seen it. The
+/// user sells the units, and the next login shows that it had sold them too.
+#[tokio::test]
+async fn an_exit_that_fills_after_the_access_was_removed_is_told() {
+    for (name, is_refused) in [("late_off", false), ("late_not_off", true)] {
+        let (house, _service) = asked_once(name, Behaviour::PlaceUnseen).await;
+        cannot_be_saved(&house, is_refused).await;
+        remove(&house).await;
+        sell_by_hand(&house);
+
+        house.fake().show_orders();
+        house.world.logged_in(USER).await;
+
+        let alert = house.until_alert(AlertKind::LeftBehindClosed).await.alert;
+        assert_eq!(house.position("F1"), 0);
+        for part in [UNITS_SOLD, "had already left", "units of your own"] {
+            assert!(alert.text.contains(part), "{}", alert.text);
+        }
     }
 }
 

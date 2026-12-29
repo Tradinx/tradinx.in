@@ -412,6 +412,38 @@ fn a_late_order_closes_only_what_was_due() {
     assert_eq!(closed_late(&exit(), &settled(&exit(), 100)), 0);
 }
 
+/// The user may have sold the units themselves as soon as copying was stopped. What
+/// was closed too much has an alert of its own.
+#[test]
+fn an_exit_that_has_left_is_told_when_it_fills_after_a_stop() {
+    let after = |closed_too_many| Copy {
+        closed_too_many,
+        ..settled(&exit(), 100)
+    };
+    let sold = |setup: Option<&Setup>| closed_after_stop(&exit(), &after(25), setup);
+    let off = Setup {
+        state: SetupState::Off,
+        ..copying()
+    };
+    assert_eq!(
+        [sold(None), sold(Some(&off)), sold(Some(&copying()))],
+        [75, 75, 0]
+    );
+    let elsewhere = [
+        Copy {
+            never_placed: 150,
+            ..exit()
+        },
+        Copy {
+            is_written_off: true,
+            ..exit()
+        },
+    ];
+    for before in elsewhere {
+        assert_eq!(closed_after_stop(&before, &after(0), None), 0);
+    }
+}
+
 /// The user has seen to it, or the account was seen without them.
 #[test]
 fn a_solved_alert_comes_back_only_for_more_units() {

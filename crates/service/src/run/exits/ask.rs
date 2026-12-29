@@ -101,6 +101,10 @@ impl Request<'_> {
     /// True once the follower gets this exit no more. The user is told to turn the
     /// setup off before they exit anything by hand, so from then on no request may
     /// leave, whatever became of the ones before. A new book knows no old exit.
+    ///
+    /// One that has left cannot be called back. Until Cirrus has carried it out, which
+    /// can take as long as a request may, it can still close units that the user exits
+    /// too. When it does, they are told.
     async fn is_dropped(&self) -> Result<bool, StoreError> {
         let (ctx, copy) = (self.ctx, self.copy);
         let setup = ctx.setup(&copy.setup_id);

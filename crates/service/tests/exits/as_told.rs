@@ -330,6 +330,54 @@ async fn an_exit_that_fails_after_a_stop_is_not_said_to_be_tried_again() {
     assert!(!text.contains("by themselves"), "{text}");
 }
 
+/// Cirrus has the request already when the user stops the exits, and carries it out
+/// after the user has sold the units. Nobody can stop that sale, but it is told.
+#[tokio::test]
+async fn an_exit_that_fills_after_a_stop_is_told() {
+    let changes: [(&str, Change); 3] = [
+        ("off", turn_off),
+        ("stop", crate::owed::stop),
+        ("gone", remove),
+    ];
+    for (what, change) in changes {
+        let room = Room::holding(&format!("as_told_late_{what}"), &["F1"], 75).await;
+        room.by_hand("F1", Side::Buy, 75);
+        room.tell().await;
+        let gate = Gate::new();
+        room.fake().script(Behaviour::HoldRequest(gate.clone()));
+        let copies = room.desk.lead("2", Side::Sell, 75).await;
+        room.desk.renew_lease().await;
+        let running = run_copies(&room.desk.ctx, &copies);
+        gate.reached().await;
+        room.desk.change_setup(change).await;
+        sold_by_hand(&room, 75).await;
+
+        gate.open();
+        in_time(running).await;
+        room.tell().await;
+        room.follow_for(3).await;
+
+        assert_eq!((room.position("F1"), room.desk.held("F1").await), (0, 0));
+        only_the_sale_is_told(&room, 75).await;
+        let text = names(&room, AlertKind::LeftBehindClosed, 75).await;
+        for part in ["had already left", "has sold 75 units", "units of your own"] {
+            assert!(text.contains(part), "{what}: {text}");
+        }
+    }
+}
+
+/// With the setup on, a fill is what the user expects.
+#[tokio::test]
+async fn an_exit_that_fills_while_the_follower_copies_is_not_told() {
+    let room = Room::holding("as_told_fills_on", &["F1"], 75).await;
+    room.sell("2", 75).await;
+    room.follow_for(3).await;
+    room.desk.change_setup(turn_off).await;
+    room.follow_for(3).await;
+    assert_eq!(room.sold("F1"), 75);
+    assert!(room.alerts().await.is_empty());
+}
+
 /// The setup is off, and the order that held the units back is still open. Both
 /// would sell 75, so the user is told to cancel it first.
 #[tokio::test]
