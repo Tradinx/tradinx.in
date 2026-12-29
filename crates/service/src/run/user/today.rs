@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Days, NaiveDate, Utc};
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use tradinx_core::{
     is_new_close, start_day, with_close_seen, with_closes, with_expired, with_expiry,
@@ -21,9 +21,9 @@ use crate::india;
 #[derive(Clone, Debug, Default)]
 pub struct Contracts {
     pub last_days: Vec<(InstrumentId, NaiveDate)>,
-    /// The previous closes, each with the day whose market the price that it came
-    /// with is from. Without one that came with a price of today from before the
-    /// opening: it can be the right one or an older one, and nobody can say which.
+    /// The previous closes, each with the day of the price that it came with. Not one
+    /// that came with a price from before the opening: it can be the right one or an
+    /// older one, and nobody can say which.
     pub closes: BTreeMap<InstrumentId, (NaiveDate, Decimal)>,
     /// The last prices of a day before today, as far as they are known.
     pub last_prices: Prices,
@@ -121,17 +121,11 @@ pub fn contracts_of(ctx: &Ctx, book: &Book) -> Contracts {
         let factor = ctx.known.known_multiplier(account, instrument)?;
         Some((account.clone(), instrument.clone(), factor))
     };
-    let day_of = |id: &InstrumentId, at: DateTime<Utc>| {
-        let day = india::day(at);
-        match has_opened(market_seldom(ctx, id).as_ref(), at) {
-            true => Some(day),
-            // It was of the day before then, and is older than today anyway.
-            false => (day < india::day(now)).then(|| day - Days::new(1)),
-        }
-    };
+    let is_from_the_market =
+        |id: &InstrumentId, at| has_opened(market_seldom(ctx, id).as_ref(), at);
     let closes = all.iter().filter_map(|id| {
         let (at, close) = quotes.close(id)?;
-        Some((id.clone(), (day_of(id, at)?, close)))
+        is_from_the_market(id, at).then(|| (id.clone(), (india::day(at), close)))
     });
     Contracts {
         last_days,
@@ -160,6 +154,7 @@ fn instruments(book: &Book) -> BTreeSet<InstrumentId> {
 
 #[cfg(test)]
 mod tests {
+    use chrono::Days;
     use rust_decimal_macros::dec;
     use tradinx_core::{day_pnl, is_over};
 
