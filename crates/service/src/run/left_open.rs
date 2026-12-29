@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tradinx_core::{AccountId, Book, Copy, ExitTry, Exiting, Held, InDoubt, PositionKey, Side};
 
 use super::exits::is_part_unknown;
-use super::user::open_places;
+use super::user::{held_places, waiting_places};
 use crate::open::units_at;
 use crate::store::{Store, StoreError};
 
@@ -15,13 +15,29 @@ use crate::store::{Store, StoreError};
 /// as those of one that has left.
 const MOST_READS: usize = 3;
 
+const WAIT: &str =
+    " Do not exit them by hand before an alert says what became of the exit or this \
+                    line is gone from `tradinx setups`.";
+const CANCELLED: &str = " That order is being cancelled. Look at `tradinx setups` again in a few \
+                         seconds, and exit none of them by hand before.";
+const LOOK_AGAIN: &str =
+    " Look at `tradinx setups` again before you exit any by hand. If it still \
+                          cannot be read, first cancel every open order for copied units in your \
+                          broker's app, and then look at the positions there.";
+const OFF_FIRST: &str =
+    "Do not exit copied units by hand while the setup is on: TradinX may still \
+                         exit them itself, and it tries again after an exit was refused. Turn the \
+                         setup off first, and then do what that answer says.";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftOpen {
-    /// A text for each position with units that no exit is on its way for, or for
-    /// which an open order may still add some.
+    /// A text for each position with units that no exit is on its way for.
     pub open: Vec<String>,
     /// The same for units whose exit has left. They are not in `open`.
     pub leaving: Vec<String>,
+    /// The same for units that an open order of an entry may still add. Nothing is
+    /// there to exit yet, and once the setup is off that order is cancelled.
+    pub waiting: Vec<String>,
     /// True when it could not be read, so there may be others.
     pub is_unknown: bool,
 }
@@ -46,32 +62,31 @@ impl LeftOpen {
     /// the same moment. As long as the setup is on, a new try can leave at any time,
     /// so waiting is not enough.
     pub fn notes(&self, is_on: bool) -> Vec<String> {
-        let wait = match is_on {
-            true => "",
-            false => {
-                " Do not exit them by hand before an alert says what became of the exit or this \
-                 line is gone from `tradinx setups`."
-            }
-        };
+        let once_off = |text: &'static str| if is_on { "" } else { text };
         let leaving = (!self.leaving.is_empty()).then(|| {
             format!(
                 "An exit for these units has left. It may have closed them already, or may still \
-                 do so: {}.{wait}",
-                self.leaving.join(", ")
+                 do so: {}.{}",
+                self.leaving.join(", "),
+                once_off(WAIT)
+            )
+        });
+        let waiting = (!self.waiting.is_empty()).then(|| {
+            format!(
+                "An open order of an entry may still add these units: {}.{}",
+                self.waiting.join(", "),
+                once_off(CANCELLED)
             )
         });
         let unknown = self.is_unknown.then(|| {
-            "Which copied units are open is not known, because it cannot be read now. Look at \
-             the positions in your broker's app."
-                .to_string()
+            format!(
+                "Which copied units are open is not known, because it cannot be read now. An \
+                 exit that has left may still close some.{}",
+                once_off(LOOK_AGAIN)
+            )
         });
-        let off_first = (is_on && !self.is_empty()).then(|| {
-            "Do not exit copied units by hand while the setup is on: TradinX may still exit them \
-             itself, and it tries again after an exit was refused. Turn the setup off first, and \
-             then do what that answer says."
-                .to_string()
-        });
-        let texts = leaving.into_iter().chain(unknown);
+        let off_first = (is_on && !self.is_empty()).then(|| OFF_FIRST.to_string());
+        let texts = leaving.into_iter().chain(waiting).chain(unknown);
         texts.chain(off_first).collect()
     }
 }
@@ -151,8 +166,9 @@ fn of(book: &Book, copies: &[Copy]) -> LeftOpen {
         (rest, named.into_iter().chain(text).collect())
     });
     LeftOpen {
-        open: open_places(&rest),
+        open: held_places(&rest),
         leaving,
+        waiting: waiting_places(book),
         is_unknown: false,
     }
 }

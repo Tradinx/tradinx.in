@@ -1,4 +1,4 @@
-use tradinx_core::{CopyState, ExitTry, InDoubt, Share, Side};
+use tradinx_core::{CopyState, ExitTry, InDoubt, Share, Side, Waiting};
 
 use super::*;
 use crate::open::tests::exit;
@@ -153,6 +153,30 @@ fn units_of_an_exit_without_a_known_end_may_be_gone() {
     };
     let alone = (texts(&[]), texts(&["50 units"]));
     assert_eq!(named(&empty, &[]), alone);
+}
+
+/// A part of the entry has filled, and its order is still open.
+#[test]
+fn units_that_are_not_there_yet_are_named_apart() {
+    let open = book(25, 25);
+    let row = Waiting {
+        copy_id: "C2".into(),
+        lead_order_id: "O2".into(),
+        account: open.exiting[0].account.clone(),
+        key: open.exiting[0].key.clone(),
+        side: Side::Buy,
+        units: 50,
+        lot_size: 25,
+    };
+    let book = Book {
+        exiting: vec![],
+        waiting: vec![row],
+        ..open
+    };
+    let found = of(&book, &[]);
+    assert!(found.open.len() == 1 && found.open[0].starts_with("25 units"));
+    assert!(found.waiting.len() == 1 && found.waiting[0].starts_with("50 units"));
+    assert!(found.leaving.is_empty());
 }
 
 /// Those that go only by hand have exits of their own.

@@ -106,9 +106,9 @@ async fn an_entry_that_may_still_fill_counts_as_open() {
         })
         .await;
     let refused = turn_off(&service, false).await;
-    let units = "75 units of I1 in account F1 that an open order may still add";
+    let units = "75 units of I1 in account F1";
     let named = ChangeError::HoldsCopied(LeftOpen {
-        open: vec![units.to_string()],
+        waiting: vec![units.to_string()],
         ..LeftOpen::default()
     });
     assert_eq!(refused, Err(named));

@@ -7,7 +7,7 @@ use mongodb::bson::{doc, Document};
 use tradinx::alerts::AlertKind;
 use tradinx::control::print::answer;
 use tradinx::control::wire::{Ask, Reason};
-use tradinx_core::{SetupState, Side};
+use tradinx_core::{CopyState, SetupState, Side};
 use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::house::{House, Service, INSTRUMENT};
@@ -22,6 +22,7 @@ const OFF_FIRST: &str = "urn the setup off first, and then do what that answer s
 const WAIT: &str =
     "before an alert says what became of the exit or this line is gone from `tradinx setups`";
 
+const LOOK_FIRST: &str = "Look at `tradinx setups` again before you exit any by hand";
 const BEFORE_THE_SECOND_TRY: Duration = Duration::from_secs(2);
 
 async fn said(office: &Office, what: Ask) -> String {
@@ -205,6 +206,39 @@ async fn units_that_no_exit_takes_are_named_apart() {
     }
 }
 
+/// The user's own units are of the same kind, so whoever sells those of the order at
+/// once sells their own.
+#[tokio::test]
+async fn units_that_an_order_may_still_add_are_not_to_be_exited() {
+    let (house, service) = House::on("ctl_waiting", &["F1"]).await;
+    house.fake().script(Behaviour::RestUnfilled);
+    house.lead(Side::Buy, 75);
+    let is_sent = || async {
+        let entries = house.entries("F1").await;
+        entries.iter().any(|copy| copy.state == CopyState::Sent)
+    };
+    house.until("the entry was not sent", is_sent).await;
+    let office = Office::open(&house, &service);
+
+    let refused = said(&office, turn_off(false)).await;
+    let off = said(&office, turn_off(true)).await;
+
+    let units = "75 units of I1 in account F1";
+    for text in [&refused, &off] {
+        assert!(part(text, "may still add").contains(units), "{text}");
+        assert!(!text.contains(NOBODY), "{text}");
+        assert!(!text.contains("count as open"), "{text}");
+    }
+    assert!(refused.contains(OFF_FIRST), "{refused}");
+    assert!(!refused.contains("cancelled"), "{refused}");
+    let cancelled = "is being cancelled. Look at `tradinx setups` again in a few seconds";
+    assert!(off.contains(cancelled), "{off}");
+    // The user does so, and there is nothing to exit.
+    let is_gone = || async { !said(&office, Ask::Setups).await.contains("75 units") };
+    house.pass_until("the order stays open", is_gone).await;
+    assert_eq!(house.position("F1"), 0);
+}
+
 /// Nothing has left for the second exit, and nothing will once the setup is off.
 #[tokio::test]
 async fn an_exit_that_only_waits_leaves_its_units_open() {
@@ -288,8 +322,15 @@ async fn a_book_that_cannot_be_read_is_not_taken_for_an_empty_one() {
     let again = said(&office, turn_off(true)).await;
 
     assert_eq!(refusal.reason, Reason::HoldsCopied, "{}", refusal.text);
-    for text in [shown, refusal.text, off, again] {
+    for text in [&shown, &refusal.text, &off, &again] {
         assert!(text.contains("not known"), "{text}");
+        assert!(text.contains("may still close some"), "{text}");
+    }
+    for text in [shown, refusal.text] {
+        assert!(text.contains(OFF_FIRST), "{text}");
+    }
+    for text in [off, again, said(&office, Ask::Setups).await] {
+        assert!(text.contains(LOOK_FIRST), "{text}");
     }
     assert_eq!(house.setup().await.state, SetupState::Off);
 }
