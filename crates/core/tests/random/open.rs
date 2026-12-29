@@ -288,9 +288,24 @@ impl World {
         }
     }
 
+    /// Units that go to no exit of the rules, because lost exits by hand may have sold
+    /// them.
+    fn units_beyond(&self, exit: &Copy) -> i64 {
+        let position = &self.positions[&place(exit)];
+        match position.against(exit.side) {
+            0 => 0,
+            _ => self
+                .hand_beyond(place(exit))
+                .iter()
+                .map(|(_, units)| units)
+                .sum(),
+        }
+    }
+
     /// An exit stays first in line until it is over.
     fn work_out(&mut self, exit: Copy) -> Checked {
-        let expected = self.position(&exit).work_out(&exit.id);
+        let by_hand = self.units_beyond(&exit);
+        let expected = self.position(&exit).work_out(&exit.id, by_hand);
         if !self.setup.is_copying(&exit.follower) {
             self.book = on_exit_dropped(&self.book, &exit);
             self.end_of(&exit);
@@ -298,7 +313,9 @@ impl World {
         }
         let (book, units) = plan_exit(&self.book, &exit);
         prop_assert_eq!(units, expected, "units of {}", exit.id);
-        prop_assert_eq!(units, plan_exit(&without_hand(&self.book), &exit).1);
+        if by_hand == 0 {
+            prop_assert_eq!(units, plan_exit(&without_hand(&self.book), &exit).1);
+        }
         self.book = book;
         if units == 0 {
             return self.end(&exit);
@@ -326,8 +343,9 @@ impl World {
             Fate::Lost(_) => {
                 self.book = on_exit_unknown(&self.book, &exit);
                 let id = place(&exit);
+                let by_hand = self.units_beyond(&exit);
                 let position = self.positions.get_mut(&id).unwrap();
-                position.lose(&exit, &self.leads[id.1]);
+                position.lose(&exit, &self.leads[id.1], by_hand);
                 self.lost.push((exit, filled));
             }
             Fate::Gone => {
@@ -394,7 +412,9 @@ impl World {
             other => (None, other),
         };
         let (copy, due) = ask(&self.book);
-        prop_assert_eq!(copy, ask(&without_hand(&self.book)).0);
+        if self.hand_beyond(at).is_empty() {
+            prop_assert_eq!(copy, ask(&without_hand(&self.book)).0);
+        }
         if let CatchUp::Exit(due) = due {
             if plan_exit(&due.0, &due.1).1 > 0 {
                 self.book = due.0;

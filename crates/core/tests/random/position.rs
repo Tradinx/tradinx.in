@@ -117,7 +117,7 @@ impl Due {
 pub struct Lost {
     pub id: String,
     pub side: Side,
-    units: i64,
+    pub units: i64,
     /// Those that no other order has closed instead of it.
     pub due: i64,
 }
@@ -127,7 +127,7 @@ pub struct Lost {
 pub struct Position {
     pub net: i64,
     /// By the order of the lead that they were copied from.
-    filled: BTreeMap<String, i64>,
+    filled: BTreeMap<String, Decimal>,
     /// How much of that the exits so far leave to the follower. Closes that it
     /// missed are still in it.
     asked: BTreeMap<String, Decimal>,
@@ -182,7 +182,7 @@ impl Position {
     /// What the lead still holds its part of. Closes to come do not count yet.
     fn kept(&self, lead: &Lead) -> Decimal {
         let orders = lead.orders.iter().filter_map(|order| {
-            let filled = Decimal::from(*self.filled.get(&order.id)?);
+            let filled = *self.filled.get(&order.id)?;
             let to_come: i64 = self.to_come(order).iter().map(|(closed, _)| closed).sum();
             Some(filled * Decimal::from(order.left + to_come) / Decimal::from(order.units))
         });
@@ -270,17 +270,22 @@ impl Position {
 
     /// The user takes the units that the lead does not hold, or all. Those that may be
     /// sold stay. Gives them with their sign. Nothing is on its way.
-    pub fn gives(&mut self, lead: &Lead, is_all: bool) -> i64 {
+    ///
+    /// `least` is None for all. `by_hand` may be sold by lost exits of the user.
+    pub fn gives(&mut self, lead: &Lead, least: Option<i64>, by_hand: i64) -> i64 {
         if self.net == 0 {
             return 0;
         }
+        let is_all = least.is_none();
         let side = if self.net > 0 { Side::Sell } else { Side::Buy };
         let sum = |units: fn(&Lost) -> i64| self.lost_of(side).map(units).sum::<i64>();
         let (all, doubted) = match is_all {
             true => (self.net.abs(), sum(|lost| lost.units)),
-            false => (self.not_of_the_lead(lead), sum(|lost| lost.due)),
+            false => (self.not_of_the_lead(lead), sum(|lost| lost.due) + by_hand),
         };
-        let units = self.net.signum() * (all - doubted).max(0);
+        let own = (all - doubted).max(0);
+        let free = self.net.abs() - sum(|lost| lost.units);
+        let more = (least.map_or(0, |least| least.min(free)) - own).max(0);
         if is_all || self.net * lead.net <= 0 {
             self.asked.clear();
             self.filled.clear();
@@ -288,7 +293,7 @@ impl Position {
         let of_the_lead = |id: &String| {
             let mut orders = lead.orders.iter();
             let order = orders.find(|order| order.id == *id && order.left > 0)?;
-            let filled = Decimal::from(*self.filled.get(id)?);
+            let filled = *self.filled.get(id)?;
             Some(filled * Decimal::from(order.left) / Decimal::from(order.units))
         };
         let asked = self.asked.keys();
@@ -302,8 +307,29 @@ impl Position {
             lost.due = lost.units;
         }
         self.due.retain(|due| due.by.is_some());
+        if more > 0 {
+            self.keeps_at_most(self.net.abs() - own - more);
+        }
+        let units = self.net.signum() * (own + more);
         self.net -= units;
+        self.less_is_due(more, side, lead);
         units
+    }
+
+    /// Of the lead's orders together, each made smaller by the same part.
+    pub fn keeps_at_most(&mut self, most: i64) {
+        let (most, sum) = (Decimal::from(most), self.asked.values().sum::<Decimal>());
+        if most.is_zero() {
+            self.asked.clear();
+            self.filled.clear();
+        } else if sum > most {
+            for units in self.asked.values_mut() {
+                *units = *units * most / sum;
+            }
+            for units in self.filled.values_mut() {
+                *units = *units * most / sum;
+            }
+        }
     }
 
     /// An exit on its way is for more than is due.
@@ -336,8 +362,9 @@ impl Position {
         self.asked.retain(|_, units| !units.is_zero());
     }
 
-    /// The units of an exit. What it asks for is due from now on.
-    pub fn work_out(&mut self, id: &str) -> i64 {
+    /// The units of an exit. What it asks for is due from now on. `by_hand` may be sold
+    /// by lost exits of the user.
+    pub fn work_out(&mut self, id: &str, by_hand: i64) -> i64 {
         let exit = self.exits.get_mut(id).unwrap();
         exit.units = Some(0);
         let (side, closes) = (exit.side, exit.closes.clone());
@@ -355,8 +382,10 @@ impl Position {
         let (doubted, counted) = (sum(|lost| lost.units), sum(|lost| lost.due));
         let is_free = |due: &&Due| due.by.is_none();
         let due: i64 = self.due.iter().filter(is_free).map(|due| due.units).sum();
-        let due = due.min(held - counted);
-        let others = held - counted - due;
+        // More can be in doubt than is held, when the user has taken the others.
+        let rest = (held - counted).max(0);
+        let due = due.min(rest);
+        let others = rest - due;
         let kept: Decimal = self.asked.values().sum();
         let owed = (Decimal::from(others) - kept).round_dp(DECIMALS);
         let is_one_lot = owed < Decimal::from(LOT) && is_of_an_order && has_closed;
@@ -367,7 +396,7 @@ impl Position {
             () => (lots_down(owed), false),
         };
         // What is in doubt cannot be sent.
-        let units = (due + own).min((held - doubted).max(0));
+        let units = (due + own).min((held - doubted - by_hand).max(0));
         let of_the_lot = due + if is_one_lot { own } else { 0 };
         self.due.retain(|due| due.by.is_some());
         self.due.push(Due {
@@ -470,12 +499,12 @@ impl Position {
     }
 
     /// Nobody answers.
-    pub fn lose(&mut self, exit: &Copy, lead: &Lead) {
+    pub fn lose(&mut self, exit: &Copy, lead: &Lead, by_hand: i64) {
         let due = self.due_of(&exit.id, lead);
         self.exits.remove(&exit.id);
         let doubted: i64 = self.lost_of(exit.side).map(|lost| lost.units).sum();
         // It may have sold these. Only what is in doubt already is not from it.
-        let free = (self.against(exit.side) - doubted).max(0);
+        let free = (self.against(exit.side) - doubted - by_hand).max(0);
         self.pass_on(&exit.id, exit.side, (due - free).max(0));
         let due = due.min(free);
         for own in self
@@ -596,7 +625,7 @@ impl Position {
         });
         let asked = Decimal::from(opens) * part;
         if opens > 0 {
-            *self.filled.entry(order_id.to_string()).or_default() += opens;
+            *self.filled.entry(order_id.to_string()).or_default() += Decimal::from(opens);
         }
         if asked > Decimal::ZERO {
             *self.asked.entry(order_id.to_string()).or_default() += asked;

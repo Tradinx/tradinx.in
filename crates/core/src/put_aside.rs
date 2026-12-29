@@ -5,7 +5,7 @@
 use rust_decimal::Decimal;
 
 use crate::book::{Book, Held};
-use crate::by_hand::NotYet;
+use crate::by_hand::{side_against, NotYet};
 use crate::doubt::InDoubt;
 use crate::gone::with_shares_within;
 use crate::held::{shares_of_the_lead, without_copy, without_shares};
@@ -54,7 +54,12 @@ pub fn put_aside(
             }
             let units = units + more;
             let left = with_shares_within(&left, Decimal::from(row.units.abs() - units));
-            book.with_aside(&left, units)
+            let book = book.with_aside(&left, units);
+            // The user exits these instead of a lost exit, which may have sold them.
+            match book.held_by(account, key) {
+                Some(row) => book.with_less_due(row, side_against(row)),
+                None => book,
+            }
         }
         Whose::All => {
             let units = free;

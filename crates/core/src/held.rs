@@ -486,7 +486,7 @@ fn with_share(
 }
 
 impl Book {
-    fn with_exit_planned(&self, copy_id: &str, units: i64, lot: i64) -> Book {
+    pub(crate) fn with_exit_planned(&self, copy_id: &str, units: i64, lot: i64) -> Book {
         let exiting = self.exiting.iter().map(|row| match row {
             row if row.copy_id == copy_id => Exiting {
                 to_take: None,

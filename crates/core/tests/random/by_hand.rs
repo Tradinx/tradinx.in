@@ -7,9 +7,9 @@
 use proptest::prelude::*;
 use tradinx_core::{
     done_by_hand, done_in_doubt, exit_by_hand, on_copy_ended, on_exit_dropped, on_exit_failed,
-    on_exit_unknown, on_units_gone, open_units, plan_exit, put_aside, take_lead_position,
-    units_by_hand, units_due, units_too_many, Book, Copy, CopyKind, FollowerState, LeadOrder,
-    NotYet, OpenUnits, Side, Whose,
+    on_exit_unknown, on_units_closed_unseen, on_units_gone, open_units, plan_exit, put_aside,
+    take_lead_position, units_by_hand, units_due, units_too_many, Book, Copy, CopyKind,
+    FollowerState, LeadOrder, NotYet, OpenUnits, Side, Whose,
 };
 
 use crate::common::*;
@@ -29,16 +29,21 @@ pub enum Hand {
         lots: i64,
     },
     Press(usize),
-    /// The same for units that the rules may exit too, or for all.
+    /// The same for units that the rules may exit too: at least so many lots, or all.
     Aside {
         at: usize,
-        is_all: bool,
+        least: Option<i64>,
     },
     Done(usize),
     /// The same for units of which nobody knows whether an exit has sold them.
     DoneInDoubt(usize),
     /// The user sells some of them in the app of the broker.
     Sells {
+        at: usize,
+        lots: i64,
+    },
+    /// An order of which the book knows nothing has closed some, and the user says so.
+    Unseen {
         at: usize,
         lots: i64,
     },
@@ -51,7 +56,8 @@ pub fn hands() -> impl Strategy<Value = Hand> {
     prop_oneof![
         4 => (0..2usize, -4..8i64).prop_map(|(key, lots)| Hand::Take { key, lots }),
         4 => at().prop_map(Hand::Press),
-        2 => (at(), any::<bool>()).prop_map(|(at, is_all)| Hand::Aside { at, is_all }),
+        2 => (at(), prop::option::of(0..4i64)).prop_map(|(at, least)| Hand::Aside { at, least }),
+        1 => (at(), 1..4i64).prop_map(|(at, lots)| Hand::Unseen { at, lots }),
         1 => at().prop_map(Hand::Done),
         1 => at().prop_map(Hand::DoneInDoubt),
         1 => (at(), 1..4i64).prop_map(|(at, lots)| Hand::Sells { at, lots }),
@@ -66,7 +72,7 @@ pub struct Aside {
     pub units: i64,
     /// The exit on its way. Its units are None until it is worked out.
     exit: Option<Option<i64>>,
-    lost: Vec<(String, i64)>,
+    lost: Vec<(String, Side, i64)>,
 }
 
 impl Aside {
@@ -79,8 +85,25 @@ impl Aside {
         (self.units.abs() - self.lost_units() - others).max(0)
     }
 
+    fn lost_of(&self, side: Side) -> impl Iterator<Item = (String, i64)> + '_ {
+        let own = self.lost.iter().filter(move |(_, of, _)| *of == side);
+        own.map(|(id, _, units)| (id.clone(), *units))
+    }
+
     fn lost_units(&self) -> i64 {
-        self.lost.iter().map(|(_, units)| *units).sum()
+        let lost = self.lost_of(closing(self.units));
+        lost.map(|(_, units)| units).sum()
+    }
+
+    /// Units that lost exits of `side` may have sold, beyond those that go by hand.
+    fn doubt_beyond(&self, side: Side) -> Vec<(String, i64)> {
+        let mut left = self.against(side);
+        let beyond = self.lost_of(side).map(|(id, units)| {
+            let own = units.min(left);
+            left -= own;
+            (id, units - own)
+        });
+        beyond.filter(|(_, units)| *units > 0).collect()
     }
 
     pub fn close(&mut self, units: i64) {
@@ -89,15 +112,9 @@ impl Aside {
 
     /// `others` may be sold by exits of the rules.
     fn open(&self, others: &[(String, i64)]) -> OpenUnits {
-        let mut most = self.units.abs();
-        let mut in_doubt = Vec::new();
-        for (id, units) in self.lost.iter().chain(others) {
-            let open = most.min(*units);
-            most -= open;
-            if open > 0 {
-                in_doubt.push((id.clone(), open));
-            }
-        }
+        let lost = self.lost_of(closing(self.units));
+        let in_doubt = within(lost.chain(others.iter().cloned()), self.units.abs());
+        let most = self.units.abs() - units_of(&in_doubt);
         let exiting = self.exit.map_or(0, |units| units.unwrap_or(most).min(most));
         OpenUnits {
             exiting,
@@ -122,6 +139,17 @@ fn closing(units: i64) -> Side {
         true => Side::Sell,
         false => Side::Buy,
     }
+}
+
+/// Never more than `most` together.
+fn within(doubt: impl Iterator<Item = (String, i64)>, most: i64) -> Vec<(String, i64)> {
+    let mut left = most;
+    let open = doubt.map(|(id, units)| {
+        let open = left.min(units);
+        left -= open;
+        (id, open)
+    });
+    open.filter(|(_, units)| *units > 0).collect()
 }
 
 fn units_of(doubt: &[(String, i64)]) -> i64 {
@@ -150,7 +178,11 @@ impl World {
         match hand {
             Hand::Take { key, lots } => self.take_over(KEYS[key], lots * LOT),
             Hand::Press(place) => self.press(at(place)),
-            Hand::Aside { at: place, is_all } => self.put_aside(at(place), is_all),
+            Hand::Aside { at: place, least } => self.put_aside(at(place), least),
+            Hand::Unseen { at: place, lots } => {
+                self.closed_unseen(at(place), lots * LOT);
+                Ok(())
+            }
             Hand::Done(place) => {
                 self.done(at(place));
                 Ok(())
@@ -236,18 +268,19 @@ impl World {
         Ok(())
     }
 
-    fn put_aside(&mut self, at: Place, is_all: bool) -> Checked {
-        let whose = match is_all {
-            true => Whose::All,
-            false => Whose::AtLeast(0),
-        };
+    fn put_aside(&mut self, at: Place, least: Option<i64>) -> Checked {
+        let least = least.map(|lots| lots * LOT);
+        let whose = least.map_or(Whose::All, Whose::AtLeast);
+        let doubted = units_of(&self.named_of_held(at));
+        let by_hand = self.asides[&at].open(&self.doubt_beyond(at)).left;
+        let least = least.map(|units| units - by_hand);
         let is_on_its_way = self.line.iter().any(|copy| place(copy) == at);
         let put = put_aside(&self.book, &account(at.0), &key(at.1), whose);
         prop_assert_eq!(put.is_err(), is_on_its_way, "at {:?}", at);
         if let Ok(book) = put {
             self.book = book;
             let position = self.positions.get_mut(&at).unwrap();
-            let units = position.gives(&self.leads[at.1], is_all);
+            let units = position.gives(&self.leads[at.1], least, doubted);
             self.asides.get_mut(&at).unwrap().units += units;
         }
         Ok(())
@@ -287,15 +320,21 @@ impl World {
             doubt.find(|(id, _)| *id == exit.id).map_or(0, |of| of.1)
         };
         let others = self.doubt_beyond(at);
+        let of_held = named(self.named_of_held(at));
         let by_hand = named(self.asides[&at].open(&others).in_doubt);
         let position = self.positions.get_mut(&at).unwrap();
         let all = position.not_of_the_lead(&self.leads[at.1]);
         let of_rules = named(in_doubt(position, all));
         let aside = self.asides.get_mut(&at).unwrap();
-        aside.lost.retain(|(id, _)| *id != exit.id);
+        aside.lost.retain(|(id, ..)| *id != exit.id);
         aside.close(by_hand);
+        let of_rules = of_rules + of_held;
+        position.close(&exit, of_rules, &self.leads[at.1]);
+        if of_rules > 0 {
+            // Nobody says that it is ahead of its share, only that these are gone.
+            position.keeps_at_most(position.net.abs());
+        }
         if !is_by_hand(&exit) {
-            position.close(&exit, of_rules, &self.leads[at.1]);
             position.end(&exit.id, &self.leads[at.1]);
         }
         let all = of_rules + by_hand;
@@ -326,6 +365,18 @@ impl World {
         self.leaves(at, there - left);
     }
 
+    fn closed_unseen(&mut self, at: Place, units: i64) {
+        // Those of the lead are tested in `gone`.
+        let most = self.asides[&at].units.abs();
+        if units > most.min(self.accounts[&at].abs()) || self.may_have_more(at) {
+            return;
+        }
+        self.book = on_units_closed_unseen(&self.book, &account(at.0), &key(at.1), units);
+        self.asides.get_mut(&at).unwrap().close(units);
+        self.goes(at, units);
+        self.leaves(at, units);
+    }
+
     /// A lost exit for the other side may have added units that nobody wanted. An
     /// alert names them when it is found. When the user sells some before that,
     /// this model could not say whether they are of those.
@@ -344,6 +395,24 @@ impl World {
         self.positions[&at].doubt_beyond(side)
     }
 
+    /// Units that lost exits by hand may have sold, beyond those that go by hand.
+    pub fn hand_beyond(&self, at: Place) -> Vec<(String, i64)> {
+        self.asides[&at].doubt_beyond(closing(self.positions[&at].net))
+    }
+
+    /// Those of them that are named: what the rules cannot sell because of them.
+    fn named_of_held(&self, at: Place) -> Vec<(String, i64)> {
+        let position = &self.positions[&at];
+        let of_rules = position.not_of_the_lead(&self.leads[at.1]);
+        let doubted = units_of(&in_doubt(position, of_rules));
+        let side = closing(position.net);
+        let lost = position.lost.iter().filter(|lost| lost.side == side);
+        let lost: i64 = lost.map(|lost| lost.units).sum();
+        let beyond = self.hand_beyond(at);
+        let free = (position.net.abs() - lost - units_of(&beyond)).max(0);
+        within(beyond.into_iter(), (of_rules - doubted - free).max(0))
+    }
+
     /// All units of exits that are on their way or lost.
     fn may_have_sold(&self, at: Place) -> i64 {
         let is_own = |exit: &&Copy| place(exit) == at && exit.side.sign() * self.copied[&at] < 0;
@@ -359,7 +428,7 @@ impl World {
         let at = place(exit);
         let mut by_hand = self.asides[&at].lost.iter();
         let mut lost = self.positions[&at].lost.iter();
-        by_hand.any(|(id, _)| *id == exit.id) || lost.any(|lost| lost.id == exit.id)
+        by_hand.any(|(id, ..)| *id == exit.id) || lost.any(|lost| lost.id == exit.id)
     }
 
     /// Units that count as copied and that are not in the account, without what
@@ -404,11 +473,7 @@ impl World {
         if self.missing(at) == 0 && !self.positions[&at].is_open_to_doubt() {
             // A late fill can have closed some of its units, so it is asked again.
             let units = exit.units.min(units_due(&self.book, exit));
-            // The rules do not wait for an exit by hand that is in doubt.
-            let aside = &self.asides[&at];
-            let doubted = (aside.lost_units() - aside.units.abs()).max(0);
-            let doubted = if is_by_hand(exit) { 0 } else { doubted };
-            prop_assert!(units <= there + doubted, "{units} of {there} at {at:?}");
+            prop_assert!(units <= there, "{units} of {there} at {at:?}");
         }
         let (fate, filled) = match fate {
             Fate::Fills if there == 0 => (Fate::Gone, 0),
@@ -531,7 +596,7 @@ impl World {
             }
             Fate::Lost(_) => {
                 self.book = on_exit_unknown(&self.book, &exit);
-                aside.lost.push((exit.id.clone(), exit.units));
+                aside.lost.push((exit.id.clone(), exit.side, exit.units));
                 self.lost.push((exit, filled));
                 return Ok(());
             }
@@ -633,7 +698,7 @@ impl World {
         self.fill_by_hand(exit, filled)?;
         self.book = on_copy_ended(&self.book, &exit.id);
         let lost = &mut self.asides.get_mut(&at).unwrap().lost;
-        lost.retain(|(id, _)| *id != exit.id);
+        lost.retain(|(id, ..)| *id != exit.id);
         self.next_of(at)
     }
 
@@ -649,9 +714,19 @@ impl World {
         let open = |book: &Book| open_units(book, Some(&self.setup), &account, &key);
         let (all, of_rules) = (open(&self.book), open(&without_hand(&self.book)));
         let expected = aside.open(&self.doubt_beyond(at));
-        prop_assert_eq!(all.left - of_rules.left, expected.left, "left at {:?}", at);
-        prop_assert_eq!(all.exiting - of_rules.exiting, expected.exiting);
+        if self.positions[&at].is_open_to_doubt() && !self.hand_beyond(at).is_empty() {
+            return Ok(());
+        }
+        let named = self.named_of_held(at);
+        let rest = |open: &OpenUnits| open.left + open.exiting;
+        let of_both = rest(&of_rules) + rest(&expected) - units_of(&named);
+        prop_assert_eq!(rest(&all), of_both, "open at {:?}", at);
+        if named.is_empty() {
+            prop_assert_eq!(all.left - of_rules.left, expected.left, "left at {:?}", at);
+            prop_assert_eq!(all.exiting - of_rules.exiting, expected.exiting);
+        }
         let mut in_doubt = of_rules.in_doubt;
+        in_doubt.extend(named);
         for (id, units) in expected.in_doubt {
             // One exit can have sold units of both.
             match in_doubt.iter_mut().find(|(own, _)| *own == id) {

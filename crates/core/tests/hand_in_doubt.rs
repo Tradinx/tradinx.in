@@ -7,8 +7,8 @@ use common::hand::*;
 use common::*;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    done_by_hand, on_copy_ended, on_exit_unknown, on_units_gone, plan_exit, Book, Copy, InDoubt,
-    Setup, Side,
+    done_by_hand, on_copy_ended, on_exit_unknown, on_late_fill, on_units_closed_unseen,
+    on_units_gone, plan_exit, Book, CatchUp, Copy, CopyKind, InDoubt, Setup, Side,
 };
 use Side::{Buy, Sell};
 
@@ -126,4 +126,51 @@ fn units_that_were_not_sold_after_all_can_go_by_hand() {
     let book = on_copy_ended(&book, &lost.id);
     let (_, exit) = pressed(&book, "hand");
     assert_eq!((exit.units, exit.side), (3, Buy));
+}
+
+/// An exit by hand of 2 was lost, and something else has closed the 2 by hand since. The
+/// exit can have sold 2 of the 8 that are left.
+fn sells_only_what_is_certainly_there(book: &Book, lost: &Copy) {
+    assert_eq!((lost.units, parts(book)), (2, (8, 0)));
+    let (book, exit) = exits_for(book, &one_to_one(), "end", Sell, 8);
+    assert_eq!(exit.units, 6);
+    let in_doubt = vec![(lost.id.clone(), 2)];
+    assert_eq!(open(&book, &one_to_one()).in_doubt, in_doubt);
+
+    let book = found(&book, &exit);
+    let open = open(&book, &one_to_one());
+    assert_eq!((open.left, open.in_doubt), (0, in_doubt));
+    assert_eq!(parts(&found(&book, lost)), (0, 0));
+    // It has sold nothing, so they are owed.
+    let CatchUp::Exit(due) = asked(&on_copy_ended(&book, &lost.id)) else {
+        panic!("nothing is asked for");
+    };
+    assert_eq!(plan_exit(&due.0, &due.1).1, 2);
+}
+
+#[test]
+fn units_that_a_lost_exit_by_hand_may_have_sold_are_not_sold_again() {
+    let (book, lost) = pressed(&taken(&both_hold(), 8), "hand");
+    let book = on_exit_unknown(&book, &lost);
+    // The user says that an order had closed 2 too many.
+    let book = on_units_closed_unseen(&book, &account("F"), &i1(), 2);
+
+    sells_only_what_is_certainly_there(&book, &lost);
+}
+
+#[test]
+fn nor_when_a_late_entry_has_closed_those_by_hand() {
+    let sold = step(&lead_holds(0), &one_to_one(), &ended(order("S", Sell, 2)));
+    let late = sold.copies[0].clone();
+    let given_up = on_copy_ended(&sold.book, &late.id);
+    let bought = step(&given_up, &one_to_one(), &ended(order("A", Buy, 12)));
+    let is_entry = |copy: &&Copy| matches!(copy.kind, CopyKind::Entry { .. });
+    let entry = bought.copies.iter().find(is_entry).unwrap();
+    let both_hold = on_copy_ended(&fill(&bought.book, entry, entry.units), &entry.id);
+    let (book, lost) = pressed(&taken(&both_hold, 8), "hand");
+    let book = on_exit_unknown(&book, &lost);
+
+    let filled = on_late_fill(&book, &late, 2, dec!(100), dec!(1), today());
+
+    sells_only_what_is_certainly_there(&filled.book, &lost);
 }

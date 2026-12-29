@@ -276,3 +276,24 @@ fn units_that_an_unknown_order_has_closed_leave_the_book() {
     assert_eq!(book.in_doubt, lost.in_doubt);
     assert_eq!(parts(&less(&lost, 99)), (0, 0));
 }
+
+/// An exit of 3 was lost, and the user exits 3 instead. The lead holds as many as are
+/// left, so what it closes next goes too, and not only once the lost exit is found.
+#[test]
+fn units_that_go_instead_of_a_lost_exit_are_not_due_from_it() {
+    let exit_for = |book: &Book, id: &str, units: i64| {
+        let sold = step(book, &one_to_one(), &ended(order(id, Sell, units)));
+        let copy = sold.copies[0].clone();
+        let (book, units) = plan_exit(&sold.book, &copy);
+        (book, Copy { units, ..copy })
+    };
+    let (book, lost) = exit_for(&both_hold(), "B", 3);
+    let lost = on_exit_unknown(&book, &lost);
+
+    let book = aside(&lost, Whose::AtLeast(3));
+
+    assert_eq!(parts(&book), (7, 3));
+    assert_eq!(exit_for(&book, "C", 1).1.units, 1);
+    // It may have sold 3 of the 7, and those are not sold again.
+    assert_eq!(exit_for(&book, "C", 7).1.units, 4);
+}
