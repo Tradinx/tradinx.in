@@ -106,7 +106,9 @@ async fn an_entry_that_may_still_fill_counts_as_open() {
         })
         .await;
     let refused = turn_off(&service, false).await;
-    assert_eq!(refused, Err(ChangeError::HoldsCopied(Vec::new())));
+    let units = "75 units of I1 in account F1 that an open order may still add";
+    let named = ChangeError::HoldsCopied(vec![units.to_string()]);
+    assert_eq!(refused, Err(named));
 }
 
 /// The lead is not logged in, so it takes until the user gives up.

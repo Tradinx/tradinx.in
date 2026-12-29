@@ -38,8 +38,8 @@ pub enum ChangeError {
     NotReady(NotReady),
     NotFound,
     /// Copied units are still open, and nobody would exit them any more. The user
-    /// must know that first. The texts name them. There are none when an order
-    /// may still fill.
+    /// must know that first. The texts name them, also those that an open order may
+    /// still add.
     HoldsCopied(Vec<String>),
     /// Followers come and go only while the setup is off.
     NotOff,
@@ -54,10 +54,6 @@ impl fmt::Display for ChangeError {
         match self {
             ChangeError::NotReady(why) => why.fmt(f),
             ChangeError::NotFound => write!(f, "The setup does not exist."),
-            ChangeError::HoldsCopied(units) if units.is_empty() => write!(
-                f,
-                "An order of this setup is still open and may fill. Try again in a minute."
-            ),
             ChangeError::HoldsCopied(units) => write!(
                 f,
                 "Copied units are still open: {}. Once the setup is off, nobody exits them any \
