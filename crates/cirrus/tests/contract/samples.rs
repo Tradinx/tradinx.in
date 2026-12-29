@@ -57,6 +57,7 @@ fn instrument(full: bool) -> InstrumentRow {
         instrument: full.then(|| "x".into()),
         underlying_symbol: full.then(|| "x".into()),
         expiry: full.then(|| "x".into()),
+        option_type: full.then(|| "x".into()),
         lot_size: 1,
         tick_size: full.then_some(dec!(0.05)),
         freeze_qty: full.then_some(1),

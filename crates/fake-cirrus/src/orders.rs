@@ -72,6 +72,7 @@ struct Instrument<'a> {
     instrument: Option<&'a str>,
     underlying_symbol: Option<&'a str>,
     expiry: Option<&'a str>,
+    option_type: Option<&'a str>,
     lot_size: i64,
     #[serde(with = "crate::number")]
     tick_size: Decimal,
@@ -93,6 +94,7 @@ pub fn instrument(world: &World, id: &str) -> Result<Reply, Reply> {
         instrument: found.kind.as_deref(),
         underlying_symbol: found.underlying_symbol.as_deref(),
         expiry: found.expiry.as_deref(),
+        option_type: found.option_type.as_deref(),
         lot_size: found.lot_size,
         tick_size: found.tick_size,
         freeze_qty: found.freeze_qty,

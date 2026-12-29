@@ -248,6 +248,7 @@ mod tests {
     #[test]
     fn units_that_an_open_order_may_still_add_are_named() {
         let waiting = Waiting {
+            cover_day: None,
             copy_id: "c1".to_string(),
             lead_order_id: "o1".to_string(),
             account: AccountId("F1".to_string()),

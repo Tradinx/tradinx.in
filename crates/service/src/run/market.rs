@@ -7,10 +7,12 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::NaiveDate;
+use futures_util::future::join_all;
 use rust_decimal::Decimal;
 use tokio::sync::watch;
 use tokio::time::{timeout_at, Instant};
-use tradinx_core::InstrumentId;
+use tradinx_cirrus::InstrumentRow;
+use tradinx_core::{Contracts, InstrumentId, OptionContract};
 
 use super::calendar::is_any_open;
 use super::hours::{Market, Purpose};
@@ -27,6 +29,28 @@ struct Found {
     market: Market,
     /// 0 when Cirrus does not say it. Then a limit is not rounded.
     tick: Decimal,
+    /// None when Cirrus says that it is an option and not which one.
+    contract: Option<Option<OptionContract>>,
+}
+
+/// See `Found::contract`.
+fn contract_in(row: &InstrumentRow) -> Option<Option<OptionContract>> {
+    let kind = row.option_type.as_deref().filter(|kind| !kind.is_empty());
+    let Some(kind) = kind else {
+        return Some(None);
+    };
+    let is_call = match kind {
+        "CE" => true,
+        "PE" => false,
+        _ => return None,
+    };
+    let underlying = row.underlying_symbol.clone();
+    let contract = OptionContract {
+        underlying: underlying.filter(|name| !name.is_empty())?,
+        expiry: row.expiry.as_deref()?.parse().ok()?,
+        is_call,
+    };
+    Some(Some(contract))
 }
 
 impl Found {
@@ -152,6 +176,30 @@ fn market_or_ask(ctx: &Ctx, instrument: &InstrumentId, retry: Duration) -> Optio
     market_in(answer.as_ref())
 }
 
+/// The options among these contracts, as far as they are known. Cirrus is asked
+/// about the others.
+pub fn contracts_now(ctx: &Ctx, instruments: &[InstrumentId]) -> Contracts {
+    let retry = ctx.timings.market_retry;
+    let known = instruments.iter().filter_map(|instrument| {
+        let lookup = ctx.markets.lookup(ctx, instrument, retry);
+        let answer = lookup.answer.borrow();
+        match answer.as_ref()? {
+            Answer::Known(found, _) => Some((instrument.clone(), found.contract.clone()?)),
+            Answer::Failed(_) => None,
+        }
+    });
+    known.collect()
+}
+
+/// The same after waiting for the answers, but not for long.
+pub async fn contracts_of(ctx: &Ctx, instruments: &[InstrumentId]) -> Contracts {
+    let answers = instruments
+        .iter()
+        .map(|instrument| market_of(ctx, instrument));
+    join_all(answers).await;
+    contracts_now(ctx, instruments)
+}
+
 /// Ends when the question that runs now has an answer, or has failed.
 pub async fn until_answered(ctx: &Ctx, instrument: &InstrumentId) {
     let retry = ctx.timings.market_retry;
@@ -207,6 +255,7 @@ async fn look_up(ctx: &Ctx, instrument: &InstrumentId) -> Answer {
             let tick = row.tick_size.filter(|tick| *tick > Decimal::ZERO);
             let found = Found {
                 tick: tick.unwrap_or(Decimal::ZERO),
+                contract: contract_in(&row),
                 market: Market::from(row),
             };
             Answer::Known(found, ctx.clock.steady())
@@ -221,6 +270,33 @@ async fn look_up(ctx: &Ctx, instrument: &InstrumentId) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_option_is_known_only_with_all_that_says_which_one() {
+        let row = |kind: &str, underlying: &str, expiry: &str| InstrumentRow {
+            instrument_token: InstrumentId("I1".into()),
+            tradingsymbol: "I1".into(),
+            exchange: "NFO".into(),
+            instrument: None,
+            underlying_symbol: Some(underlying.into()),
+            expiry: Some(expiry.into()),
+            option_type: Some(kind.into()),
+            lot_size: 75,
+            tick_size: None,
+            freeze_qty: None,
+        };
+        let is_call = |row: &InstrumentRow| {
+            let found = contract_in(row);
+            found.map(|found| found.map(|contract| contract.is_call))
+        };
+        let day = "2027-01-28";
+        assert_eq!(is_call(&row("CE", "X", day)), Some(Some(true)));
+        assert_eq!(is_call(&row("PE", "X", day)), Some(Some(false)));
+        assert_eq!(is_call(&row("", "X", day)), Some(None));
+        for unknown in [row("XX", "X", day), row("CE", "", day), row("CE", "X", "")] {
+            assert_eq!(is_call(&unknown), None);
+        }
+    }
 
     /// On Monday the number of a contract that ended on Friday can be of a new one.
     /// When it is not, nobody asks again with every order.
@@ -237,6 +313,7 @@ mod tests {
             let found = Found {
                 market,
                 tick: Decimal::ZERO,
+                contract: Some(None),
             };
             let read_at = Duration::from_secs(7);
             let answer = Answer::Known(found, read_at);

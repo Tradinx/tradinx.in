@@ -1,0 +1,193 @@
+//! Sold options without the bought ones that belong to them. The loss of a sold
+//! option has no limit, and the lead has limited it with options that it bought.
+//! When a follower did not get those, it does not get the sold ones either. A
+//! trade that is skipped costs nothing that the follower holds.
+//!
+//! A lead that sells without cover is copied as it trades: no bought option was
+//! missed then.
+
+use std::collections::BTreeMap;
+
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+
+use crate::book::{Book, Held};
+use crate::copy::Copy;
+use crate::types::{AccountId, InstrumentId, PositionKey, Side};
+
+/// What an option is on, and until when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptionContract {
+    pub underlying: String,
+    pub expiry: NaiveDate,
+    pub is_call: bool,
+}
+
+/// The contracts that are known. None for one that is no option.
+pub type Contracts = BTreeMap<InstrumentId, Option<OptionContract>>;
+
+/// An option that the lead bought and that a follower did not get, or not all of
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissedCover {
+    pub account: AccountId,
+    pub instrument: InstrumentId,
+    /// The day in India on which the lead bought it. It counts on that day only.
+    pub day: NaiveDate,
+}
+
+/// Whether a follower may get an option that the lead has sold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cover {
+    /// Nothing was missed that belongs to it, or enough is held.
+    Enough,
+    Missing,
+    /// It is missing if the contracts belong together, and nobody knows that yet.
+    Unknown,
+}
+
+/// Whether this entry may be sent. Call it just before that, like
+/// `is_within_maximum`: a bought option can have been refused since it was given.
+/// The entries that were given later do not count.
+pub fn cover_of(book: &Book, entry: &Copy, contracts: &Contracts, today: NaiveDate) -> Cover {
+    let mut missed = missed_by(book, &entry.follower, today).peekable();
+    if entry.side == Side::Buy || missed.peek().is_none() {
+        return Cover::Enough;
+    }
+    let sold = match contracts.get(&entry.key.instrument) {
+        None => return Cover::Unknown,
+        Some(None) => return Cover::Enough,
+        Some(Some(sold)) => sold,
+    };
+    let belongs = missed.map(|row| match contracts.get(&row.instrument) {
+        Some(Some(bought)) if is_same_series(bought, sold) => Cover::Missing,
+        Some(_) => Cover::Enough,
+        None => Cover::Unknown,
+    });
+    let belongs: Vec<Cover> = belongs.collect();
+    if belongs.iter().all(|one| *one == Cover::Enough) || is_covered(book, entry, contracts, sold) {
+        return Cover::Enough;
+    }
+    match belongs.contains(&Cover::Missing) {
+        true => Cover::Missing,
+        false => Cover::Unknown,
+    }
+}
+
+/// The contracts that must be known for `cover_of`. None at all as long as the
+/// follower has missed nothing today.
+pub fn contracts_to_cover(book: &Book, account: &AccountId, today: NaiveDate) -> Vec<InstrumentId> {
+    let missed = missed_by(book, account, today).map(|row| &row.instrument);
+    let missed: Vec<_> = missed.collect();
+    if missed.is_empty() {
+        return Vec::new();
+    }
+    let held = book.held.iter().chain(&book.by_hand);
+    let held = held.filter(|row| row.account == *account && row.units != 0);
+    let waiting = book.waiting.iter().filter(|row| row.account == *account);
+    let keys = held.map(|row| &row.key).chain(waiting.map(|row| &row.key));
+    let all = missed.into_iter().chain(keys.map(|key| &key.instrument));
+    all.cloned().collect()
+}
+
+fn missed_by<'a>(
+    book: &'a Book,
+    account: &'a AccountId,
+    today: NaiveDate,
+) -> impl Iterator<Item = &'a MissedCover> {
+    let missed = book.missed_cover.iter();
+    missed.filter(move |row| row.account == *account && row.day == today)
+}
+
+/// A call covers calls, and a put covers puts. Each unit covers one, and one that
+/// is on its way out covers none.
+fn is_covered(book: &Book, entry: &Copy, contracts: &Contracts, sold: &OptionContract) -> bool {
+    let is_mine = |account: &AccountId, key: &PositionKey| {
+        *account == entry.follower && key.product == entry.key.product
+    };
+    // None while the contract is not known.
+    let is_like = |key: &PositionKey| {
+        let found = contracts.get(&key.instrument)?.as_ref();
+        Some(found.is_some_and(|other| is_covering(other, sold)))
+    };
+    let rows = book.held.iter();
+    let rows = rows.filter(|row| is_mine(&row.account, &row.key));
+    let bought = rows.filter(|row| is_like(&row.key) == Some(true));
+    let bought: i64 = bought.map(|row| units_that_stay(book, row)).sum();
+    // What may need the same cover counts as if it did.
+    let needs_it = |account: &AccountId, key: &PositionKey| {
+        is_mine(account, key) && is_like(key) != Some(false)
+    };
+    let held = book.held.iter().chain(&book.by_hand);
+    let short = held.filter(|row| row.units < 0 && needs_it(&row.account, &row.key));
+    let short: i64 = short.map(|row| -row.units).sum();
+    let earlier = book
+        .waiting
+        .iter()
+        .take_while(|row| row.copy_id != entry.id);
+    let waiting = earlier.filter(|row| row.side == Side::Sell);
+    let waiting = waiting.filter(|row| needs_it(&row.account, &row.key));
+    let waiting: i64 = waiting.map(|row| row.units).sum();
+    bought - short - waiting >= entry.units
+}
+
+fn is_same_series(one: &OptionContract, other: &OptionContract) -> bool {
+    one.underlying == other.underlying && one.expiry == other.expiry
+}
+
+/// Whether one that is bought limits the loss of the other.
+fn is_covering(bought: &OptionContract, sold: &OptionContract) -> bool {
+    is_same_series(bought, sold) && bought.is_call == sold.is_call
+}
+
+/// Bought units of a row that no exit is about to sell, as far as is known.
+fn units_that_stay(book: &Book, row: &Held) -> i64 {
+    let exits = book.exiting.iter();
+    let exits = exits.filter(|exit| exit.account == row.account && exit.key == row.key);
+    let doubted = book.in_doubt.iter();
+    let mut doubted = doubted.filter(|exit| exit.account == row.account && exit.key == row.key);
+    if doubted.next().is_some() {
+        return 0;
+    }
+    let leaving = exits.map(|exit| match exit.to_take {
+        // Nobody has worked out yet how many it sells.
+        Some(_) => i64::MAX,
+        None => exit.units,
+    });
+    let leaving = leaving.fold(0, i64::saturating_add);
+    (row.units - leaving.min(row.units.max(0))).max(0)
+}
+
+impl Book {
+    /// `account` did not get all of an option that the lead has bought.
+    pub(crate) fn with_missed_cover(
+        &self,
+        account: &AccountId,
+        instrument: &InstrumentId,
+        day: NaiveDate,
+    ) -> Book {
+        let new = MissedCover {
+            account: account.clone(),
+            instrument: instrument.clone(),
+            day,
+        };
+        if self.missed_cover.contains(&new) {
+            return self.clone();
+        }
+        let rows = self.missed_cover.iter().cloned();
+        Book {
+            missed_cover: rows.chain([new]).collect(),
+            ..self.clone()
+        }
+    }
+
+    /// The same when this entry ends with units that have not filled.
+    pub(crate) fn with_cover_ended(&self, copy_id: &str) -> Book {
+        let mut waiting = self.waiting.iter();
+        let entry = waiting.find(|row| row.copy_id == copy_id && row.units > 0);
+        match entry.and_then(|row| Some((row, row.cover_day?))) {
+            Some((row, day)) => self.with_missed_cover(&row.account, &row.key.instrument, day),
+            None => self.clone(),
+        }
+    }
+}

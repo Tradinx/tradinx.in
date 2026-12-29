@@ -6,14 +6,17 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use tradinx_core::{
-    check_delay, check_state, holds_other_side, is_within_maximum, Book, Copy, Setup, SkipReason,
+    check_delay, check_state, contracts_to_cover, cover_of, holds_other_side, is_within_maximum,
+    Book, Contracts, Copy, Cover, Setup, Side, SkipReason,
 };
 
 use super::super::calendar::known;
 use super::super::hours::{is_open, Market, Purpose};
+use super::super::market::contracts_of;
 use super::super::special::{Contract, Known};
 use super::super::Ctx;
 use super::save::{is_waiting, Tries};
+use crate::india;
 use crate::store::StoreError;
 
 /// An entry with everything that decides whether it may be sent. Only the time
@@ -29,6 +32,8 @@ pub struct Checked {
     days: Known,
     /// The lead does not hold what its orders say.
     is_unclear: bool,
+    /// Those that say whether it is a sold option without its cover.
+    contracts: Contracts,
 }
 
 impl Checked {
@@ -52,13 +57,19 @@ impl Checked {
         copy: &Copy,
         market: Option<&Market>,
     ) -> Result<Checked, StoreError> {
+        let book = ctx.store.book(&ctx.user, &copy.setup_id).await?;
+        let contracts = match &book {
+            Some(book) => contracts_for(ctx, book, copy).await,
+            None => Contracts::new(),
+        };
         Ok(Checked {
             copy: copy.clone(),
             setup: ctx.setup(&copy.setup_id).await?,
-            book: ctx.store.book(&ctx.user, &copy.setup_id).await?,
+            book,
             market: market.cloned(),
             days: known(ctx),
             is_unclear: ctx.unclear.has(&copy.setup_id, &copy.key.instrument),
+            contracts,
         })
     }
 
@@ -117,6 +128,20 @@ impl Checked {
         if !is_within_maximum(book, copy, follower.max_lots) {
             return Err(SkipReason::MaxLots);
         }
+        // One that nobody knows is not sold either.
+        if cover_of(book, copy, &self.contracts, india::day(at)) != Cover::Enough {
+            return Err(SkipReason::CoverMissed);
+        }
         check_delay(follower, filled_at, at)
+    }
+}
+
+async fn contracts_for(ctx: &Ctx, book: &Book, copy: &Copy) -> Contracts {
+    let today = india::day(ctx.clock.now());
+    let asked = contracts_to_cover(book, &copy.follower, today);
+    match copy.side {
+        // Nobody waits for them when a sold one lacks nothing.
+        Side::Sell if !asked.is_empty() => contracts_of(ctx, &asked).await,
+        _ => Contracts::new(),
     }
 }

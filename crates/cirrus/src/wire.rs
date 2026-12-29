@@ -194,6 +194,8 @@ pub struct InstrumentRow {
     pub underlying_symbol: Option<String>,
     /// `YYYY-MM-DD`
     pub expiry: Option<String>,
+    /// `CE` for a call, `PE` for a put, and nothing for all others.
+    pub option_type: Option<String>,
     /// 0 for an index, which cannot be traded.
     pub lot_size: i64,
     #[serde(with = "number::option")]

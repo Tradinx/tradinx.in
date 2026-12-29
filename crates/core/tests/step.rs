@@ -146,6 +146,7 @@ fn a_new_copy_leaves_the_service_fields_empty() {
         side: Buy,
         units: 5,
         lot_size: 1,
+        cover_day: None,
     };
     assert_eq!(step.book.waiting, vec![waiting]);
     assert_eq!(step.book.planned[0].entry_lots, 5);

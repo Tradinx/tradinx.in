@@ -1,17 +1,18 @@
 //! Turns one update of a lead order into the copies for every follower.
 
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::book::{Book, Exiting, LeadOrder, LeadProgress, Planned, Waiting};
 use crate::copy::{Copy, CopyKind, CopyState};
-use crate::entry::{check_entry, entry_lots, limit_price, Conditions, SkipReason};
+use crate::entry::{check_entry, entry_lots, india_date, limit_price, Conditions, SkipReason};
 use crate::exit::Share;
 use crate::exposure::{exposure, is_leaving};
 use crate::fills::{late_price, see, Fill, Seen};
 use crate::held::{close_unheld_shares, closing_side, owes_an_exit, units_against, with_missed};
 use crate::setup::{Follower, Setup};
-use crate::types::Side;
+use crate::types::{AccountId, Segment, Side};
 
 /// What one update of a lead order leads to.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -122,7 +123,7 @@ impl<'a> Update<'a> {
         let followers = || self.setup.followers.iter();
         let step = followers().fold(step.clone(), |step, follower| self.exit(step, follower));
         let step = self.closed_for_late_fills(step);
-        let step = self.missed(step);
+        let step = self.missed_by_idle(self.missed(step));
         let copying = followers().filter(|follower| self.is_copying(follower));
         copying.fold(step, |step, follower| self.entry(step, follower))
     }
@@ -155,6 +156,32 @@ impl<'a> Update<'a> {
             ..step.book.clone()
         };
         Step { book, ..step }
+    }
+
+    /// A follower that is stopped gets no entry, so nothing else says later that it
+    /// has missed one.
+    fn missed_by_idle(&self, step: Step) -> Step {
+        let is_opening = self.fill.is_some_and(|fill| fill.opens > 0);
+        let followers = self.setup.followers.iter();
+        let idle = followers.filter(|follower| is_opening && !self.is_copying(follower));
+        idle.fold(step, |step, follower| {
+            let book = self.with_cover_missed(&step.book, &follower.account);
+            Step { book, ..step }
+        })
+    }
+
+    /// Changes nothing unless this order buys an option.
+    fn with_cover_missed(&self, book: &Book, account: &AccountId) -> Book {
+        match self.cover_day() {
+            Some(day) => book.with_missed_cover(account, &self.order.key.instrument, day),
+            None => book.clone(),
+        }
+    }
+
+    fn cover_day(&self) -> Option<NaiveDate> {
+        let is_option = self.order.segment == Some(Segment::Options);
+        let is_cover = is_option && self.order.side == Side::Buy;
+        is_cover.then(|| india_date(self.conditions.now))
     }
 
     fn is_copying(&self, follower: &Follower) -> bool {
@@ -263,7 +290,7 @@ impl<'a> Update<'a> {
             return step;
         }
         let copy = self.copy(follower, "entry", CopyKind::Entry { limit: None }, 0);
-        let book = step.book.clone();
+        let book = self.with_cover_missed(&step.book, &follower.account);
         with_copy(step, book, skipped(copy, SkipReason::BelowOneLot))
     }
 
@@ -283,7 +310,10 @@ impl<'a> Update<'a> {
                 };
                 with_copy(step, book, copy)
             }
-            Err(reason) => with_copy(step, book, skipped(copy(None), reason)),
+            Err(reason) => {
+                let book = self.with_cover_missed(&book, &follower.account);
+                with_copy(step, book, skipped(copy(None), reason))
+            }
         }
     }
 
@@ -335,6 +365,7 @@ impl<'a> Update<'a> {
             side: copy.side,
             units: copy.units,
             lot_size: copy.lot_size,
+            cover_day: self.cover_day(),
         }
     }
 

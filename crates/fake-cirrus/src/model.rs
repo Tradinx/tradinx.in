@@ -55,6 +55,8 @@ pub struct FakeInstrument {
     pub underlying_symbol: Option<String>,
     /// `YYYY-MM-DD`
     pub expiry: Option<String>,
+    /// `CE` or `PE`, for an option.
+    pub option_type: Option<String>,
     /// Of its price, on the position rows.
     pub multiplier: Option<Decimal>,
 }
@@ -74,6 +76,7 @@ impl FakeInstrument {
             kind: None,
             underlying_symbol: None,
             expiry: None,
+            option_type: None,
             multiplier: None,
         }
     }

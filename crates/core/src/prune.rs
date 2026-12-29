@@ -37,7 +37,10 @@ pub fn prune(book: &Book, today: NaiveDate) -> Book {
     // An order can still be corrected after its end, so its plans stay as long.
     let planned = book.planned.iter();
     let planned = planned.filter(|row| is_remembered(&row.order_id));
+    // One of an earlier day says nothing any more.
+    let missed_cover = book.missed_cover.iter().filter(|row| row.day >= today);
     let pruned = Book {
+        missed_cover: missed_cover.cloned().collect(),
         lead_orders: orders.collect(),
         lead_net: with_units(book),
         planned: planned.cloned().collect(),

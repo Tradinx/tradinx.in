@@ -36,6 +36,9 @@ pub enum SkipReason {
     /// The lead does not hold what its orders say, and the user was asked to look at
     /// it.
     LeadPositionUnclear,
+    /// The follower did not get an option that the lead has bought, and without it the
+    /// loss of this sold one would have no limit.
+    CoverMissed,
     /// There was nothing left to exit.
     AlreadyFlat,
     /// The account holds the other side, which is not from copying.
@@ -154,7 +157,7 @@ pub fn check_state(
     }
 }
 
-fn india_date(now: DateTime<Utc>) -> NaiveDate {
+pub(crate) fn india_date(now: DateTime<Utc>) -> NaiveDate {
     (now + TimeDelta::minutes(INDIA_OFFSET_MINUTES)).date_naive()
 }
 
