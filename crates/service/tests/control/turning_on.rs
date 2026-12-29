@@ -77,9 +77,13 @@ async fn turning_off_ends_a_turning_on_and_both_are_told() {
             }
         )
     };
-    while !ended(&office.ask(turn_off(false)).await) {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    let turning_off = async {
+        while !ended(&office.ask(turn_off(false)).await) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let turning_off = tokio::time::timeout(Duration::from_secs(20), turning_off).await;
+    turning_off.expect("nothing was being turned on");
     assert_eq!(refused(on.await.unwrap()).reason, Reason::TurnedOff);
     assert_eq!(state(&house).await, SetupState::Off);
 }
