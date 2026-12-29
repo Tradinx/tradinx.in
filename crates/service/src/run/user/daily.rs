@@ -347,18 +347,32 @@ impl UserLoop {
         if after == *setup {
             return Ok(());
         }
-        let both = setup.followers.iter().zip(&after.followers);
-        for (follower, _) in both.filter(|(before, after)| before != after) {
+        self.tell_stopped(setup, &after, alerts).await;
+        let store = &self.ctx.store;
+        store.change_setup(&self.ctx.user, setup, &after).await
+    }
+
+    /// The same for a change that the user has asked for.
+    pub(super) async fn tell_stops(&self, before: &Setup, after: &Setup) -> Result<(), StoreError> {
+        let alerts = self.ctx.store.open_alerts(&self.ctx.user).await?;
+        self.tell_stopped(before, after, &alerts).await;
+        Ok(())
+    }
+
+    async fn tell_stopped(&self, before: &Setup, after: &Setup, alerts: &[SavedAlert]) {
+        let both = before.followers.iter().zip(&after.followers);
+        let is_new = |(before, after): &(&Follower, &Follower)| {
+            before != after && matches!(after.state, FollowerState::Paused { until: Some(_) })
+        };
+        for (follower, _) in both.filter(is_new) {
             let is_told = |row: &SavedAlert| {
                 row.alert.kind == AlertKind::DailyLoss
                     && row.alert.account.as_ref() == Some(&follower.account)
             };
             if !alerts.iter().any(is_told) {
-                self.ctx.raise(texts::daily_loss(setup, follower)).await;
+                self.ctx.raise(texts::daily_loss(before, follower)).await;
             }
         }
-        let store = &self.ctx.store;
-        store.change_setup(&self.ctx.user, setup, &after).await
     }
 }
 

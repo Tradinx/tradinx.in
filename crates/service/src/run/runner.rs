@@ -378,7 +378,7 @@ impl Runner {
 
     /// Like `ask`, but no longer than a request may wait. None after that: then it
     /// goes on without the caller.
-    async fn ask_in_time<T: Send + 'static>(
+    pub(super) async fn ask_in_time<T: Send + 'static>(
         &self,
         user: &str,
         request: impl FnOnce(oneshot::Sender<T>) -> Request,

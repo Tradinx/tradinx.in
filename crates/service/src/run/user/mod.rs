@@ -40,6 +40,7 @@ mod lead;
 mod lead_position;
 mod moment;
 mod owed;
+mod pausing;
 mod rows;
 mod state;
 mod sweep;
@@ -60,6 +61,7 @@ pub(super) enum Request {
     Delete(Deletion),
     ExitNow(ExitNow),
     Done(Finish),
+    ChangeState(ChangeState),
 }
 
 pub use begin::NotReady;
@@ -69,6 +71,8 @@ pub(super) use done::Finish;
 pub use done::{Done, DoneError, InDoubt, Says, Seen, Unfit};
 pub(super) use exit_now::ExitNow;
 pub use exit_now::{ExitAsked, ExitNowError};
+pub(super) use pausing::{Action, ChangeState};
+pub use pausing::{Resumed, StateError};
 pub(super) use state::{Source, UserLoop};
 pub(super) use taking_over::TakeLead;
 pub use taking_over::{TakeLeadError, TakenOver};

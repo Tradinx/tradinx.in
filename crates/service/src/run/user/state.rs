@@ -256,6 +256,7 @@ impl UserLoop {
             Request::Delete(request) => self.on_deletion(request).await,
             Request::ExitNow(request) => self.on_exit_now(request).await,
             Request::Done(request) => self.on_done(request).await,
+            Request::ChangeState(request) => self.on_change_state(request).await,
         }
     }
 

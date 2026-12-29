@@ -413,8 +413,8 @@ fn failed_by_hand(open: &str, why: &str, words: &Words) -> String {
 fn only_by_hand(open: &str, words: &Words) -> String {
     format!(
         "{open} are still open, and nothing {} by itself: the position of the lead has changed \
-         without a trade that could be copied, or an exit that you asked for has ended without \
-         them. {}",
+         without a trade that could be copied, copying had stopped, or an exit that you asked \
+         for has ended without them. {}",
         words.exits,
         words.choose()
     )

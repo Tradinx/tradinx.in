@@ -35,6 +35,7 @@ mod mongo;
 mod not_off;
 mod old_units;
 mod partly;
+mod pausing;
 mod reader;
 mod repeats;
 mod stops;
