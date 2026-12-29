@@ -11,7 +11,10 @@ services:
     depends_on:
       mongodb:
         condition: service_healthy
-    env_file: .env
+    # As it is written there: without `raw`, a $ in a value begins a variable.
+    env_file:
+      - path: .env
+        format: raw
     environment:
       TRADINX_MONGODB_URI: mongodb://mongodb:27017/?replicaSet=rs
       TRADINX_LISTEN: 0.0.0.0:8080
@@ -39,11 +42,16 @@ services:
       options:
         max-size: 10m
         max-file: "5"
+        # Copying never waits for the log. Lines are lost instead when Docker
+        # does not take them.
+        mode: non-blocking
 
   mongodb:
     # The tests run with the same version.
     image: mongo:7.0.48
     restart: unless-stopped
+    # Its log would hide what the start command says about the service.
+    attach: false
     stop_grace_period: 30s
     # A write that nobody ends, because the service has died, keeps a book locked
     # for this long.
