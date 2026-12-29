@@ -203,7 +203,7 @@ Most alerts close by themselves when the matter is settled. Some texts say that 
 
 ## 10. Stop
 
-**While a setup is off or TradinX is stopped, nothing is copied, exits included.** Close the positions in the followers first, or be ready to close them yourself.
+**While a setup is off or TradinX is stopped, nothing is copied, exits included.** Close the positions in the lead first and wait until the exits are copied. Or be ready to close the copied positions yourself, after you have turned the setup off.
 
 Turn off one setup:
 
@@ -213,7 +213,8 @@ docker compose exec tradinx tradinx setup off first
 
 When copied units are still open, it refuses and says which. You can close the position in the lead, and the exit is copied. Or you turn the setup off all the same and exit these units yourself. For that, add `--leave-open` to the command.
 
-- **Units whose exit has left are named apart. Do not exit them by hand yet.** That exit may have closed them already, or may still do so, also after you have looked at the position. If you exit them too, you trade units of your own. Wait for the alert that says what became of the exit: `tradinx alerts` shows it. While the setup is still on, look at `tradinx setups` again until the exit is no longer named there. An exit that has worked makes no alert then.
+- **As long as the setup is on, do not exit copied units by hand at all, also while TradinX is stopped.** TradinX exits them itself, and tries again when an exit was refused. After a start it also makes the exits that it has missed. Turn the setup off first, and then do what that answer says.
+- **Units whose exit has left are named apart. Do not exit them by hand yet.** That exit may have closed them already, or may still do so, also after you have looked at the position. If you exit them too, you trade units of your own. Turn the setup off, and then wait until an alert says what became of the exit, or until `tradinx setups` does not name the exit any more. Units that it names as open after that are yours to exit.
 - TradinX does not see what you exit by hand. Such units go on to count as open in `tradinx setups` until the setup is turned on again.
 - If you press Ctrl-C, only the command ends. The setup is still turned off. In the same way `setup apply` still saves the setup. `tradinx setups` shows how it stands.
 
