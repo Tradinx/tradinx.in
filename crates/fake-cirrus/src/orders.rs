@@ -43,9 +43,16 @@ pub fn accounts(world: &World, user: &str) -> Reply {
         .accounts
         .values()
         .filter(|(owner, _)| owner == user)
-        .map(|(_, account)| AccountRow {
+        .flat_map(|(_, account)| {
+            let second = account.second_broker.as_deref();
+            let second = second.map(|broker| (account, Some(broker)));
+            [(account, account.broker.as_deref())]
+                .into_iter()
+                .chain(second)
+        })
+        .map(|(account, broker)| AccountRow {
             account: &account.id,
-            broker: account.broker.as_deref(),
+            broker,
             broker_name: None,
             tag: None,
             multiplier: account.multiplier,

@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 use tradinx_cirrus::AccountView;
 use tradinx_core::{AccountId, Book, Setup, SetupState};
 
+use super::super::paper::is_paper;
 use super::super::Ctx;
 use super::begin::{has_every_order, read_lead, LeadRead, NotReady, ReadPositions};
 use super::state::{Report, UserLoop};
@@ -253,7 +254,6 @@ impl UserLoop {
         let accounts = read.accounts.as_deref();
         let accounts = accounts.ok_or(NotReady::OrdersNotRead)?;
         check_accounts(&setup, accounts, self.ctx.paper_only)?;
-        self.ctx.papers.learn(accounts);
         let old = store.book(&user, &setup.id).await?;
         if !request.user_knows && old.as_ref().is_some_and(holds_copied) {
             return Err(Not::Ever(TurnOnError::HoldsCopied));
@@ -300,7 +300,7 @@ fn check_accounts(setup: &Setup, accounts: &[AccountView], paper_only: bool) -> 
     for follower in setup.followers.iter().map(|row| &row.account) {
         let error = match view(follower) {
             None => TurnOnError::UnknownFollower(follower.clone()),
-            Some(view) if paper_only && !view.is_paper() => {
+            Some(_) if paper_only && !is_paper(accounts, follower) => {
                 TurnOnError::OnlyPaper(follower.clone())
             }
             Some(_) => continue,

@@ -60,6 +60,8 @@ pub struct Timings {
     pub market_wait: Duration,
     /// How long nobody asks again for a market after a failure.
     pub market_retry: Duration,
+    /// How long an entry waits to know who has a paper account.
+    pub papers_wait: Duration,
     /// How long an entry waits for the price that the lead has paid.
     pub price_wait: Duration,
     /// Between two looks at everything that is open.
@@ -88,6 +90,7 @@ impl Default for Timings {
             retry_wait: Duration::from_secs(1),
             market_wait: Duration::from_secs(1),
             market_retry: Duration::from_secs(5),
+            papers_wait: Duration::from_secs(3),
             price_wait: Duration::from_secs(10),
             look_every: Duration::from_secs(1),
             accounts_every: Duration::from_secs(30),

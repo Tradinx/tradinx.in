@@ -18,7 +18,7 @@ use super::super::hours::Market;
 use super::super::ids::client_tag;
 use super::super::login::Login;
 use super::super::market::{market_by_now, market_of};
-use super::super::paper::{learn_when_needed, may_enter};
+use super::super::paper::{ask_who_is_paper, may_enter, Since};
 use super::super::Ctx;
 use super::check::Checked;
 use super::request::Request;
@@ -74,18 +74,22 @@ pub(super) struct Sending<'a> {
     pub(super) ctx: &'a Ctx,
     pub(super) fill_id: &'a str,
     filled_at: Option<DateTime<Utc>>,
+    /// What was said earlier about who has a paper account does not count.
+    pub(super) heard: Since,
     /// The IDs of all entries of the fill, in their fixed order.
     all: Vec<String>,
 }
 
 impl<'a> Sending<'a> {
     async fn begin(ctx: &'a Ctx, fill_id: &'a str) -> Result<(Sending<'a>, Vec<Copy>), StoreError> {
+        let heard = ctx.papers.so_far();
         let fill = ctx.store.fill(&ctx.user, fill_id).await?;
         let saved = ctx.store.entries_of(&ctx.user, fill_id).await?;
         let sending = Sending {
             ctx,
             fill_id,
             filled_at: fill.and_then(|fill| fill.at),
+            heard,
             all: saved.iter().map(|copy| copy.id.clone()).collect(),
         };
         Ok((sending, saved))
@@ -123,27 +127,26 @@ impl<'a> Sending<'a> {
         wait: Duration,
     ) -> (Option<Prepared>, Vec<Copy>) {
         let (mut left, mut ended, mut wait) = (copies, Vec::new(), wait);
+        let mut since = self.heard;
         while let Some(first) = left.first() {
             let instrument = first.key.instrument.clone();
             let market = market_of(self.ctx, &instrument).await;
             if !wait.is_zero() {
-                let (in_time, late) = self.check_all(left, market.as_ref(), wait).await;
+                let (in_time, late) = self.check_all(left, market.as_ref(), wait, since).await;
                 ended.extend(late);
                 left = copies_of(&in_time);
                 if left.is_empty() {
                     break;
                 }
                 self.ctx.clock.pause(wait).await;
+                since = self.ctx.papers.so_far();
             }
             match login.token(self.ctx).await {
                 Ok(token) => {
-                    if !self.knows_papers(&left).await {
-                        wait = self.ctx.timings.retry_wait;
-                        continue;
-                    }
+                    ask_who_is_paper(self.ctx, since).await;
                     let market = market_by_now(self.ctx, &instrument, market).await;
                     let market = market.as_ref();
-                    let (ready, late) = self.check_all(left, market, Duration::ZERO).await;
+                    let (ready, late) = self.check_all(left, market, Duration::ZERO, since).await;
                     ended.extend(late);
                     let prepared = Prepared { token, ready };
                     return (Some(prepared).filter(|it| !it.ready.is_empty()), ended);
@@ -158,16 +161,6 @@ impl<'a> Sending<'a> {
         (None, ended)
     }
 
-    /// False when it must be known who has a paper account, and is not known now.
-    async fn knows_papers(&self, copies: &[Copy]) -> bool {
-        let accounts = copies.iter().map(|copy| &copy.follower).collect();
-        let learnt = learn_when_needed(self.ctx, &accounts).await;
-        let learnt = learnt.inspect_err(|error| {
-            tracing::warn!(fill = self.fill_id, %error, "the accounts were not read");
-        });
-        learnt.is_ok()
-    }
-
     /// Those that may be sent after `wait`, and those that were ended because
     /// they may not.
     async fn check_all(
@@ -175,8 +168,11 @@ impl<'a> Sending<'a> {
         copies: Vec<Copy>,
         market: Option<&Market>,
         wait: Duration,
+        since: Since,
     ) -> (Vec<Checked>, Vec<Copy>) {
-        let checks = copies.iter().map(|copy| self.check(copy, market, wait));
+        let checks = copies
+            .iter()
+            .map(|copy| self.check(copy, market, wait, since));
         divided(join_all(checks).await)
     }
 
@@ -185,6 +181,7 @@ impl<'a> Sending<'a> {
         copy: &Copy,
         market: Option<&Market>,
         wait: Duration,
+        since: Since,
     ) -> Result<Checked, Ended> {
         let checked = match Checked::read(self.ctx, copy, market).await {
             Ok(checked) => checked,
@@ -193,14 +190,19 @@ impl<'a> Sending<'a> {
                 return Err(Box::new(copy.clone()));
             }
         };
-        self.in_time(checked, wait).await
+        self.in_time(checked, wait, since).await
     }
 
     /// Reads the clock. Gives the ended copy when it may not be sent `wait` from
-    /// now.
-    pub(super) async fn in_time(&self, checked: Checked, wait: Duration) -> Result<Checked, Ended> {
+    /// now. Who has a paper account must have been said after `since`.
+    pub(super) async fn in_time(
+        &self,
+        checked: Checked,
+        wait: Duration,
+        since: Since,
+    ) -> Result<Checked, Ended> {
         // Who has a paper account can become known during a wait.
-        let is_kept_out = wait.is_zero() && !may_enter(self.ctx, &checked.copy.follower);
+        let is_kept_out = wait.is_zero() && !may_enter(self.ctx, &checked.copy.follower, since);
         let allowed = match is_kept_out {
             true => Err(SkipReason::OnlyPaper),
             false => checked.allows(self.filled_at, self.ctx.clock.now(), wait),

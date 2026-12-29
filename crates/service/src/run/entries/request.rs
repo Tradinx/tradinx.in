@@ -116,7 +116,7 @@ impl Sending<'_> {
         let ctx = self.ctx;
         // The save can have taken long too. After this the request leaves.
         let entries = request.entries.iter().cloned();
-        let checks = entries.map(|entry| self.in_time(entry, Duration::ZERO));
+        let checks = entries.map(|entry| self.in_time(entry, Duration::ZERO, self.heard));
         let (left, done) = divided(join_all(checks).await);
         let copies = copies_of(&left);
         if !done.is_empty() {
