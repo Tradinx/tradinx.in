@@ -60,6 +60,10 @@ export function copiedText({ units, lots, filledUnits }: Pick<Copy, 'units' | 'l
 /** Never 0, because no copy is there at once. */
 export const seconds = (ms: number): string => `${Math.max(0.1, ms / SECOND).toFixed(1)}s`
 
+/** "A, B and C" */
+export const listText = (names: string[]): string =>
+  names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join('')
+
 const inIndia = (options: Intl.DateTimeFormatOptions) =>
   new Intl.DateTimeFormat('en-GB', { timeZone: INDIA, hourCycle: 'h23', ...options })
 

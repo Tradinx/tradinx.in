@@ -30,6 +30,10 @@ export type Settings = {
   startError: ApiError | null
   /** "Exit now" and "Mark as done" end with this first. */
   alertError: 'doesNotFit' | 'changed' | null
+  /** What the account holds then. */
+  holds: number
+  /** Turning off finds an entry order that has left already. */
+  entryMayFill: boolean
 }
 
 const PAGE = 100
@@ -39,7 +43,7 @@ export class World {
   readonly now: () => number
   /** Every request that has arrived, for tests. */
   requests: Request[] = []
-  settings: Settings = { workMs: 1500, fillMs: 1200, startError: null, alertError: null }
+  settings: Settings = { workMs: 1500, fillMs: 1200, startError: null, alertError: null, holds: 60, entryMayFill: false }
   #state: State
   #dues: { at: number; change: (state: State) => Partial<State> }[] = []
 
@@ -109,7 +113,7 @@ export class World {
     const route = `${method} ${[area, id && '*', act, account && '*', accountAct].filter(Boolean).join('/')}`
     const answers: Record<string, () => Result> = {
       'POST auth/*': () => ({ answer: answer(204, null), change: { isLoggedIn: false } }),
-      'GET me': () => ok({ email: null, paperOnly: this.#state.paperOnly, isCopying: this.#state.isCopying }),
+      'GET me': () => ok({ email: null, paperOnly: this.#state.paperOnly, isCopying: this.#state.isCopying, brokersUrl: 'https://cirrus.example/brokers' }),
       'GET accounts': () => ok(this.#state.accounts),
       'GET setups': () => ok(this.#state.setups.map(setupAnswer)),
       'GET setups/*': () => this.#detail(id),
@@ -147,7 +151,7 @@ export class World {
 
   /** Null when the user has seen what is true now. */
   #refuseAlert(id: string, body: unknown): Result | null {
-    const { seen, numbersSeen } = body as { seen: string; numbersSeen: boolean }
+    const { seen, numbersSeen } = body as { seen: string; numbersSeen: string | null }
     const alert = this.#state.alerts.find((row) => row.id === id)
     if (!alert) return refuse(404, 'notFound', 'This alert is closed already.')
     if (this.settings.alertError === 'changed') {
@@ -157,16 +161,17 @@ export class World {
       return { answer: answer(409, { error }), change: { alerts: this.#state.alerts.map((row) => (row.id === id ? next : row)) } }
     }
     if (seen !== alert.seen) return refuse(409, 'changed', 'This alert has changed. Read it again.', { alert })
-    if (this.settings.alertError === 'doesNotFit' && !numbersSeen) {
+    if (this.settings.alertError === 'doesNotFit' && numbersSeen !== `holds ${this.settings.holds}`) {
       const units = [openUnits('upstox', { id: 'NFO:45003', name: 'BANKNIFTY 29 Dec 59500 CE', lot: 30 }, 2)]
-      return refuse(409, 'doesNotFit', 'The account holds 60 units, but without these units it should hold 30.', { units })
+      return refuse(409, 'doesNotFit', `The account holds ${this.settings.holds} units, but without these units it should hold 30.`, { units, numbers: `holds ${this.settings.holds}` })
     }
     return null
   }
 
   #disconnect(body: unknown): Result {
-    const open = this.#state.setups.flatMap((row) => row.followers.flatMap((one) => one.open))
-    if (open.length > 0 && !(body as { leaveOpen: boolean }).leaveOpen) return holdsCopied(open)
+    const open = this.#state.setups.flatMap((row) => row.followers.flatMap((one) => one.open ?? []))
+    const isKnown = this.#state.setups.every((row) => row.followers.every((one) => one.open !== null))
+    if ((!isKnown || open.length > 0) && !(body as { leaveOpen: boolean }).leaveOpen) return holdsCopied(open)
     return { answer: answer(200, {}), change: { isLoggedIn: false } }
   }
 }
@@ -177,9 +182,9 @@ const ok = (body: unknown): Result => ({ answer: answer(200, body) })
 function withFill(setup: SetupDetail): SetupDetail {
   const { instrument } = NEXT_FILL
   const followers = setup.followers.map((row) => ({
-    ...row, pnlToday: null, open: [...row.open, openUnits(row.account, instrument, 1)],
+    ...row, pnlToday: null, open: [...(row.open ?? []), openUnits(row.account, instrument, 1)],
   }))
-  return { ...setup, followers, leadOpen: [...setup.leadOpen, openUnits(setup.lead ?? '', instrument, 1)] }
+  return { ...setup, followers, leadOpen: [...(setup.leadOpen ?? []), openUnits(setup.lead ?? '', instrument, 1)] }
 }
 
 function page(copies: Copy[], query: URLSearchParams, today: string): { rows: Copy[]; next: string | null } {

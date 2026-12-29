@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { Copy } from '../api/types.ts'
-import { clock, copiedText, price } from '../format.ts'
+import { clock, copiedText, price, unitsText } from '../format.ts'
 import { nameOf, useShared } from '../shared.ts'
 import { copyTag, copyWhy, sideText } from '../words.ts'
 import { Tag } from './basics.tsx'
@@ -30,13 +30,15 @@ export function Feed({ copies }: { copies: Copy[] }) {
   )
 }
 
+const leadSize = ({ leadUnits, leadLots }: Copy): string => (leadUnits === null ? '' : unitsText({ units: leadUnits, lots: leadLots }))
+
 function FeedItem({ fill, isNew }: { fill: Copy[]; isNew: boolean }) {
   const first = firstOf(fill)
   if (!first) return null
   return (
     <li className={isNew ? 'new' : undefined}>
       <div className="fill">
-        <span className="num">{clock(first.at)}</span><b>{sideText(first.side)}</b><span>{first.name}</span>
+        <span className="num">{clock(first.at)}</span><b>{[sideText(first.side), leadSize(first)].filter(Boolean).join(' ')}</b><span>{first.name}</span>
         <span className="num">{first.leadPrice === null ? 'Price of the lead not known' : `at ${price(first.leadPrice)}`}</span>
       </div>
       <ul>{fill.map((copy) => <FeedCopy key={copy.id} copy={copy} />)}</ul>

@@ -3,7 +3,7 @@ import type { ApiFailure } from '../api/client.ts'
 import type { OpenUnits } from '../api/types.ts'
 import { type Action, type Outcome, useAction } from '../api/useAction.ts'
 import { Dialog } from './Dialog.tsx'
-import { isSame, UnitList } from './units.tsx'
+import { isSame, mayBeOpen, type Open, OpenList } from './units.tsx'
 
 type ButtonsProps = { yes: string; isDanger?: boolean | undefined; action: Action; onYes: () => void; onClose: () => void }
 
@@ -55,7 +55,7 @@ type OpenQuestionProps<T> = {
   isDanger?: boolean
   children: ReactNode
   /** What the page shows as open. It goes on while the question is there. */
-  open: OpenUnits[]
+  open: Open
   /** What TradinX has named already, when it was asked before. */
   named?: OpenUnits[] | null
   /** What becomes of the open units, before their names. */
@@ -67,23 +67,25 @@ type OpenQuestionProps<T> = {
 
 type Asked = {
   /** What the user is asked about now. */
-  units: OpenUnits[]
+  about: Open
   /** What the page showed when the user was asked. */
-  known: OpenUnits[]
+  known: Open
   /** True when TradinX itself said that something is open. */
   isHeld: boolean
   isNew: boolean
 }
 
+const heldOpen = (units: OpenUnits[]): Open => ({ units, notKnownIn: [] })
+
 /** Names what is open and asks about exactly that. When it changes meanwhile, it asks again. */
 export function OpenQuestion<T>({ title, yes, isDanger, children, open, named = null, about, send, onDone, onClose }: OpenQuestionProps<T>) {
-  const [asked, setAsked] = useState<Asked>(() => ({ units: named ?? open, known: open, isHeld: named !== null, isNew: false }))
+  const [asked, setAsked] = useState<Asked>(() => ({ about: named ? heldOpen(named) : open, known: open, isHeld: named !== null, isNew: false }))
   const action = useAction()
-  const hasOpen = asked.isHeld || asked.units.length > 0
+  const hasOpen = asked.isHeld || mayBeOpen(asked.about)
 
   const onYes = async () => {
     if (!isSame(asked.known, open)) {
-      setAsked({ units: open, known: open, isHeld: false, isNew: true })
+      setAsked({ about: open, known: open, isHeld: false, isNew: true })
       return
     }
     const outcome: Outcome<T> | null = await action.run(() => send(hasOpen))
@@ -95,7 +97,7 @@ export function OpenQuestion<T>({ title, yes, isDanger, children, open, named = 
     const units = heldBack(outcome.failure)
     if (units === null) return
     action.forget()
-    setAsked({ units, known: open, isHeld: true, isNew: true })
+    setAsked({ about: heldOpen(units), known: open, isHeld: true, isNew: true })
   }
 
   return (
@@ -103,9 +105,9 @@ export function OpenQuestion<T>({ title, yes, isDanger, children, open, named = 
       buttons={<Buttons yes={yes} isDanger={isDanger} action={action} onYes={onYes} onClose={onClose} />}>
       {children}
       {asked.isNew && <p className="notice bad" role="alert"><b>What is open has changed.</b> Check it again before you go on.</p>}
-      {hasOpen && <p>{about}</p>}
-      {asked.isHeld && asked.units.length === 0 && <p><b>Which units these are is not known.</b> Check your broker’s app.</p>}
-      <UnitList units={asked.units} />
+      {asked.about.units.length > 0 && <p>{about}</p>}
+      {asked.isHeld && !mayBeOpen(asked.about) && <p><b>Which units these are is not known.</b> Check your broker’s app.</p>}
+      <OpenList open={asked.about} />
       <Problem failure={action.failure} />
     </Dialog>
   )

@@ -1,11 +1,11 @@
 import { expect, test } from 'vitest'
 import type { Copy, OpenUnits } from './api/types.ts'
 import {
-  ageText, clock, copiedText, dayText, indiaDay, openText, price, rupees, seconds, signedPrice, since, unitsText,
+  ageText, clock, copiedText, dayText, indiaDay, listText, openText, price, rupees, seconds, signedPrice, since, unitsText,
 } from './format.ts'
 
 const open = (units: number, lots: string | null): OpenUnits => ({
-  account: 'a', instrument: 'NFO:1', name: 'NIFTY 29 Dec 26200 CE', units, lots, isSold: false,
+  account: 'a', product: 'intraday', instrument: 'NFO:1', name: 'NIFTY 29 Dec 26200 CE', units, lots, isSold: false,
 })
 
 test('money has a sign, whole rupees and Indian groups', () => {
@@ -60,4 +60,9 @@ test('delays and ages', () => {
   expect(ageText(40_000)).toBe('40 seconds ago')
   expect(ageText(61_000)).toBe('1 minute ago')
   expect(ageText(7_300_000)).toBe('2 hours ago')
+})
+
+test('names in a row', () => {
+  expect(listText(['A'])).toBe('A')
+  expect(listText(['A', 'B', 'C'])).toBe('A, B and C')
 })

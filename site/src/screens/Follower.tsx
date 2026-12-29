@@ -7,7 +7,7 @@ import { useLive } from '../api/useLive.ts'
 import { areRulesOk, followerDraft, followerInput, inputOf, isSizeOk } from '../draft.ts'
 import { ALWAYS_MS } from '../pace.ts'
 import { NotThere } from '../parts/basics.tsx'
-import { ChangedElsewhere, useChangedElsewhere } from '../parts/changed.tsx'
+import { ChangedElsewhere, isChangedElsewhere, useVersion } from '../parts/changed.tsx'
 import { RuleFields, SizeFields, SizePreview } from '../parts/fields.tsx'
 import { Loaded, OldValues } from '../parts/live.tsx'
 import { Page } from '../parts/Page.tsx'
@@ -33,7 +33,7 @@ export function Follower({ id, account }: { id: string; account: string }) {
               <p className="crumb"><Link to={PATHS.overview}>Overview</Link> / <Link to={PATHS.setup(id)}>{setup.name}</Link> / {name}</p>
               <div className="head"><h1>{name}</h1></div>
               <OldValues lives={[live]} />
-              <FollowerForm key={round} setup={setup} follower={follower} name={name} onReload={() => setRound(round + 1)} />
+              <FollowerForm key={round} setup={setup} follower={follower} name={name} refresh={live.refresh} onReload={() => setRound(round + 1)} />
             </>
           )
         }}
@@ -42,22 +42,25 @@ export function Follower({ id, account }: { id: string; account: string }) {
   )
 }
 
-type FormProps = { setup: SetupDetail; follower: FollowerRow; name: string; onReload: () => void }
+type FormProps = { setup: SetupDetail; follower: FollowerRow; name: string; refresh: () => void; onReload: () => void }
 
-function FollowerForm({ setup, follower, name, onReload }: FormProps) {
+function FollowerForm({ setup, follower, name, refresh, onReload }: FormProps) {
   const { say } = useShared()
   const action = useAction()
   const input = inputOf(setup)
-  const own = input.followers.find((row) => row.account === follower.account)
   const [draft, setDraft] = useState(() => followerDraft(follower))
-  const isChanged = useChangedElsewhere(own)
+  const { version, isChanged, isHere } = useVersion(setup, action.failure)
   const isOk = isSizeOk(draft.size) && areRulesOk(draft.rules)
 
-  /** The other followers go back as they are now. */
+  /** The other followers go back as they are. With another version nothing is saved. */
   const save = async () => {
     const followers = input.followers.map((row) => (row.account === follower.account ? followerInput(draft) : row))
-    const outcome = await action.run(() => send('PUT', `/setups/${encodeURIComponent(setup.id)}`, { ...input, followers }))
-    if (!outcome || outcome.failure) return
+    const outcome = await action.run(() => send('PUT', `/setups/${encodeURIComponent(setup.id)}`, { ...input, followers, version }))
+    if (!outcome) return
+    if (outcome.failure) {
+      refresh()
+      return
+    }
     say(`${name} saved`)
     go(PATHS.setup(setup.id))
   }
@@ -72,8 +75,8 @@ function FollowerForm({ setup, follower, name, onReload }: FormProps) {
       <section className="panel"><h2>Limits</h2><RuleFields value={draft.rules} onChange={(rules) => setDraft({ ...draft, rules })} /></section>
       <section className="panel">
         <p>Changes count from the next entry. What is already copied stays, and its exits are copied as before.</p>
-        {isChanged && !action.isBusy && <ChangedElsewhere what="This account" onReload={onReload} />}
-        <Problem failure={action.failure} />
+        {isChanged && !action.isBusy && <ChangedElsewhere isHere={isHere} onReload={onReload} />}
+        {!isChangedElsewhere(action.failure) && <Problem failure={action.failure} />}
         <div className="row end">
           <Link className="btn" to={PATHS.setup(setup.id)}>Cancel</Link>
           <button type="button" className="btn solid" disabled={!isOk || isChanged || action.isBusy} onClick={save}>Save</button>

@@ -12,7 +12,7 @@ import { Loaded, OldValues } from '../parts/live.tsx'
 import { Page } from '../parts/Page.tsx'
 import { OpenQuestion, Problem } from '../parts/questions.tsx'
 import { FeedTag } from '../parts/steps.tsx'
-import { openOf } from '../parts/units.tsx'
+import { openIn } from '../parts/units.tsx'
 import { go, PATHS } from '../route.tsx'
 import { useShared } from '../shared.ts'
 import { dropDraft, readLimits, writeLimits } from '../stored.ts'
@@ -89,7 +89,7 @@ function Login() {
       </div>
       <Problem failure={action.failure} />
       {isAsking && (
-        <OpenQuestion title="Disconnect from Cirrus?" yes="Disconnect" isDanger open={(setups.value ?? []).flatMap(openOf)}
+        <OpenQuestion title="Disconnect from Cirrus?" yes="Disconnect" isDanger open={openIn((setups.value ?? []).flatMap((row) => row.followers))}
           about="Open now, and nothing closes them by itself then:"
           send={(leaveOpen) => send('POST', '/disconnect', { leaveOpen })}
           onDone={() => leave('?login=disconnected')} onClose={() => setIsAsking(false)}>

@@ -1,13 +1,15 @@
 /** What the made-up API does with setups and their followers. */
 
-import type { Follower, FollowerInput, OpenUnits, Setup, SetupDetail, SetupInput } from '../src/api/types.ts'
+import type { Follower, FollowerInput, OpenUnits, Setup, SetupDetail, SetupChange, SetupInput } from '../src/api/types.ts'
 import { follower } from './data.ts'
 import type { State } from './scenes.ts'
 import { answer, type Context, holdsCopied, refuse, type Result } from './world.ts'
 
-const openOf = (setup: Setup): OpenUnits[] => setup.followers.flatMap((row) => row.open)
+const openOf = (setup: Setup): OpenUnits[] => setup.followers.flatMap((row) => row.open ?? [])
+const isKnown = (setup: Setup): boolean => setup.followers.every((row) => row.open !== null)
+const holdsAny = (setup: Setup): boolean => !isKnown(setup) || openOf(setup).length > 0
 
-export function setupAnswer({ leadPnl: _pnl, leadOpen: _open, feed: _feed, pricesAt: _at, copies: _copies, ...setup }: SetupDetail): Setup {
+export function setupAnswer({ leadPnl: _pnl, leadOpen: _open, feed: _feed, copies: _copies, ...setup }: SetupDetail): Setup {
   return setup
 }
 
@@ -32,8 +34,8 @@ const withUse = (state: State, setups: SetupDetail[]): Partial<State> => ({
 const newFollower = (input: FollowerInput): Follower => ({ ...follower(input.account, input.size, null, []), ...input })
 
 const newSetup = (id: string, input: SetupInput): SetupDetail => ({
-  id, name: input.name, state: 'off', lead: input.lead, followers: input.followers.map(newFollower), start: null, notLoggedIn: [],
-  leadPnl: null, leadOpen: [], feed: 'away', pricesAt: null, copies: [],
+  id, name: input.name, state: 'off', lead: input.lead, followers: input.followers.map(newFollower), start: null, notLoggedIn: [], version: '1',
+  leadPnl: null, leadOpen: null, feed: 'away', pricesAt: null, copies: [],
 })
 
 export function saveSetup({ state }: Context, id: string | null, body: unknown): Result {
@@ -49,10 +51,11 @@ export function saveSetup({ state }: Context, id: string | null, body: unknown):
   const old = state.setups.find((row) => row.id === id)
   if (!old) return refuse(404, 'notFound', 'There is no such setup.')
   if (old.lead !== input.lead) return refuse(409, 'otherLead', 'The lead of a setup cannot change.')
+  if ((body as SetupChange).version !== old.version) return refuse(409, 'changed', 'This setup was changed meanwhile.')
   const lost = openOf(old).filter((row) => !ids.includes(row.account))
   if (lost.length > 0) return holdsCopied(lost)
   const followers = input.followers.map((row) => ({ ...(old.followers.find((one) => one.account === row.account) ?? newFollower(row)), ...row }))
-  const next = { ...old, name: input.name, followers }
+  const next = { ...old, name: input.name, followers, version: String(Number(old.version) + 1) }
   return { answer: answer(200, setupAnswer(next)), change: withUse(state, state.setups.map((row) => (row.id === id ? next : row))) }
 }
 
@@ -61,7 +64,7 @@ export function deleteSetup({ state }: Context, id: string, body: unknown): Resu
   if (!setup) return refuse(404, 'notFound', 'There is no such setup.')
   if (setup.state !== 'off') return refuse(409, 'notOff', 'Turn the setup off first.')
   const open = openOf(setup)
-  if (open.length > 0 && !leavesOpen(body)) return holdsCopied(open)
+  if (holdsAny(setup) && !leavesOpen(body)) return holdsCopied(open)
   const lossNotKept = [...new Set(open.map((row) => row.account))]
   return { answer: answer(200, { lossNotKept }), change: withUse(state, state.setups.filter((row) => row.id !== id)) }
 }
@@ -80,9 +83,9 @@ export function onSetup(context: Context, id: string, act: string, body: unknown
     case 'on': return turnOn(context, setup, body)
     case 'off': {
       const open = openOf(setup)
-      if (open.length > 0 && !leavesOpen(body)) return holdsCopied(open)
+      if (holdsAny(setup) && !leavesOpen(body)) return holdsCopied(open)
       const result = changed(context, id, (row) => ({ ...row, state: 'off', start: null, feed: 'away' }))
-      return { ...result, answer: answer(200, { leftOpen: open, exitMayBeOut: false }) }
+      return { ...result, answer: answer(200, { leftOpen: isKnown(setup) ? open : null, exitMayBeOut: false, entryMayFill: context.settings.entryMayFill }) }
     }
     case 'pause': return changed(context, id, (row) => ({ ...row, state: 'paused' }))
     case 'resume': return changed(context, id, (row) => ({ ...row, state: 'on' }))
@@ -94,7 +97,7 @@ function turnOn(context: Context, setup: SetupDetail, body: unknown): Result {
   if (setup.state !== 'off') return refuse(409, 'alreadyOn', 'This setup is on already.')
   if (setup.start?.state === 'underWay') return { answer: answer(202, {}) }
   const open = openOf(setup)
-  if (open.length > 0 && !leavesOpen(body)) return holdsCopied(open)
+  if (holdsAny(setup) && !leavesOpen(body)) return holdsCopied(open)
   const { startError, workMs } = context.settings
   context.later(workMs, (state) => change(state, setup.id, (row) => (startError
     ? { ...row, start: { state: 'failed', error: startError } }

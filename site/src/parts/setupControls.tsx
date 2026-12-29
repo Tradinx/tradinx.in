@@ -4,7 +4,7 @@ import type { Deleted, OpenUnits, Setup, TurnedOff } from '../api/types.ts'
 import { useAction } from '../api/useAction.ts'
 import { useShared } from '../shared.ts'
 import { heldBack, OpenQuestion, Problem } from './questions.tsx'
-import { openOf, UnitList } from './units.tsx'
+import { mayBeOpen, openIn, UnitList } from './units.tsx'
 
 type Asking = { about: 'on' | 'off' | 'delete'; named: OpenUnits[] | null }
 
@@ -42,7 +42,7 @@ export function useSetupControls(setup: Setup, { onChanged, onTurnedOff, onDelet
   const [asking, setAsking] = useState<Asking | null>(null)
   useStartedNote(setup)
   const path = `/setups/${encodeURIComponent(setup.id)}`
-  const open = openOf(setup)
+  const open = openIn(setup.followers)
 
   const change = async (act: 'pause' | 'resume', text: string) => {
     const outcome = await action.run(() => send('POST', `${path}/${act}`))
@@ -50,7 +50,7 @@ export function useSetupControls(setup: Setup, { onChanged, onTurnedOff, onDelet
     onChanged()
   }
   const turnOn = async () => {
-    if (open.length > 0) {
+    if (mayBeOpen(open)) {
       setAsking({ about: 'on', named: null })
       return
     }
@@ -88,7 +88,7 @@ export function useSetupControls(setup: Setup, { onChanged, onTurnedOff, onDelet
   const close = () => setAsking(null)
   const questions: Record<Asking['about'], (named: OpenUnits[] | null) => ReactNode> = {
     on: (named) => (
-      <OpenQuestion title="Copied trades are still open" yes="Turn on anyway" open={open} named={named}
+      <OpenQuestion title={named || open.units.length > 0 ? 'Copied trades are still open' : 'Copied trades may still be open'} yes="Turn on anyway" open={open} named={named}
         about="Still open, copied before:"
         send={(leaveOpen) => send('POST', `${path}/on`, { leaveOpen })} onDone={() => finish()} onClose={close}>
         <p>If you turn this on, TradinX starts anew and will not exit these units. You would have to close them yourself.</p>

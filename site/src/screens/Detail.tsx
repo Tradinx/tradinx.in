@@ -3,7 +3,6 @@ import { get } from '../api/client.ts'
 import { NOT_FOUND } from '../api/session.ts'
 import type { Alert, SetupDetail, SetupState, TurnedOff } from '../api/types.ts'
 import { useLive } from '../api/useLive.ts'
-import { openText } from '../format.ts'
 import { ALWAYS_MS, LIVE_MS } from '../pace.ts'
 import { Alerts } from '../parts/Alerts.tsx'
 import { Blank, NotThere, Pnl, PricesAt, Stat, Tag } from '../parts/basics.tsx'
@@ -12,7 +11,7 @@ import { FollowerCard } from '../parts/FollowerCard.tsx'
 import { Loaded, OldValues } from '../parts/live.tsx'
 import { Page } from '../parts/Page.tsx'
 import { useSetupControls } from '../parts/setupControls.tsx'
-import { UnitList } from '../parts/units.tsx'
+import { openSum, UnitList } from '../parts/units.tsx'
 import { Link, PATHS, usePlace } from '../route.tsx'
 import { fullName, useShared } from '../shared.ts'
 import { NOT_KNOWN, setupTag } from '../words.ts'
@@ -78,12 +77,14 @@ const Unreadable = () => (
   <Blank title="This setup cannot be read">What is open in it is not known. Check your broker’s app.</Blank>
 )
 
-function OffNote({ result: { leftOpen, exitMayBeOut }, onClose }: { result: TurnedOff; onClose: () => void }) {
+function OffNote({ result: { leftOpen, exitMayBeOut, entryMayFill }, onClose }: { result: TurnedOff; onClose: () => void }) {
   return (
     <div className="notice" role="status">
       <div>
         <b>This setup is off.</b>
-        {leftOpen.length > 0 && <><p>These units stay open, and nothing closes them by itself:</p><UnitList units={leftOpen} /></>}
+        {leftOpen === null && <p>What is still open is not known. Nothing closes it by itself. Check your broker’s app.</p>}
+        {leftOpen !== null && leftOpen.length > 0 && <><p>These units stay open, and nothing closes them by itself:</p><UnitList units={leftOpen} /></>}
+        {entryMayFill && <p>An entry order has already left and can still fill. What it opens stays open, and nothing closes it by itself. Look in your broker’s app.</p>}
         {exitMayBeOut && <p>An exit has already left and can still fill. Look at the position in your broker’s app before you exit anything yourself.</p>}
       </div>
       <button type="button" className="btn" onClick={onClose}>Close</button>
@@ -109,8 +110,6 @@ function Lead({ setup }: { setup: SetupDetail }) {
   const { accounts } = useShared()
   const isConnected = setup.feed === 'connected'
   const isOff = setup.state === 'off' || setup.state === 'beingTurnedOff'
-  // Without a connection, an empty list only means that nothing was heard.
-  const isOpenKnown = isConnected || setup.leadOpen.length > 0
   return (
     <section className="lead" aria-label="Lead">
       <small>Lead</small>
@@ -122,7 +121,7 @@ function Lead({ setup }: { setup: SetupDetail }) {
       </p>
       <dl>
         <Stat label="Net P&L"><Pnl amount={setup.leadPnl} /></Stat>
-        <Stat label="Open">{isOpenKnown ? openText(setup.leadOpen) : NOT_KNOWN}</Stat>
+        <Stat label="Open">{openSum(setup.leadOpen)}</Stat>
       </dl>
     </section>
   )

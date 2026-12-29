@@ -42,6 +42,20 @@ for (const [name, path, scene, heading] of SCREENS) {
   })
 }
 
+for (const path of ['/overview', '/history']) {
+  test(`every part of a copy can be seen without scrolling sideways on ${path}`, async ({ page, site }) => {
+    await site.order({ scene: 'normal' })
+    await page.goto(path)
+    const width = page.viewportSize()?.width ?? 0
+    const row = page.getByRole('row').nth(1)
+    for (const text of ['11:42:09', '1190', 'BANKNIFTY 29 Dec 59500 CE', 'Partly copied', '402.95', '+0.45', '0.6s']) {
+      const box = await row.getByText(text, { exact: false }).last().boundingBox()
+      expect(box, text).not.toBeNull()
+      expect((box?.x ?? 0) + (box?.width ?? 0), text).toBeLessThanOrEqual(width)
+    }
+  })
+}
+
 test('loading', async ({ page, site }) => {
   await site.order({ scene: 'slow' })
   await page.goto('/overview')

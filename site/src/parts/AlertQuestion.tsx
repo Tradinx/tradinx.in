@@ -24,7 +24,7 @@ type Shown = {
   /** The version that the user reads now. */
   alert: Alert
   /** What the service said against it, with its numbers. */
-  misfit: { text: string; units: OpenUnits[] } | null
+  misfit: { text: string; units: OpenUnits[]; numbers: string | null; isAgain: boolean } | null
   isNew: boolean
 }
 
@@ -34,7 +34,7 @@ export function AlertQuestion({ alert, act, title, yes, yesAnyway, about, onDone
   const action = useAction()
 
   const onYes = async () => {
-    const body = { seen: shown.alert.seen, numbersSeen: shown.misfit !== null }
+    const body = { seen: shown.alert.seen, numbersSeen: shown.misfit?.numbers ?? null }
     const outcome = await action.run(() => send('POST', `/alerts/${encodeURIComponent(alert.id)}/${act}`, body))
     if (outcome === null) return
     if (!outcome.failure) {
@@ -49,7 +49,8 @@ export function AlertQuestion({ alert, act, title, yes, yesAnyway, about, onDone
     }
     if (error.reason === 'doesNotFit') {
       action.forget()
-      setShown({ ...shown, misfit: { text: error.text, units: error.units ?? [] }, isNew: false })
+      const misfit = { text: error.text, units: error.units ?? [], numbers: error.numbers ?? null, isAgain: shown.misfit !== null }
+      setShown({ ...shown, misfit, isNew: false })
     }
   }
 
@@ -59,7 +60,7 @@ export function AlertQuestion({ alert, act, title, yes, yesAnyway, about, onDone
       buttons={<Buttons yes={misfit ? yesAnyway : yes} action={action} onYes={onYes} onClose={onClose} />}>
       {isNew && <p className="notice bad" role="alert"><b>This alert has changed.</b> Read it again before you go on.</p>}
       <p><b>{shown.alert.title}.</b> {shown.alert.text}</p>
-      {misfit && <div className="notice bad" role="alert"><div><b>This does not fit.</b> {misfit.text}<UnitList units={misfit.units} /></div></div>}
+      {misfit && <div className="notice bad" role="alert"><div><b>{misfit.isAgain ? 'The numbers have changed.' : 'This does not fit.'}</b> {misfit.text}<UnitList units={misfit.units} /></div></div>}
       <p>{about(shown.alert, misfit !== null)}</p>
       <Problem failure={action.failure} />
     </Dialog>

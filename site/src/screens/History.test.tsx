@@ -32,6 +32,12 @@ test('a filter without a match does not say that nothing was copied', async () =
   await screen.findByText('No orders match. Try another account or result.')
 })
 
+test('each cell says what it is, also where the table is shown as blocks', async () => {
+  openPage('/history')
+  const cells = within((await rows())[0]!).getAllByRole('cell')
+  expect(cells.map((cell) => cell.dataset.label)).toEqual(['Time', 'Account', 'Order', 'Result', 'Price', 'From lead', 'Delay'])
+})
+
 test('more than one page', async () => {
   const { user } = openPage('/history', 'normal', (world) => world.set({
     copies: Array.from({ length: 130 }, (_, i) => ({ ...world.state.copies[3]!, id: `c${i}` })),

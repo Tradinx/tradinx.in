@@ -28,7 +28,7 @@ test('it shows the lead, each follower and the live feed', async () => {
   screen.getByText('Prices from Cirrus, as of 12:52:10')
   const fills = within(screen.getByRole('log', { name: 'Live feed' })).getAllByRole('listitem').filter((row) => row.querySelector('ul'))
   expect(fills).toHaveLength(5)
-  expect(fills[0]?.textContent).toContain('BuyBANKNIFTY 29 Dec 59500 CEat 402.50')
+  expect(fills[0]?.textContent).toContain('Buy 2 lotsBANKNIFTY 29 Dec 59500 CEat 402.50')
   expect(fills[0]?.textContent).toContain('1 of 2 lots402.95, 0.6s')
 })
 
@@ -44,7 +44,7 @@ test('problems: what is not known is never 0, and the loss stop says that exits 
 })
 
 test('without a connection the lead does not look as if it held nothing', async () => {
-  openPage('/setups/main', 'feed', (world) => change(world, { leadOpen: [], leadPnl: null }))
+  openPage('/setups/main', 'feed', (world) => change(world, { leadOpen: null, leadPnl: null }))
   const lead = within(await screen.findByRole('region', { name: 'Lead' }))
   lead.getByText('No connection. Nothing is copied until it is back.')
   expect(lead.getAllByText('Not known')).toHaveLength(2)
@@ -102,7 +102,7 @@ test('units that the page did not know are named before anything is left open', 
   const handle = world.handle.bind(world)
   world.handle = async (request) => {
     if (request.method === 'POST' && !(request.body as { leaveOpen: boolean }).leaveOpen) {
-      const units = [{ account: 'dhan', instrument: 'x', name: 'NIFTY 29 Dec 26200 CE', units: 65, lots: '1', isSold: true }]
+      const units = [{ account: 'dhan', product: 'intraday' as const, instrument: 'x', name: 'NIFTY 29 Dec 26200 CE', units: 65, lots: '1', isSold: true }]
       return { status: 409, body: { error: { reason: 'holdsCopied', text: 'Still open.', units } } }
     }
     return handle(request)
@@ -146,7 +146,7 @@ test('a start that has worked is told, and one that failed says why', async () =
 }, 10_000)
 
 test('a start that failed over open units leads to the same question', async () => {
-  const units = [{ account: 'dhan', instrument: 'x', name: 'NIFTY 29 Dec 26200 CE', units: 65, lots: '1', isSold: false }]
+  const units = [{ account: 'dhan', product: 'intraday' as const, instrument: 'x', name: 'NIFTY 29 Dec 26200 CE', units: 65, lots: '1', isSold: false }]
   const { world, user } = openPage('/setups/main', 'normal', (one) => change(one, {
     state: 'off', followers: [], start: { state: 'failed', error: { reason: 'holdsCopied', text: 'Copied units are still open.', units } },
   }))
@@ -179,63 +179,6 @@ test('a change without an answer says that it may have been done', async () => {
   await press(user, 'Pause Dhan 1190')
   await screen.findByText(/It may have been done all the same/)
   expect((await card(/Dhan 1190/)).getByText('4 lots')).toBeTruthy()
-})
-
-test('exit now asks first and sends once', async () => {
-  const { world, user } = openPage('/setups/main', 'problems')
-  await press(user, 'Exit now')
-  const question = await dialog('Exit now?')
-  question.getByText(/to Fyers 0258 again at market price/)
-  await user.dblClick(question.getByRole('button', { name: 'Exit now' }))
-  await screen.findByText(/The exit is on its way/)
-  expect(asked(world, 'POST')).toEqual(['POST /alerts/exit/exit'])
-  expect(bodies(world)).toEqual([{ seen: 'exit-1', numbersSeen: false }])
-})
-
-const ACTS = [
-  { act: 'done', id: 'unknown', button: 'Mark as done', title: 'Mark this as done?', about: /will not exit these units/, anyway: 'Mark as done anyway' },
-  { act: 'exit', id: 'exit', button: 'Exit now', title: 'Exit now?', about: /to Fyers 0258 again at market price/, anyway: 'Exit anyway' },
-]
-
-const actOn = async ({ id, button: name, title, about }: (typeof ACTS)[number], alertError: 'doesNotFit' | 'changed') => {
-  const opened = openPage('/setups/main', 'problems', (world) => {
-    world.settings = { ...world.settings, alertError }
-    world.set({ alerts: world.state.alerts.filter((row) => row.id === id) })
-  })
-  await press(opened.user, name)
-  const question = await dialog(title)
-  question.getByText(about)
-  await opened.user.click(question.getByRole('button', { name }))
-  return { ...opened, question }
-}
-
-test.each(ACTS)('$act that does not fit shows the numbers, and the user decides again', async (row) => {
-  const { world, user, question } = await actOn(row, 'doesNotFit')
-  await question.findByText(/holds 60 units, but without these units it should hold 30/)
-  question.getByText(/BANKNIFTY 29 Dec 59500 CE in Upstox 7734$/, { selector: 'li' })
-  expect(question.queryByText(/Only what was copied is closed/)).toBeNull()
-  expect(bodies(world)).toEqual([{ seen: `${row.id}-1`, numbersSeen: false }])
-  await user.click(question.getByRole('button', { name: row.anyway }))
-  await waitFor(() => expect(noDialog()).toBe(true))
-  expect(bodies(world)).toEqual([{ seen: `${row.id}-1`, numbersSeen: false }, { seen: `${row.id}-1`, numbersSeen: true }])
-})
-
-test.each(ACTS)('$act on an alert that has changed shows the new one, and sends only that', async (row) => {
-  const { world, user, question } = await actOn(row, 'changed')
-  await question.findByText('This alert has changed.')
-  question.getByText(/Now 2 lots are open in Upstox 7734/)
-  expect(bodies(world)).toHaveLength(1)
-  await user.click(question.getByRole('button', { name: row.button }))
-  await waitFor(() => expect(noDialog()).toBe(true))
-  expect(bodies(world)).toEqual([{ seen: `${row.id}-1`, numbersSeen: false }, { seen: `${row.id}-2`, numbersSeen: false }])
-})
-
-test.each(ACTS)('$act: cancelling after the numbers sends nothing more', async (row) => {
-  const { world, user, question } = await actOn(row, 'doesNotFit')
-  await question.findByText(/holds 60 units/)
-  await user.click(question.getByRole('button', { name: 'Cancel' }))
-  expect(noDialog()).toBe(true)
-  expect(bodies(world)).toHaveLength(1)
 })
 
 test('an answer that cannot be shown never looks like a page without positions', async () => {

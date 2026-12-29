@@ -62,7 +62,7 @@ function problemSetup(day: string): SetupDetail {
       ...row,
       pnlToday: pnl[row.account] ?? null,
       state: row.account === 'paper' ? 'lossStop' : row.state,
-      open: row.account === 'fyers' ? [openUnits('fyers', CE, 2), ...row.open.slice(1)] : row.open,
+      open: row.account === 'fyers' ? [openUnits('fyers', CE, 2), ...(row.open ?? []).slice(1)] : row.open,
     })),
   }
 }

@@ -73,6 +73,18 @@ test('when only the alerts do not load, it says so', async () => {
   await screen.findByRole('heading', { name: 'Your setups' })
 })
 
+test('the time of the prices comes with the setups, and nothing more is asked', async () => {
+  const { world } = openPage('/overview')
+  await screen.findByText('Prices from Cirrus, as of 12:52:10')
+  expect(asked(world, 'GET').filter((row) => row.startsWith('GET /setups/'))).toEqual([])
+})
+
+test('the page for broker accounts is the one that the API names', async () => {
+  openPage('/overview')
+  const link = await screen.findByRole('link', { name: /Log in to Angel One/ })
+  expect(link.getAttribute('href')).toBe('https://cirrus.example/brokers')
+})
+
 test('pause and resume', async () => {
   const { world, user } = openPage('/overview')
   await press(user, 'Pause Index options')

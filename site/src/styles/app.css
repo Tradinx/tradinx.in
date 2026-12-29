@@ -96,6 +96,16 @@ th,td{padding:11px 14px 11px 0;border-bottom:1px solid var(--line);vertical-alig
 .size-row p{font-size:15px}
 .review-list{display:grid;grid-template-columns:90px minmax(0,1fr);gap:14px}
 
+@container (max-width:639.98px){
+  .copies table,.copies tbody{display:block}
+  .copies thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .copies tr{display:flex;flex-wrap:wrap;gap:4px 14px;padding:14px 0;border-bottom:1px solid var(--line)}
+  .copies td{padding:0;border:0;text-align:left}
+  .copies td:empty{display:none}
+  .copies [data-label=Order],.copies [data-label=Result]{flex-basis:100%}
+  .copies .nowrap{white-space:normal}
+  .copies .r::before{content:attr(data-label) " ";color:var(--soft)}
+}
 @container (min-width:640px){
   .stats{grid-template-columns:repeat(4,minmax(0,1fr))}
   .followers,.limits,.kinds{grid-template-columns:repeat(2,minmax(0,1fr))}

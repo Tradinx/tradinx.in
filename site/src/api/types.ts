@@ -27,9 +27,12 @@ export type Size = { multiplier: string } | { fixedLots: number }
 
 export type FollowerInput = { account: string; size: Size } & Limits & Kinds
 export type SetupInput = { name: string; lead: string; followers: FollowerInput[] }
+/** `version` is that of the setup that was changed here. */
+export type SetupChange = SetupInput & { version: string }
 
 export type OpenUnits = {
   account: string
+  product: Product
   instrument: string
   name: string
   units: number
@@ -43,7 +46,8 @@ export type Follower = FollowerInput & {
   /** Why it gets no entries, whatever its state is. */
   leftOut: string | null
   pnlToday: string | null
-  open: OpenUnits[]
+  /** Null: not known. */
+  open: OpenUnits[] | null
 }
 
 export type ApiError = {
@@ -51,7 +55,9 @@ export type ApiError = {
   text: string
   field?: string
   units?: OpenUnits[]
-  /** For `changed`: the alert as it is now. */
+  /** For `doesNotFit`: which numbers it shows. Sent back, it says that the user has seen these. */
+  numbers?: string
+  /** For `changed` of an alert: the alert as it is now. */
   alert?: Alert
 }
 
@@ -67,6 +73,8 @@ export type Setup = {
   followers: Follower[]
   start: Start
   notLoggedIn: string[]
+  version: string
+  pricesAt: string | null
 }
 
 export type CopyState = 'waiting' | 'copied' | 'partlyCopied' | 'skipped' | 'rejected' | 'notKnown'
@@ -82,6 +90,8 @@ export type Copy = {
   units: number
   lots: string | null
   filledUnits: number
+  leadUnits: number | null
+  leadLots: string | null
   price: string | null
   leadPrice: string | null
   delayMs: number | null
@@ -95,9 +105,9 @@ export type CopyPage = { rows: Copy[]; next: string | null }
 
 export type SetupDetail = Setup & {
   leadPnl: string | null
-  leadOpen: OpenUnits[]
+  /** Null: not known. */
+  leadOpen: OpenUnits[] | null
   feed: 'connected' | 'away'
-  pricesAt: string | null
   copies: Copy[]
 }
 
@@ -117,6 +127,7 @@ export type Alert = {
   can: AlertAct[]
 }
 
-export type Me = { email: string | null; paperOnly: boolean; isCopying: boolean }
-export type TurnedOff = { leftOpen: OpenUnits[]; exitMayBeOut: boolean }
+export type Me = { email: string | null; paperOnly: boolean; isCopying: boolean; brokersUrl: string }
+/** `leftOpen` is null when it is not known. */
+export type TurnedOff = { leftOpen: OpenUnits[] | null; exitMayBeOut: boolean; entryMayFill: boolean }
 export type Deleted = { lossNotKept: string[] }

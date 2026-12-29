@@ -17,7 +17,6 @@ With `npm run dev`, `/fake?scene=problems` changes what the made-up API answers.
 | Name | What |
 |---|---|
 | `VITE_API_URL` | Where the API is. Empty: on the same host as the site. The build adds it to the `Content-Security-Policy` in `dist/_headers`. |
-| `VITE_BROKERS_URL` | The page of Cirrus where users add their broker accounts and log in to them. Empty: the site says so in words, without a link. |
 
 ## The host
 

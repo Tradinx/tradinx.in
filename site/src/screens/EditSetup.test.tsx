@@ -38,7 +38,7 @@ test('an account that still holds copied units cannot be taken out, and they are
 test('a setup that was changed elsewhere meanwhile is not overwritten unseen', async () => {
   const { world, user } = openPage('/setups/main/edit')
   for (const _ of [1, 2, 3]) await press(user, 'Continue')
-  act(() => world.set({ setups: world.state.setups.map((row) => (row.id === 'main' ? { ...row, name: 'Other name' } : row)) }))
+  act(() => world.set({ setups: world.state.setups.map((row) => (row.id === 'main' ? { ...row, name: 'Other name', version: '2' } : row)) }))
   await screen.findByText('This setup was changed elsewhere.', {}, { timeout: 7000 })
   expect((await button('Save') as HTMLButtonElement).disabled).toBe(true)
   await press(user, 'Load it again')
@@ -66,4 +66,22 @@ test('a follower: its size and limits change, the others stay', async () => {
 test('a follower that is not in the setup says so', async () => {
   openPage('/setups/main/followers/kotak')
   await screen.findByRole('heading', { level: 1, name: 'This account is not there' })
+})
+
+test('when the API says so first, what was typed stays, and the new state can be loaded', async () => {
+  const { world, user } = openPage('/setups/main/followers/upstox')
+  const lots = await screen.findByRole<HTMLInputElement>('spinbutton', { name: /Max open lots/ })
+  await user.clear(lots)
+  await user.type(lots, '4')
+  world.set({ setups: world.state.setups.map((row) => (row.id === 'main' ? { ...row, version: '2', followers: row.followers.map((one) => ({ ...one, maxLots: 9 })) } : row)) })
+  await press(user, 'Save')
+  await screen.findByText('This setup was changed elsewhere.')
+  expect(world.requests.filter((row) => row.method === 'PUT').map((row) => (row.body as { version: string }).version)).toEqual(['1'])
+  expect(lots.value).toBe('4')
+  await waitFor(async () => expect((await button('Load it again') as HTMLButtonElement).disabled).toBe(false))
+  await press(user, 'Load it again')
+  await waitFor(() => expect(screen.getByRole<HTMLInputElement>('spinbutton', { name: /Max open lots/ }).value).toBe('9'))
+  await press(user, 'Save')
+  await waitFor(() => expect(window.location.pathname).toBe('/setups/main'))
+  expect((world.requests.filter((row) => row.method === 'PUT').at(-1)?.body as { version: string }).version).toBe('2')
 })

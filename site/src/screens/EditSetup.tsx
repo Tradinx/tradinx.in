@@ -4,10 +4,10 @@ import { NOT_FOUND } from '../api/session.ts'
 import type { Account, Setup, SetupDetail } from '../api/types.ts'
 import { useAction } from '../api/useAction.ts'
 import { useLive } from '../api/useLive.ts'
-import { type Draft, draftOf, inputOf, startingRules, toInput } from '../draft.ts'
+import { type Draft, draftOf, startingRules, toInput } from '../draft.ts'
 import { ALWAYS_MS } from '../pace.ts'
 import { NotThere } from '../parts/basics.tsx'
-import { ChangedElsewhere, useChangedElsewhere } from '../parts/changed.tsx'
+import { ChangedElsewhere, isChangedElsewhere, useVersion } from '../parts/changed.tsx'
 import { Loaded, OldValues } from '../parts/live.tsx'
 import { Page } from '../parts/Page.tsx'
 import { heldBack, Problem } from '../parts/questions.tsx'
@@ -37,7 +37,7 @@ export function EditSetup({ id }: { id: string }) {
                   <>
                     <p className="crumb"><Link to={PATHS.overview}>Overview</Link> / <Link to={PATHS.setup(id)}>{setup.name}</Link> / Edit</p>
                     <OldValues lives={[live, accounts, setups]} />
-                    <EditWizard key={round} setup={setup} accounts={all} setups={known} onReload={() => setRound(round + 1)} />
+                    <EditWizard key={round} setup={setup} accounts={all} setups={known} refresh={live.refresh} onReload={() => setRound(round + 1)} />
                   </>
                 )}
               </Loaded>
@@ -49,18 +49,22 @@ export function EditSetup({ id }: { id: string }) {
   )
 }
 
-type EditProps = { setup: SetupDetail; accounts: Account[]; setups: Setup[]; onReload: () => void }
+type EditProps = { setup: SetupDetail; accounts: Account[]; setups: Setup[]; refresh: () => void; onReload: () => void }
 
-function EditWizard({ setup, accounts, setups, onReload }: EditProps) {
+function EditWizard({ setup, accounts, setups, refresh, onReload }: EditProps) {
   const { say } = useShared()
   const action = useAction()
   const [draft, setDraft] = useState<Draft>(() => draftOf(setup, startingRules(readLimits())))
-  const isChanged = useChangedElsewhere(inputOf(setup))
+  const { version, isChanged, isHere } = useVersion(setup, action.failure)
   const held = heldBack(action.failure ?? undefined)
 
   const save = async () => {
-    const outcome = await action.run(() => send('PUT', `/setups/${encodeURIComponent(setup.id)}`, toInput(draft, setup.name)))
-    if (!outcome || outcome.failure) return
+    const outcome = await action.run(() => send('PUT', `/setups/${encodeURIComponent(setup.id)}`, { ...toInput(draft, setup.name), version }))
+    if (!outcome) return
+    if (outcome.failure) {
+      refresh()
+      return
+    }
     say('Saved. Changes count from the next entry.')
     go(PATHS.setup(setup.id), 'replace')
   }
@@ -70,8 +74,8 @@ function EditWizard({ setup, accounts, setups, onReload }: EditProps) {
       finish={{ text: 'Save', tone: 'accent', isDisabled: action.isBusy || isChanged, onClick: save }}
       notes={(
         <>
-          {isChanged && !action.isBusy && <ChangedElsewhere what="This setup" onReload={onReload} />}
-          <Problem failure={action.failure} />
+          {isChanged && !action.isBusy && <ChangedElsewhere isHere={isHere} onReload={onReload} />}
+          {!isChangedElsewhere(action.failure) && <Problem failure={action.failure} />}
           {held && <div className="notice bad"><div><p>These units are still open in accounts that you took out. Exit them first, or leave the accounts in.</p><UnitList units={held} /></div></div>}
         </>
       )} />
