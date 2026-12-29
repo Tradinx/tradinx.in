@@ -21,7 +21,9 @@ mod stopping;
 
 use std::time::Duration;
 
+use axum::http::HeaderMap;
 use line::Line;
+use serde_json::Value;
 use site::{health, run, until, Site};
 
 /// What the shared `mongo` needs from the test program.
@@ -70,6 +72,12 @@ async fn health_fails_without_the_database() {
     })
     .await;
     assert_eq!(health(site.listen).await, Some(503));
+    let away = asked(&site, HeaderMap::new()).await;
+    assert_eq!(
+        (away.status, away.reason.as_deref()),
+        (503, Some("notReady"))
+    );
+    assert!(away.is_allowed, "the site can read it");
     assert_eq!(site.run(&["health"]).await.code, Some(1));
     let done = site.run(&["accounts"]).await;
     assert_eq!(done.code, Some(1));
@@ -87,7 +95,40 @@ async fn health_fails_without_the_database() {
     until("it is healthy without a database", is(503)).await;
     line.mend();
     until("it does not recover", is(200)).await;
+    let there = asked(&site, HeaderMap::new()).await;
+    assert_eq!(
+        (there.status, there.reason.as_deref()),
+        (401, Some("notLoggedIn"))
+    );
+    let browser = site.log_in().await;
+    let own = asked(&site, browser.cookie()).await;
+    assert_eq!((own.status, own.is_allowed), (200, true));
     assert_eq!(service.stop().await, Some(0));
+}
+
+struct Asked {
+    status: u16,
+    reason: Option<String>,
+    is_allowed: bool,
+}
+
+/// What the site hears when it asks who is logged in.
+async fn asked(site: &Site, cookie: HeaderMap) -> Asked {
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let origin = site.url().origin().ascii_serialization();
+    let request = http.get(format!("http://{}/v1/me", site.listen));
+    let request = request.headers(cookie).header("origin", &origin);
+    let answer = request.send().await.unwrap();
+    let allowed = answer.headers().get("access-control-allow-origin");
+    let is_allowed = allowed.is_some_and(|allowed| *allowed == *origin);
+    let status = answer.status().as_u16();
+    let body: Value = serde_json::from_str(&answer.text().await.unwrap()).unwrap();
+    let reason = body["error"]["reason"].as_str().map(String::from);
+    Asked {
+        status,
+        reason,
+        is_allowed,
+    }
 }
 
 #[tokio::test]

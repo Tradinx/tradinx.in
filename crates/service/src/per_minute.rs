@@ -57,3 +57,8 @@ impl<K: Eq + Hash> PerMinute<K> {
         self.counts.lock().unwrap().done.len()
     }
 }
+
+/// How long to wait until the next minute begins.
+pub fn seconds_left(now: DateTime<Utc>) -> i64 {
+    MINUTE - now.timestamp().rem_euclid(MINUTE)
+}

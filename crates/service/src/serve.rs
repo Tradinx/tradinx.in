@@ -1,5 +1,5 @@
-//! `tradinx serve`: the login page, the health check, the socket of the commands
-//! and the copying, from the start to the stop.
+//! `tradinx serve`: the login page, the API of the site, the health check, the socket
+//! of the commands and the copying, from the start to the stop.
 
 mod database;
 mod web;
@@ -13,16 +13,19 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tradinx_cirrus::{http_client, Cirrus, FeedTimings, OAuth, Timeouts};
+use tradinx_core::Secret;
 
 use crate::clock::Clock;
 use crate::config::Config;
 use crate::control::{self, Desk, Limits, SocketError};
 use crate::crypto::Sealer;
 use crate::login::{start_of, Login, LoginParts};
+use crate::random::hash;
 use crate::record::Recorder;
 use crate::run::{Notice, Runner, RunnerParts, Timings};
 use crate::store::Store;
 use crate::tokens::Tokens;
+use crate::web::{Api, ApiParts};
 
 /// The parts that can break off.
 const WEB: &str = "the web server";
@@ -94,7 +97,8 @@ pub async fn serve(
     let commands = tokio::spawn(commands);
     let store = {
         let ready = CancellationToken::new();
-        let away = web::while_away(listener.try_clone().map_err(listen)?, ready.clone());
+        let away = listener.try_clone().map_err(listen)?;
+        let away = web::while_away(away, config.site_url.clone(), ready.clone());
         let away = tokio::spawn(away);
         let store = database::connect(&config, &stop).await?;
         ready.cancel();
@@ -106,7 +110,10 @@ pub async fn serve(
         let service = Service::new(&config, store, clock)?;
         // Nobody else sets it.
         let _ = desk.set(service.desk(&config));
-        service.run(listener, &stop, control_stop.clone()).await?;
+        let api = service.api(&config);
+        service
+            .run((listener, api), &stop, control_stop.clone())
+            .await?;
     }
     control_stop.cancel();
     if timeout(CONTROL_STOP, commands).await.is_err() {
@@ -203,11 +210,24 @@ impl Service {
         }
     }
 
+    fn api(&self, config: &Config) -> Api {
+        Api::new(ApiParts {
+            desk: self.desk(config),
+            login: self.login.clone(),
+            site_url: config.site_url.clone(),
+            brokers_url: config.brokers_url.clone(),
+            key: Secret::new(hash(&format!(
+                "the IDs of accounts: {}",
+                config.token_key.expose()
+            ))),
+        })
+    }
+
     /// Returns when the lease is given up. No command is taken any more once
     /// `stop` is there.
     async fn run(
         self,
-        listener: TcpListener,
+        (listener, api): (TcpListener, Api),
         stop: &CancellationToken,
         control_stop: CancellationToken,
     ) -> Result<(), ServeError> {
@@ -215,7 +235,7 @@ impl Service {
         let (runner, copying_stop) = (self.runner.clone(), runner_stop.clone());
         let mut copying = tokio::spawn(async move { runner.run_all(copying_stop).await });
         let telling = tokio::spawn(log_notices(self.notices));
-        let web = web::serve(listener, self.login, self.runner, stop.clone());
+        let web = web::serve(listener, (self.login, api), self.runner, stop.clone());
         let mut web = tokio::spawn(web);
         // The web server ends at a stop too, so the stop is looked at first.
         let broken = tokio::select! {

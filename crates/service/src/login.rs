@@ -136,6 +136,18 @@ impl Login {
         }
     }
 
+    /// Forgets the tokens of this user and ends the sessions in all browsers. Gives
+    /// the line that makes this browser forget its own.
+    pub(crate) async fn forget(&self, user: &str) -> Result<String, StoreError> {
+        let parts = &self.shared.parts;
+        // A login of this user that ends now would save new ones in between.
+        let _turn = parts.tokens.login_turn().await;
+        parts.store.delete_connection(user).await?;
+        // Last, so that a try that failed can be made again.
+        parts.store.delete_sessions_of(user).await?;
+        Ok(self.shared.session_cookie.unset())
+    }
+
     async fn start(&self, next: Option<&str>) -> Result<Started, LoginError> {
         let Shared {
             parts, callback, ..

@@ -22,3 +22,4 @@ pub mod serve;
 mod site;
 pub mod store;
 pub mod tokens;
+pub mod web;

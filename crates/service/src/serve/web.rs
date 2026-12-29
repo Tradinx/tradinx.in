@@ -1,5 +1,5 @@
-//! The web server: the login, the health check, and a page that says whether this
-//! browser is logged in.
+//! The web server: the login, the API of the site, the health check, and a page that
+//! says whether this browser is logged in.
 
 use std::io;
 use std::net::{SocketAddr, TcpListener};
@@ -10,13 +10,19 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::get;
 use axum::Router;
 use tokio_util::sync::CancellationToken;
+use url::Url;
 
 use crate::login::Login;
 use crate::run::{Health, Runner};
+use crate::web::{self, Api};
 
 /// Until the database is there, everything is answered with 503.
-pub async fn while_away(listener: TcpListener, ready: CancellationToken) -> io::Result<()> {
-    let away = Router::new().fallback(|| async { StatusCode::SERVICE_UNAVAILABLE });
+pub async fn while_away(
+    listener: TcpListener,
+    site_url: Url,
+    ready: CancellationToken,
+) -> io::Result<()> {
+    let away = web::while_away(&site_url).fallback(|| async { StatusCode::SERVICE_UNAVAILABLE });
     let server = axum::serve(tokio::net::TcpListener::from_std(listener)?, away);
     server.with_graceful_shutdown(ready.cancelled_owned()).await
 }
@@ -24,14 +30,14 @@ pub async fn while_away(listener: TcpListener, ready: CancellationToken) -> io::
 /// Until `stop`. Requests that have begun still get their answer.
 pub async fn serve(
     listener: TcpListener,
-    login: Login,
+    (login, api): (Login, Api),
     runner: Arc<Runner>,
     stop: CancellationToken,
 ) -> io::Result<()> {
     let own = Router::new()
         .route("/", get(page).with_state(login.clone()))
         .route("/health", get(health).with_state(runner));
-    let router = own.merge(login.routes());
+    let router = own.merge(login.routes()).merge(api.router());
     let router = router.into_make_service_with_connect_info::<SocketAddr>();
     let server = axum::serve(tokio::net::TcpListener::from_std(listener)?, router);
     server.with_graceful_shutdown(stop.cancelled_owned()).await

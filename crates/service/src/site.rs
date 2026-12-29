@@ -3,9 +3,14 @@
 //! A browser sends the cookie along whoever asks. It says who that is in `Origin`,
 //! which no page can change, and gives a page the answer only when we name it.
 
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue};
-use axum::response::Response;
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use url::Url;
+
+const METHODS: HeaderValue = HeaderValue::from_static("GET, POST, PUT, DELETE");
+const JSON_ONLY: HeaderValue = HeaderValue::from_static("content-type");
+/// How long a browser need not ask again what is allowed, in seconds.
+const ASK_AGAIN: HeaderValue = HeaderValue::from_static("7200");
 
 #[derive(Clone)]
 pub struct Site {
@@ -50,6 +55,17 @@ impl Site {
             (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
         ];
         with(answer, always.into_iter().chain(allowed))
+    }
+
+    /// What a browser asks before a change: may this page do that?
+    pub fn preflight(&self, asked: &HeaderMap) -> Response {
+        let empty = StatusCode::NO_CONTENT.into_response();
+        let allowed = self.is_origin_of(asked).then_some([
+            (header::ACCESS_CONTROL_ALLOW_METHODS, METHODS),
+            (header::ACCESS_CONTROL_ALLOW_HEADERS, JSON_ONLY),
+            (header::ACCESS_CONTROL_MAX_AGE, ASK_AGAIN),
+        ]);
+        self.let_in(asked, with(empty, allowed.into_iter().flatten()))
     }
 }
 

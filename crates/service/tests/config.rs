@@ -38,6 +38,10 @@ fn starting_values_are_used() {
 
     assert_eq!(config.mongodb_db, "tradinx");
     assert_eq!(config.cirrus_api.as_str(), "https://api.cirrus.trade/");
+    assert_eq!(
+        config.brokers_url.as_str(),
+        "https://app.cirrus.trade/manager"
+    );
     assert_eq!(config.listen, "127.0.0.1:8080".parse().unwrap());
     assert_eq!(config.cirrus_client_id, "client-1");
     assert_eq!(config.token_key.expose(), KEY);
@@ -106,6 +110,7 @@ fn a_bad_value_is_named_but_not_shown() {
         ("TRADINX_CIRRUS_API", "hunter2"),
         ("TRADINX_PUBLIC_URL", "https://app:hunter2@tradinx.example/"),
         ("TRADINX_SITE_URL", "file:///hunter2"),
+        ("TRADINX_BROKERS_URL", "javascript:hunter2"),
         ("TRADINX_TOKEN_KEY", "hunter2"),
         ("TRADINX_LISTEN", "hunter2"),
         ("TRADINX_CLIENT_IP_HEADER", "hunter2 and more"),

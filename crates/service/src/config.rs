@@ -12,6 +12,8 @@ use crate::crypto::Sealer;
 
 const DEFAULT_MONGODB_DB: &str = "tradinx";
 const DEFAULT_CIRRUS_API: &str = "https://api.cirrus.trade/";
+/// Where the user adds broker accounts and logs in to them.
+const DEFAULT_BROKERS_URL: &str = "https://app.cirrus.trade/manager";
 const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
 const DEFAULT_CONTROL_SOCKET: &str = "data/control.sock";
 
@@ -24,6 +26,8 @@ pub struct Config {
     pub cirrus_client_secret: Secret,
     pub public_url: Url,
     pub site_url: Url,
+    /// The page of Cirrus to which the site sends a user for broker accounts.
+    pub brokers_url: Url,
     /// 64 hex characters, for `Sealer::from_hex`.
     pub token_key: Secret,
     pub listen: SocketAddr,
@@ -52,6 +56,7 @@ impl Config {
         let cirrus_api = "TRADINX_CIRRUS_API";
         let public_url = "TRADINX_PUBLIC_URL";
         let site_url = "TRADINX_SITE_URL";
+        let brokers_url = "TRADINX_BROKERS_URL";
         let token_key = "TRADINX_TOKEN_KEY";
         let client_ip_header = "TRADINX_CLIENT_IP_HEADER";
         Ok(Config {
@@ -62,6 +67,7 @@ impl Config {
             cirrus_client_secret: Secret::new(required("TRADINX_CIRRUS_CLIENT_SECRET")?),
             public_url: web_address(public_url, &required(public_url)?)?,
             site_url: web_address(site_url, &required(site_url)?)?,
+            brokers_url: web_address(brokers_url, &or_default(brokers_url, DEFAULT_BROKERS_URL))?,
             token_key: checked(token_key, required(token_key)?, is_token_key)?,
             listen: listen(&lookup)?,
             client_ip_header: read(client_ip_header)
