@@ -21,6 +21,7 @@ use url::{Host, Url};
 use crate::clock::Clock;
 use crate::crypto::{CryptoError, Sealer};
 use crate::random::{hash, new_secret};
+use crate::site::Site;
 use crate::store::{LoginRow, Store, StoreError};
 use crate::tokens::Tokens;
 use cookies::Cookie;
@@ -58,6 +59,7 @@ struct Shared {
     login_cookie: Cookie,
     session_cookie: Cookie,
     starts: StartLimit,
+    site: Site,
 }
 
 /// All copies share their state.
@@ -104,6 +106,7 @@ impl Login {
                 login_cookie: Cookie::new("tradinx_login", LOGIN_LASTS, is_secure),
                 session_cookie: Cookie::new("tradinx_session", SESSION_LASTS, is_secure),
                 starts: StartLimit::default(),
+                site: Site::new(&parts.site_url),
                 parts,
             }),
         }

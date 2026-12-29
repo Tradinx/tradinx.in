@@ -11,6 +11,7 @@ mod india;
 pub mod login;
 pub mod logs;
 mod open;
+mod per_minute;
 pub mod prices;
 mod random;
 pub mod record;
@@ -18,5 +19,6 @@ pub mod run;
 #[cfg(test)]
 mod samples;
 pub mod serve;
+mod site;
 pub mod store;
 pub mod tokens;

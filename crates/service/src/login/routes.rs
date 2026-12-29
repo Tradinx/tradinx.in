@@ -118,20 +118,19 @@ async fn callback(
     }
 }
 
-/// Only the site itself may log a browser out.
-fn is_from_site(headers: &HeaderMap, site: &Url) -> bool {
-    let origin = headers.get(header::ORIGIN);
-    origin.is_some_and(|origin| origin.as_bytes() == site.origin().ascii_serialization().as_bytes())
-}
-
 async fn log_out(State(login): State<Login>, headers: HeaderMap) -> Response {
-    if !is_from_site(&headers, &login.shared.parts.site_url) {
-        return answer(StatusCode::FORBIDDEN, vec![]);
+    // Without the headers of the site a browser would not tell the page that it
+    // worked. Another website gets none.
+    let from_site = |answer| login.shared.site.let_in(&headers, answer);
+    // Only the site itself may log a browser out.
+    if !login.shared.site.is_origin_of(&headers) {
+        return from_site(answer(StatusCode::FORBIDDEN, vec![]));
     }
     if let Err(error) = login.log_out(&headers).await {
         tracing::error!(%error, "a session cannot be ended");
-        return answer(StatusCode::SERVICE_UNAVAILABLE, vec![]);
+        return from_site(answer(StatusCode::SERVICE_UNAVAILABLE, vec![]));
     }
     let cookie = login.shared.session_cookie.unset();
-    answer(StatusCode::NO_CONTENT, vec![(header::SET_COOKIE, cookie)])
+    let cookie = vec![(header::SET_COOKIE, cookie)];
+    from_site(answer(StatusCode::NO_CONTENT, cookie))
 }

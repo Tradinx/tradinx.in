@@ -1,52 +1,33 @@
 //! How often one address may start a login. Each start writes a row before
 //! anybody is known.
 
-use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::sync::{Mutex, PoisonError};
 
 use axum::http::{HeaderMap, HeaderName};
 use chrono::{DateTime, Utc};
 
+use crate::per_minute::PerMinute;
+
 const STARTS_A_MINUTE: u32 = 20;
-/// Keeps the memory small when somebody has very many addresses. Until the next
-/// minute no more addresses are let in, but the known ones are.
-const MOST_ADDRESSES: usize = 10_000;
-const MINUTE: i64 = 60;
 /// How long to wait after a refusal.
 pub const WAIT_SECONDS: &str = "60";
 
-#[derive(Default)]
-struct Counts {
-    minute: i64,
-    starts: HashMap<IpAddr, u32>,
+pub struct StartLimit {
+    starts: PerMinute<IpAddr>,
 }
 
-/// Counts in memory, minute by minute, so it never grows for long.
-#[derive(Default)]
-pub struct StartLimit {
-    counts: Mutex<Counts>,
+impl Default for StartLimit {
+    fn default() -> Self {
+        StartLimit {
+            starts: PerMinute::new(STARTS_A_MINUTE),
+        }
+    }
 }
 
 impl StartLimit {
     /// Counts a start and says whether it is allowed.
     pub fn allows(&self, address: IpAddr, now: DateTime<Utc>) -> bool {
-        let minute = now.timestamp().div_euclid(MINUTE);
-        let counts = self.counts.lock();
-        let mut counts = counts.unwrap_or_else(PoisonError::into_inner);
-        if counts.minute != minute {
-            *counts = Counts {
-                minute,
-                starts: HashMap::new(),
-            };
-        }
-        let is_known = counts.starts.contains_key(&address);
-        if !is_known && counts.starts.len() >= MOST_ADDRESSES {
-            return false;
-        }
-        let starts = counts.starts.entry(address).or_insert(0);
-        *starts = starts.saturating_add(1);
-        *starts <= STARTS_A_MINUTE
+        self.starts.allows(address, now)
     }
 }
 
@@ -96,6 +77,7 @@ fn one_customer(address: IpAddr) -> IpAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::per_minute::MOST_KNOWN as MOST_ADDRESSES;
 
     /// The counted address for a connection from `peer` with these headers. The
     /// setting names `x-real-ip`.
@@ -165,7 +147,7 @@ mod tests {
 
         assert!(!limit.allows(address(MOST_ADDRESSES), now));
         assert!(limit.allows(address(0), now), "a known one goes on");
-        assert_eq!(limit.counts.lock().unwrap().starts.len(), MOST_ADDRESSES);
+        assert_eq!(limit.starts.known(), MOST_ADDRESSES);
 
         let next = now + chrono::TimeDelta::minutes(1);
         assert!(limit.allows(address(MOST_ADDRESSES), next));

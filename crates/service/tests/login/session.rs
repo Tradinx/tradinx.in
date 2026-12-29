@@ -99,6 +99,8 @@ async fn logout_ends_this_session_only() {
     let page = browser.log_out(Some(ORIGIN)).await;
 
     assert_eq!(page.status, 204);
+    let allowed = page.headers.get("access-control-allow-origin");
+    assert_eq!(allowed.unwrap(), ORIGIN, "the site can read that it worked");
     assert!(browser.cookies.is_empty());
     assert_eq!(world.login.user(&old_cookie).await, Ok(None));
     let user = world.login.user(&other.cookie()).await.unwrap();
@@ -127,6 +129,8 @@ async fn logout_from_another_origin_is_refused() {
         let page = browser.log_out(origin).await;
         assert_eq!(page.status, 403, "{origin:?}");
         assert!(page.set_cookies().is_empty());
+        let allowed = page.headers.get("access-control-allow-origin");
+        assert_eq!(allowed, None, "{origin:?}");
     }
     let user = world.login.user(&browser.cookie()).await.unwrap();
     assert_eq!(user.as_deref(), Some(USER));
