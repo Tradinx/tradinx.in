@@ -14,6 +14,8 @@ mod line;
 #[allow(dead_code)]
 #[path = "store/mongo.rs"]
 mod mongo;
+#[path = "program/refused.rs"]
+mod refused;
 #[path = "program/site.rs"]
 mod site;
 #[path = "program/stopping.rs"]

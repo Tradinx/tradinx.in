@@ -224,14 +224,26 @@ impl Site {
         service
     }
 
+    /// Whether it worked.
+    pub async fn log_in_as(&self, user: &str) -> bool {
+        let (_, page) = self.after_login(user).await;
+        page == self.url()
+    }
+
     pub async fn log_in(&self) -> Browser {
+        let (browser, page) = self.after_login(USER).await;
+        assert_eq!(page, self.url());
+        browser
+    }
+
+    /// The browser, and where it is then.
+    async fn after_login(&self, user: &str) -> (Browser, Url) {
         let mut browser = Browser::new(self.url());
         let login = browser.open("/auth/start").await.to();
-        let back = self.fake.approve(USER, &login);
+        let back = self.fake.approve(user, &login);
         let back = back.as_str().replace(PUBLIC, self.url().as_str());
         let done = browser.open(&back).await;
-        assert_eq!(done.to(), self.url());
-        browser
+        (browser, done.to())
     }
 }
 
