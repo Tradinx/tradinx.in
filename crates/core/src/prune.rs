@@ -48,10 +48,12 @@ pub fn prune(book: &Book, today: NaiveDate) -> Book {
     let used = contracts_in_use(&pruned);
     let closes = pruned.closes.iter();
     let closes = closes.filter(|row| used.contains(&row.instrument));
-    // The last day of an old contract can be heard at any time.
+    // The last day of an old contract can be heard at any time, and an order of the old
+    // one can still be corrected.
     let is_old = |id: &InstrumentId| pruned.expiries.iter().any(|row| row.instrument == *id);
+    let is_recent = |day: NaiveDate| day >= today - DAYS_REMEMBERED;
     let traded = pruned.traded.iter();
-    let traded = traded.filter(|(id, _)| used.contains(id) || is_old(id));
+    let traded = traded.filter(|(id, day)| used.contains(id) || is_old(id) || is_recent(*day));
     Book {
         closes: closes.cloned().collect(),
         traded: traded.cloned().collect(),
