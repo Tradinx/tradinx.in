@@ -183,15 +183,22 @@ async fn a_follower_that_is_left_out_is_in_the_log_once() {
     use_broker(&house, name, Some("some-broker"));
     house.looked_at().await;
     service.stop().await;
-    assert_eq!(logs::with(name).len(), 0);
+    let before = logs::with(name);
+    assert!(!before.iter().any(|line| line.contains("gets no entries")));
     house.paper_only = true;
     let service = house.start().await;
     in_charge(&service).await;
-    let is_told = || async { !logs::with(name).is_empty() };
+    // A slow database is in the log with the account too.
+    let said = || {
+        let lines = logs::with(name).into_iter();
+        let lines = lines.filter(|line| line.contains("gets no entries"));
+        lines.collect::<Vec<_>>()
+    };
+    let is_told = || async { !said().is_empty() };
     house.pass_until("nothing was said", is_told).await;
     house.looked_at().await;
     house.looked_at().await;
-    let said = logs::with(name);
+    let said = said();
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("gets no entries") && said[0].contains("S1"));
+    assert!(said[0].contains("S1"));
 }
