@@ -79,6 +79,7 @@ fn full_held() -> Held {
             left: dec!(33.333333333333333333333333333),
             base: dec!(119.95),
             is_close: true,
+            is_unknown: false,
         }),
         shares: vec![
             (

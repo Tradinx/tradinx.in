@@ -111,7 +111,7 @@ impl UserLoop {
         }
         let alerts = store.open_alerts(&user).await?;
         let alerts = self.without_old_losses(alerts, today).await?;
-        self.try_kept_prices().await?;
+        self.read_kept_prices();
         self.look_at_unreadable_days(&alerts, today).await?;
         if !self.is_ready() {
             // Nobody can say that they have stayed the same meanwhile.
@@ -362,12 +362,13 @@ impl UserLoop {
     }
 }
 
-/// Accounts with open units of which nobody knows a price, or from which one their
-/// loss of this day counts.
+/// Accounts with open units of which nobody knows a price, or with units whose loss of
+/// this day has no base, also when they are sold.
 fn without_price(book: &Book, prices: &Prices, today: NaiveDate) -> Vec<AccountId> {
     let is_known = |row: &Held| has_begun(row, today) && prices.contains_key(&row.key.instrument);
     let rows = book.held.iter().chain(&book.by_hand);
-    let rows = rows.filter(|row| row.units != 0 && !is_known(row));
+    let was_sold = |row: &Held| row.units == 0 && row.day == today && !row.has_known_base();
+    let rows = rows.filter(|row| row.units != 0 && !is_known(row) || was_sold(row));
     let accounts: BTreeSet<_> = rows.map(|row| row.account.clone()).collect();
     accounts.into_iter().collect()
 }

@@ -503,6 +503,7 @@ fn start_day_counts_carried_units_from_the_previous_close() {
                 left: dec!(100),
                 base: dec!(220),
                 is_close: true,
+                is_unknown: false,
             }),
             ..held("I1", 100, dec!(100), dec!(0))
         }

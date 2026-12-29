@@ -169,6 +169,10 @@ pub struct Carried {
     pub base: Decimal,
     /// False while that is only the last price that was known.
     pub is_close: bool,
+    /// True while not even that is known. Then `base` is an older one, and nobody
+    /// can say what the row has lost today.
+    #[serde(default)]
+    pub is_unknown: bool,
 }
 
 /// What has been planned for one follower for one lead order.

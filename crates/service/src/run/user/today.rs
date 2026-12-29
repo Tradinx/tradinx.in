@@ -92,7 +92,7 @@ fn with_day(book: &Book, closes: &Prices, last_prices: &Prices, today: NaiveDate
 
 /// False for units whose loss of this day has no base yet.
 pub fn has_begun(row: &Held, today: NaiveDate) -> bool {
-    row.units == 0 || row.day >= today
+    row.units == 0 || row.day >= today && row.has_known_base()
 }
 
 /// The last prices, without those of units from an earlier day whose market has

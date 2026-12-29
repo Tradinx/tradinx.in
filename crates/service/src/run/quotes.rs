@@ -16,12 +16,22 @@ use crate::prices::KeptPrice;
 
 pub type Prices = BTreeMap<InstrumentId, Decimal>;
 
+/// A price, and the last day on which it was known as the current one.
+#[derive(Clone, Copy)]
+struct Seen {
+    price: Decimal,
+    on: NaiveDate,
+}
+
 /// The last price of a contract, and the last one of a day before that.
 #[derive(Clone, Copy)]
 struct Last {
+    /// The day of the price.
     day: NaiveDate,
-    price: Decimal,
-    earlier: Option<Decimal>,
+    /// None when its row does not say it.
+    at: Option<DateTime<Utc>>,
+    seen: Seen,
+    earlier: Option<Seen>,
     /// The last one since this start. A saved one is a base and nothing more: what
     /// has been lost since it was saved is not in it.
     heard: Option<Decimal>,
@@ -57,10 +67,8 @@ impl Quotes {
             let instrument = &row.instrument_token;
             let at = broker_time(row.ltp_at, now);
             if let Some(price) = known(row.ltp) {
-                // A price without a time is one of now.
-                let day = india::day(at.unwrap_or(now));
                 let last = inner.last.get(instrument).copied();
-                let last = Last::after(last, day, price);
+                let last = Last::after(last, at, price, now);
                 inner.last.insert(instrument.clone(), last);
             }
             if let Some((at, price)) = at.zip(known(row.prev_close)) {
@@ -89,17 +97,39 @@ impl Quotes {
             .collect()
     }
 
-    /// The last ones of a day before this one. When none is known, the one that
-    /// is: what was lost before it is not known either. Until the saved ones were
-    /// read, one of an earlier day can still come.
+    /// The last ones of a day before this one. One that was not known as the current
+    /// one since the last weekday is too old: what was lost since then is not all of
+    /// today. When there is none, the first one of today: what was lost before it is
+    /// not known either. Until the saved ones were read, one of an earlier day can
+    /// still come.
     pub fn before(&self, today: NaiveDate) -> Prices {
         let inner = self.inner();
+        let oldest = india::weekday_before(today);
         let before = inner.last.iter().filter_map(|(id, last)| {
-            let of_now = (last.day < today || inner.has_saved).then_some(last.price);
-            let earlier = last.earlier.filter(|_| last.day >= today);
-            Some((id.clone(), earlier.or(of_now)?))
+            let is_of_today = last.day >= today;
+            let earlier = if is_of_today {
+                last.earlier
+            } else {
+                Some(last.seen)
+            };
+            let earlier = earlier.filter(|seen| seen.on >= oldest);
+            let first = (is_of_today && inner.has_saved).then_some(last.seen);
+            Some((id.clone(), earlier.or(first)?.price))
         });
         before.collect()
+    }
+
+    /// Positions with these contracts are known today, so their prices are the
+    /// current ones, however old they are.
+    pub fn are_current(&self, contracts: &BTreeSet<InstrumentId>, today: NaiveDate) {
+        let mut inner = self.inner();
+        let own = inner
+            .last
+            .iter_mut()
+            .filter(|(id, _)| contracts.contains(id));
+        for (_, last) in own.filter(|(_, last)| last.heard.is_some()) {
+            last.seen.on = last.seen.on.max(today);
+        }
     }
 
     pub fn has_saved(&self) -> bool {
@@ -110,10 +140,12 @@ impl Quotes {
     pub fn take_saved(&self, saved: &[KeptPrice]) {
         let mut inner = self.inner();
         for row in saved {
+            let seen = |(price, on)| Seen { price, on };
             let saved = Last {
                 day: row.day,
-                price: row.price,
-                earlier: row.earlier,
+                at: None,
+                seen: seen((row.price, row.seen_on.unwrap_or(row.day))),
+                earlier: row.earlier.zip(row.earlier_seen_on).map(seen),
                 heard: None,
             };
             let last = inner.last.get(&row.instrument);
@@ -130,8 +162,10 @@ impl Quotes {
         let last = last.map(|(id, last)| KeptPrice {
             instrument: id.clone(),
             day: last.day,
-            price: last.price,
-            earlier: last.earlier,
+            price: last.seen.price,
+            seen_on: Some(last.seen.on),
+            earlier: last.earlier.map(|seen| seen.price),
+            earlier_seen_on: last.earlier.map(|seen| seen.on),
         });
         last.collect()
     }
@@ -150,15 +184,34 @@ impl Quotes {
 }
 
 impl Last {
-    fn after(before: Option<Last>, day: NaiveDate, price: Decimal) -> Last {
+    /// Another account can still list an older price. One without a time is one of
+    /// now.
+    fn after(
+        before: Option<Last>,
+        at: Option<DateTime<Utc>>,
+        price: Decimal,
+        now: DateTime<Utc>,
+    ) -> Last {
+        let day = india::day(at.unwrap_or(now));
+        if let Some(last) = before {
+            let is_older = |last_at| at.is_some_and(|at| at < last_at);
+            if day < last.day || last.at.is_some_and(is_older) {
+                return Last {
+                    heard: last.heard.or(Some(price)),
+                    ..last
+                };
+            }
+        }
         let earlier = match before {
-            Some(last) if last.day < day => Some(last.price),
+            Some(last) if last.day < day => Some(last.seen),
             Some(last) => last.earlier,
             None => None,
         };
+        let on = india::day(now);
         Last {
             day,
-            price,
+            at,
+            seen: Seen { price, on },
             earlier,
             heard: Some(price),
         }
@@ -172,7 +225,7 @@ impl Last {
             };
         }
         let of_before = match saved.day < self.day {
-            true => Some(saved.price),
+            true => Some(saved.seen),
             false => saved.earlier,
         };
         Last {
@@ -272,7 +325,9 @@ mod tests {
             instrument: id("I1"),
             day: india::day(day),
             price,
+            seen_on: Some(india::day(day)),
             earlier,
+            earlier_seen_on: earlier.map(|_| india::weekday_before(india::day(day))),
         }
     }
 
@@ -319,6 +374,76 @@ mod tests {
         let quotes = Quotes::default();
         quotes.take_saved(&[kept(monday(), dec!(88), Some(dec!(101)))]);
         assert_eq!(quotes.last(), Prices::new());
+        let before = quotes.before(india::day(monday()));
+        assert_eq!(before, [(id("I1"), dec!(101))].into());
+    }
+
+    /// What was lost since it was saved is not a loss of one day.
+    #[test]
+    fn a_saved_price_is_no_base_when_nobody_looked_on_the_day_before() {
+        let today = india::day(monday());
+        let of = |days: i64| india::day(monday() - chrono::TimeDelta::days(days));
+        let base = |saved: KeptPrice| {
+            let quotes = Quotes::default();
+            quotes.take_saved(&[saved]);
+            let before = quotes.before(today).get(&id("I1")).copied();
+            quotes.take(&[row("I1", (86.0, 0.0), Some(monday()))], monday());
+            (before, quotes.before(today)[&id("I1")])
+        };
+        let saved = |day: i64, seen_on: Option<i64>| KeptPrice {
+            day: of(day),
+            seen_on: seen_on.map(of),
+            ..kept(monday(), dec!(101), None)
+        };
+        // Wednesday, Thursday, and the Friday before.
+        for old in [saved(5, Some(5)), saved(5, Some(4)), saved(10, None)] {
+            assert_eq!(base(old), (None, dec!(86)));
+        }
+        // It did not trade for a while, or it is from an older version.
+        for new in [saved(5, Some(3)), saved(10, Some(1)), saved(3, None)] {
+            assert_eq!(base(new), (Some(dec!(101)), dec!(101)));
+        }
+        let earlier = |seen_on: i64| KeptPrice {
+            earlier: Some(dec!(90)),
+            earlier_seen_on: Some(of(seen_on)),
+            ..saved(0, Some(0))
+        };
+        assert_eq!(base(earlier(4)).1, dec!(86));
+        assert_eq!(base(earlier(3)).1, dec!(90));
+    }
+
+    /// The same without a start: there was no feed on the whole Friday.
+    #[test]
+    fn a_price_stays_current_only_while_its_position_is_known() {
+        let thursday = friday() - chrono::TimeDelta::days(1);
+        for is_known in [true, false] {
+            let quotes = Quotes::default();
+            quotes.take_saved(&[]);
+            quotes.take(&[row("I1", (101.0, 0.0), Some(thursday))], thursday);
+            if is_known {
+                quotes.are_current(&[id("I1")].into(), india::day(friday()));
+            }
+            quotes.are_current(&[id("I2")].into(), india::day(monday()));
+            quotes.take(&[row("I1", (86.0, 0.0), Some(monday()))], monday());
+            let wanted = if is_known { dec!(101) } else { dec!(86) };
+            let before = quotes.before(india::day(monday()));
+            assert_eq!(before, [(id("I1"), wanted)].into());
+        }
+    }
+
+    /// Cirrus has not read it again for another account.
+    #[test]
+    fn an_older_price_of_another_account_changes_nothing() {
+        let quotes = Quotes::default();
+        let late = friday() + chrono::TimeDelta::minutes(5);
+        quotes.take(&[row("I1", (101.0, 0.0), Some(late))], late);
+        quotes.take(&[row("I1", (95.0, 0.0), Some(friday()))], late);
+        assert_eq!(quotes.last(), [(id("I1"), dec!(101))].into());
+
+        quotes.take(&[row("I1", (86.0, 0.0), Some(monday()))], monday());
+        quotes.take(&[row("I1", (95.0, 0.0), Some(friday()))], monday());
+
+        assert_eq!(quotes.last(), [(id("I1"), dec!(86))].into());
         let before = quotes.before(india::day(monday()));
         assert_eq!(before, [(id("I1"), dec!(101))].into());
     }
