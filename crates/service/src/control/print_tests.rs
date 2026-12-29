@@ -40,7 +40,7 @@ fn a_copy_is_one_line_with_what_became_of_it() {
         ),
         (
             CopyState::Skipped,
-            "skipped: it is not a paper account, and only those are copied to",
+            "skipped: it is not known to be a paper account, and only those are copied to",
         ),
         (CopyState::Rejected, "refused: no margin [2J now"),
         (CopyState::Unknown, "nobody knows whether it was placed"),
@@ -48,6 +48,17 @@ fn a_copy_is_one_line_with_what_became_of_it() {
         let lines = copies(&[copy_row(state)]);
         assert_eq!(lines, [("c1".to_string(), format!("{begin}{end}"))]);
     }
+}
+
+/// Somebody who tries it in the evening must not look for a fault.
+#[test]
+fn an_entry_after_closing_says_so() {
+    let row = CopyRow {
+        reason: Some(SkipReason::MarketClosed),
+        ..copy_row(CopyState::Skipped)
+    };
+    let shown = &copies(&[row])[0].1;
+    assert!(shown.ends_with("skipped: the market is closed, as far as TradinX knows"));
 }
 
 /// A name that somebody else chose must not write on the terminal.

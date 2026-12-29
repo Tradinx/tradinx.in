@@ -202,7 +202,7 @@ async fn paper_only_refuses_a_real_follower() {
     lead(&site, Side::Buy);
     let is_skipped = || async {
         let copies = worked(&site, &["copies"]).await.output;
-        copies.contains("skipped: it is not a paper account")
+        copies.contains("skipped: it is not known to be a paper account")
     };
     until("the entry is not skipped", is_skipped).await;
     assert_eq!((site.fake.placed(), held(&site)), (placed, 75));

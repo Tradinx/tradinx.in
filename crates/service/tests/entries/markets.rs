@@ -36,7 +36,7 @@ async fn are_sent(name: &str, seconds: u64, instruments: &[FakeInstrument]) -> V
         let copies = desk.step(&order).await.copies;
         let copy = desk.send(&copies).await.remove(0);
         if copy.state == CopyState::Skipped {
-            assert_eq!(copy.reason, Some(SkipReason::TooLate));
+            assert_eq!(copy.reason, Some(SkipReason::MarketClosed));
         }
         sent.push(copy.state == CopyState::Sent);
     }

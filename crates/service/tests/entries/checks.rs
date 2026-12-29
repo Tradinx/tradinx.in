@@ -109,7 +109,7 @@ async fn after_closing_only_commodities_are_sent() {
     let sent = desk.send(&[stock, copper].concat()).await;
 
     assert_eq!(states(&sent), [CopyState::Skipped, CopyState::Sent]);
-    assert_eq!(sent[0].reason, Some(SkipReason::TooLate));
+    assert_eq!(sent[0].reason, Some(SkipReason::MarketClosed));
     assert_eq!(desk.orders_of("F1").len(), 2);
 }
 

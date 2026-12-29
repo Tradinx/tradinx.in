@@ -25,6 +25,8 @@ pub enum SkipReason {
     ProductOff,
     ProductNotSupported,
     TooLate,
+    /// Its market is closed, or nobody knows that it is open.
+    MarketClosed,
     NoPrice,
     PriceMoved,
     HoldsOtherSide,

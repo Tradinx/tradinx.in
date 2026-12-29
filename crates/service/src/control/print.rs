@@ -224,6 +224,7 @@ fn reason(reason: SkipReason) -> &'static str {
         SkipReason::ProductNotSupported => "this product cannot be copied",
         SkipReason::TooLate => "it was too late",
         SkipReason::NoPrice => "the price of the lead is not known",
+        SkipReason::MarketClosed => "the market is closed, as far as TradinX knows",
         SkipReason::PriceMoved => "the price moved too far",
         SkipReason::HoldsOtherSide => "the account still holds the other side",
         SkipReason::MaxLots => "too many lots would be open",
@@ -234,7 +235,9 @@ fn reason(reason: SkipReason) -> &'static str {
         SkipReason::PositionTurned => "the account holds the other side, not from copying",
         SkipReason::TurnedOnAgain => "the setup was turned on again meanwhile",
         SkipReason::ClosedBefore => "the units were closed before",
-        SkipReason::OnlyPaper => "it is not a paper account, and only those are copied to",
+        SkipReason::OnlyPaper => {
+            "it is not known to be a paper account, and only those are copied to"
+        }
     }
 }
 
