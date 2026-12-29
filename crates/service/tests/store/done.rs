@@ -35,9 +35,19 @@ async fn exit_of(db: &TestDb, exit: &Copy) -> Copy {
 #[tokio::test]
 async fn nothing_is_done_when_something_has_changed_since_it_was_read() {
     let (db, lease, first, book, exit) = told("done_changed").await;
+    let save = async |seen, book: &Book, exit| {
+        let change = DoneChange {
+            seen,
+            books: &[(book.clone(), false)],
+            exits: std::slice::from_ref(exit),
+        };
+        db.store.save_done(&lease, USER, &change).await
+    };
     // The same is told once more, and then something else in the same moment.
     db.clock.advance(1);
     let again = raise(&db, &alert(AlertKind::ExitedTooMuch)).await;
+    let done = save(&first, &book, &exit).await;
+    assert_eq!(done, Err(StoreError::Conflict));
     let other = Alert {
         text: "The second text.".into(),
         ..alert(AlertKind::ExitedTooMuch)
@@ -51,17 +61,11 @@ async fn nothing_is_done_when_something_has_changed_since_it_was_read() {
     };
     let changed = (exit.1.clone(), exit.0.clone());
     for (seen, book, exit) in [
-        (&first, &book, &exit),
         (&again, &book, &exit),
         (&seen, &old, &exit),
         (&seen, &book, &changed),
     ] {
-        let change = DoneChange {
-            seen,
-            books: &[(book.clone(), false)],
-            exits: std::slice::from_ref(exit),
-        };
-        let done = db.store.save_done(&lease, USER, &change).await;
+        let done = save(seen, book, exit).await;
         assert_eq!(done, Err(StoreError::Conflict));
     }
     let open = db.store.open_alerts(USER).await.unwrap();
@@ -69,12 +73,7 @@ async fn nothing_is_done_when_something_has_changed_since_it_was_read() {
     assert_eq!(saved_book(&db).await, book);
     assert_eq!(exit_of(&db, &exit.0).await, exit.0);
 
-    let change = DoneChange {
-        seen: &seen,
-        books: &[(book.clone(), false)],
-        exits: std::slice::from_ref(&exit),
-    };
-    let done = db.store.save_done(&lease, USER, &change).await;
+    let done = save(&seen, &book, &exit).await;
 
     assert_eq!(done, Ok(Vec::new()));
     assert_eq!(db.store.open_alerts(USER).await.unwrap(), []);

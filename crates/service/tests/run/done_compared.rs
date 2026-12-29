@@ -2,13 +2,13 @@
 //! 150 copied units at first, and the exit of 75 was refused.
 
 use tradinx::alerts::AlertKind;
-use tradinx::run::{Done, Says};
+use tradinx::run::{Done, DoneError, Says};
 use tradinx_core::Side;
 use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::access_back::{remove, until_text, BACK};
 use crate::done::{click, done, seen};
-use crate::exit_now::{all_is_over, one_refused, refused};
+use crate::exit_now::{one_refused, refused};
 use crate::failing::two_setups;
 use crate::house::*;
 use crate::repeats::{sell_by_hand, turn_off};
@@ -32,7 +32,8 @@ async fn the_position_is_asked_for_anew() {
     assert_eq!(house.held("F1").await, 75);
 }
 
-/// The user sells while the position is on its way to the service.
+/// The lead buys, and that is copied while the position is on its way to the service.
+/// What was read has none of the new units, so it would look as if the 75 were gone.
 #[tokio::test]
 async fn a_position_from_before_a_fill_is_read_again() {
     let (house, service) = one_refused("compared_fill").await;
@@ -40,19 +41,25 @@ async fn a_position_from_before_a_fill_is_read_again() {
     house.looked_at().await;
     // Only the second read is newer than what was known.
     let (first, second) = (Gate::new(), Gate::new());
-    first.open();
-    for gate in [first, second.clone()] {
-        house.fake().script(Behaviour::HoldRead(gate));
+    for gate in [&first, &second] {
+        house.fake().script(Behaviour::HoldRead(gate.clone()));
     }
     let asked = click(&service, &told, Says::Gone);
+    house.until_reached(&first).await;
+    house.pass(3).await;
+    first.open();
     house.until_reached(&second).await;
-    sell_by_hand(&house);
-    house.pass(2).await;
+    house.lead(Side::Buy, 75);
+    house.until_held("F1", 225).await;
 
     second.open();
 
-    assert_eq!(house.answered(asked).await, Ok(Done::default()));
-    all_is_over(&house, 75, 75).await;
+    let answer = house.answered(asked).await;
+    let Err(DoneError::DoesNotFit(places)) = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!((places[0].holds, places[0].would_count), (225, 150));
+    assert_eq!(house.held("F1").await, 225);
 }
 
 /// Whoever has gone away does not know that it was done.

@@ -45,6 +45,24 @@ pub async fn one_refused(name: &str) -> (House, Service) {
     (house, service)
 }
 
+/// An entry of 75 for F1 has no result and is given up. Gives its tag: it can still fill.
+pub async fn one_given_up(house: &House) -> String {
+    let before = house.orders_of("F1").len();
+    let state = OrderState::Unknown;
+    house.fake().script(Behaviour::UnknownSlice { state });
+    house.lead(Side::Buy, 75);
+    house
+        .until("the entry was not sent", || async {
+            house.orders_of("F1").len() == before + 1
+        })
+        .await;
+    let is_over = || async { house.open_copies().await.is_empty() };
+    house.pass_until("the entry is not given up", is_over).await;
+    house.fake().clear_script();
+    house.looked_at().await;
+    house.orders_of("F1")[before].order_tag.clone()
+}
+
 pub async fn until_position(house: &House, units: i64) {
     let what = format!("F1 does not have {units}");
     house
@@ -182,7 +200,56 @@ async fn no_more_goes_than_the_account_holds() {
         house.pass(GIVEN_UP).await;
         assert_eq!(house.position("F1"), left, "{name}");
         assert!(house.alert(AlertKind::ExitNeeded).await.is_none(), "{name}");
+        if name == "some" {
+            let exit = house.exits("F1").await.pop().unwrap();
+            assert_eq!(exit.units, 75, "the others are gone");
+        }
+        if name == "turned" {
+            // All of them have left the book, and not only those that were short.
+            let told = house.until_alert(AlertKind::PositionTurned).await.alert;
+            assert!(told.text.contains("150 units of I1"), "{}", told.text);
+        }
     }
+}
+
+/// An entry that was given up fills while the position is on its way to the service.
+/// So what was read has none of its units, and they must not count as gone.
+#[tokio::test]
+async fn units_that_fill_meanwhile_do_not_count_as_gone() {
+    let (house, service) = one_refused("now_meanwhile").await;
+    let tag = one_given_up(&house).await;
+    let gate = Gate::new();
+    house.fake().script(Behaviour::HoldRead(gate.clone()));
+    let asked = units(&pressed(&house, &service).await).unwrap();
+    house.until_reached(&gate).await;
+
+    house.fake().settle(&tag, Settlement::Filled);
+    let is_counted = || async { house.held("F1").await + by_hand(&house).await == 225 };
+    house.pass_until("it is not counted", is_counted).await;
+    gate.open();
+
+    until_position(&house, 225 - asked).await;
+    let is_over = || async { house.open_copies().await.is_empty() };
+    house.pass_until("the exit is not over", is_over).await;
+    let counted = house.held("F1").await;
+    assert_eq!(counted, house.position("F1"));
+}
+
+/// Whoever has gone away does not know that it was sent.
+#[tokio::test]
+async fn nothing_goes_for_a_caller_that_has_gone() {
+    let (house, service) = one_refused("now_gone").await;
+    house.looked_at().await;
+    let sent = house.sends();
+    let asked = press(&service);
+    // It has asked by then, and the answer needs more than that.
+    tokio::task::yield_now().await;
+
+    asked.abort();
+
+    house.looked_at().await;
+    assert_eq!((house.sends(), house.position("F1")), (sent, 150));
+    assert_eq!(by_hand(&house).await, 0);
 }
 
 /// An entry fills after the follower has stopped. The lead still holds its own, and

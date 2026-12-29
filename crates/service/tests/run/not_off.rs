@@ -4,14 +4,16 @@
 
 use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
-use tradinx::run::{DeleteError, NotReady, TurnOnError};
+use tradinx::run::{DeleteError, ExitNowError, NotReady, TakeLeadError, TurnOnError};
 use tradinx_core::{Setup, SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::access_back::{remove, until_text, BACK};
+use crate::exit_now::{one_refused, pressed};
 use crate::failing::two_setups;
 use crate::house::*;
 use crate::repeats::{asked_once, no_answer, sell_by_hand, GIVEN_UP};
+use crate::taking_over;
 use crate::unreadable::{is_marked_as_done, until_open};
 use crate::world::{DAY, USER};
 
@@ -233,6 +235,27 @@ async fn a_setup_is_not_on_again_while_an_open_alert_says_that_it_must_be_off() 
     in_charge(&service).await;
     house.lead(Side::Sell, 75);
     house.until_held("F1", 0).await;
+}
+
+/// It copies and exits nothing, although it is saved as on. So nothing is done for it.
+#[tokio::test]
+async fn a_setup_that_is_not_off_yet_does_nothing_that_the_user_asks_for() {
+    let (house, service) = one_refused("off_asked").await;
+    cannot_be_saved(&house, true).await;
+    remove(&house).await;
+    until_text(&house, NOT_OFF).await;
+    house.world.logged_in(USER).await;
+    until_text(&house, BACK).await;
+    house.looked_at().await;
+    let sent = house.sends();
+
+    let away = NotReady::DatabaseAway;
+    let asked = pressed(&house, &service).await;
+    assert_eq!(asked, Err(ExitNowError::NotReady(away)));
+    let asked = taking_over::done(&house, &service, 75).await;
+    assert_eq!(asked, Err(TakeLeadError::NotReady(away)));
+
+    assert_eq!((house.held("F1").await, house.sends()), (150, sent));
 }
 
 /// The alert is what the next task knows of it.
