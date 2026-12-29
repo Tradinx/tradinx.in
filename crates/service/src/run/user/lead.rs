@@ -197,6 +197,7 @@ impl UserLoop {
                 .filter(|account| day.1.is_unreadable(account))
                 .cloned()
                 .collect(),
+            unclear: self.ctx.unclear.of(&setup.id),
         }
     }
 }

@@ -256,6 +256,7 @@ impl UserLoop {
         self.end_book(&setup).await?;
         self.ctx.create_book(&setup, version, &book).await?;
         self.has_new_book(&setup.id);
+        self.ctx.unclear.remove_setup(&setup.id);
         // Only now, or a fill could be copied that is in no book yet.
         let on = Setup {
             state: SetupState::On,

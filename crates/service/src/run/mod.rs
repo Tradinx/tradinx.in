@@ -17,6 +17,7 @@ mod removed;
 mod runner;
 mod term;
 mod texts;
+mod unclear;
 mod user;
 
 pub use ctx::{Ctx, Notice, Parts, Timings};

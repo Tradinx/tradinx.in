@@ -279,11 +279,12 @@ pub fn position_changed(setup: &Setup, book: &Book, differs: &LeadDiffers) -> Al
         "Lead account {} holds {} of {} at the broker, but {} by the orders that were copied. \
          Something changed the position without a trade that could be copied. {open} Compare the \
          positions in your broker's app, and then choose \"Done\" to go on from what the lead \
-         holds now.",
+         holds now. Until then no new entries of {} are copied. Exits go on.",
         lead.0,
         of_a_position(differs.held),
         key.instrument.0,
-        of_a_position(differs.expected)
+        of_a_position(differs.expected),
+        key.instrument.0
     );
     Alert {
         setup_id: Some(setup.id.clone()),

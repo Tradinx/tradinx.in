@@ -23,6 +23,8 @@ pub struct Checked {
     book: Option<Book>,
     /// None when it is not known.
     market: Option<Market>,
+    /// The lead does not hold what its orders say.
+    is_unclear: bool,
 }
 
 impl Checked {
@@ -51,6 +53,7 @@ impl Checked {
             setup: ctx.setup(&copy.setup_id).await?,
             book: ctx.store.book(&ctx.user, &copy.setup_id).await?,
             market: market.cloned(),
+            is_unclear: ctx.unclear.has(&copy.setup_id, &copy.key.instrument),
         })
     }
 
@@ -92,6 +95,9 @@ impl Checked {
         let found = followers.find(|row| row.account == copy.follower);
         let follower = found.ok_or(SkipReason::FollowerStopped)?;
         check_state(setup, follower, at)?;
+        if self.is_unclear {
+            return Err(SkipReason::LeadPositionUnclear);
+        }
         // A book that began since then knows nothing of this entry, so nobody
         // would close what it buys.
         let book = self.book.as_ref().filter(|book| is_waiting(book, copy));

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fills::Fill;
 use crate::setup::{Follower, FollowerState, Setup, SetupState, Size};
-use crate::types::{AccountId, Product, Segment, Side};
+use crate::types::{AccountId, InstrumentId, Product, Segment, Side};
 
 /// India is this far ahead of UTC, all year.
 const INDIA_OFFSET_MINUTES: i64 = 5 * 60 + 30;
@@ -33,6 +33,9 @@ pub enum SkipReason {
     BelowOneLot,
     /// Nobody can read what the account has lost today.
     DayUnreadable,
+    /// The lead does not hold what its orders say, and the user was asked to look at
+    /// it.
+    LeadPositionUnclear,
     /// There was nothing left to exit.
     AlreadyFlat,
     /// The account holds the other side, which is not from copying.
@@ -53,6 +56,10 @@ pub struct Conditions {
     /// The accounts of which that cannot be said.
     #[serde(default)]
     pub day_unreadable: BTreeSet<AccountId>,
+    /// The contracts of which the lead does not hold what its orders say. What looks
+    /// like an entry can be the way back to flat there.
+    #[serde(default)]
+    pub unclear: BTreeSet<InstrumentId>,
 }
 
 /// What the follower has open already, as far as it matters for a new entry.
@@ -120,6 +127,9 @@ pub fn check_entry(
     }
     check_allowed(follower, segment, fill.key.product)?;
     check_delay(follower, fill.at, conditions.now)?;
+    if conditions.unclear.contains(&fill.key.instrument) {
+        return Err(SkipReason::LeadPositionUnclear);
+    }
     if exposure.holds_other_side {
         return Err(SkipReason::HoldsOtherSide);
     }

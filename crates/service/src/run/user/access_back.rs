@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tradinx_core::{AccountId, Book, InDoubt, Setup, SetupState};
 
+use super::super::unclear;
 use super::lead::Waits;
 use super::state::UserLoop;
 use super::texts;
@@ -64,6 +65,7 @@ impl UserLoop {
         let told: Vec<_> = open.iter().map(|row| &row.alert).collect();
         let named = removals(&told).into_iter().flat_map(|row| row.not_off);
         self.ctx.removed.add(named);
+        self.ctx.unclear.set(unclear::told(told));
         Ok(())
     }
 
