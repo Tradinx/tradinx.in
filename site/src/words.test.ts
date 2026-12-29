@@ -1,0 +1,54 @@
+import { expect, test } from 'vitest'
+import type { Copy, Follower } from './api/types.ts'
+import { copyTag, copyWhy, followerTag, isMissed, setupTag, sizeText } from './words.ts'
+
+const copy = { state: 'skipped', reason: 'maxLots', text: null } as Copy
+
+test('a known reason has our words', () => {
+  expect(copyWhy(copy)).toBe('Too many lots would be open')
+  expect(copyWhy({ ...copy, reason: 'priceMoved', state: 'partlyCopied' })).toBe('Price moved before the rest filled')
+})
+
+test('an unknown reason shows the text of the server', () => {
+  expect(copyWhy({ ...copy, reason: 'moonPhase', text: 'The moon was full.' })).toBe('The moon was full.')
+  expect(copyWhy({ ...copy, reason: 'toString', text: 'Not a reason.' })).toBe('Not a reason.')
+  expect(copyWhy({ ...copy, reason: 'moonPhase' })).toBe('No reason was given')
+})
+
+test('the words of the broker are kept', () => {
+  expect(copyWhy({ ...copy, state: 'rejected', reason: null, text: 'Not enough margin' })).toBe('Not enough margin')
+})
+
+test('a copy without a problem says nothing, and one without an answer says so', () => {
+  expect(copyWhy({ ...copy, state: 'copied', reason: null })).toBe('')
+  expect(copyWhy({ ...copy, state: 'notKnown', reason: null })).toBe('Nobody answered what became of this order')
+})
+
+test('a state that the site does not know is never shown as a good one', () => {
+  expect(copyTag('exploded' as Copy['state'])).toEqual({ tone: 'bad', text: 'Not known' })
+  expect(setupTag('exploded' as never, null)).toEqual({ tone: 'bad', text: 'Not known' })
+})
+
+test('an exit with nothing to exit is not counted as missed', () => {
+  expect(isMissed(copy)).toBe(true)
+  expect(isMissed({ ...copy, reason: 'alreadyFlat' })).toBe(false)
+  expect(isMissed({ ...copy, state: 'copied', reason: null })).toBe(false)
+})
+
+test('a follower shows what counts for it now, so the setup comes first', () => {
+  const follower = { state: 'on' } as Follower
+  expect(followerTag(follower, 'on').text).toBe('Copying')
+  expect(followerTag(follower, 'paused').text).toBe('Paused')
+  expect(followerTag({ ...follower, state: 'stopped' }, 'paused').text).toBe('Stopped')
+  expect(followerTag(follower, 'off').text).toBe('Off')
+  expect(followerTag(follower, 'unreadable').text).toBe('Cannot be read')
+})
+
+test('a start that is under way is shown as such', () => {
+  expect(setupTag('off', { state: 'underWay' })).toEqual({ tone: 'warn', text: 'Turning on' })
+})
+
+test('sizes', () => {
+  expect(sizeText({ multiplier: '0.50' })).toBe('0.5x the lead')
+  expect(sizeText({ fixedLots: 1 })).toBe('1 lot each time')
+})

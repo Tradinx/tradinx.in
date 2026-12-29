@@ -1,0 +1,6 @@
+{
+  "name": "fsevents",
+  "version": "2.3.3",
+  "description": "Stands in for the real package, which brings an install script. Vite watches files without it.",
+  "private": true
+}
