@@ -1,11 +1,14 @@
 //! The `tradinx` program itself: its settings, signals, log and commands. The
-//! time is real here. They need Docker.
+//! time is real here, so no test of it waits for a copied entry. Those run the
+//! service inside of the test, see `inside`. They need Docker.
 
 #[allow(dead_code)]
 #[path = "login/browser.rs"]
 mod browser;
 #[path = "program/copying.rs"]
 mod copying;
+#[path = "program/inside.rs"]
+mod inside;
 #[path = "program/line.rs"]
 mod line;
 #[allow(dead_code)]

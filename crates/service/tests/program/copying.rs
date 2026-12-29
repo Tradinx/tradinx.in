@@ -6,7 +6,8 @@ use rust_decimal_macros::dec;
 use tradinx_core::{Product, Side};
 use tradinx_fake_cirrus::{FakeAccount, FakeInstrument};
 
-use crate::site::{until, Done, Running, Site, CLIENT_SECRET, KEY, USER};
+use crate::inside::Inside;
+use crate::site::{until, Done, Site, CLIENT_SECRET, KEY, USER};
 
 /// The lead L1 with this broker, and the follower F1 with that one.
 fn add_accounts(site: &Site, follower: Option<&str>) {
@@ -51,75 +52,123 @@ fn secrets(site: &Site, cookies: impl IntoIterator<Item = String>) -> Vec<String
     secrets
 }
 
-#[tokio::test]
-async fn logs_never_contain_tokens() {
-    let mut site = Site::new("prog_logs").await;
-    let folder = site.path("feed");
-    site.set("TRADINX_RECORD_DIR", &folder);
-    add_accounts(&site, Some("paper"));
-    let service = site.started().await;
-    let browser = site.log_in().await;
-    let cookies: Vec<_> = browser.cookies.values().cloned().collect();
-    let mut shown = String::new();
-    let file = write_setup(&site);
-    for args in [&["accounts"][..], &["setup", "apply", &file]] {
-        shown += &worked(&site, args).await.output;
-    }
-    let on = worked(&site, &["setup", "on", "S1"]).await.output;
-    assert!(on.contains("Turning on S1"), "{on}");
-    lead(&site, Side::Buy);
-    until("nothing is copied", || async { held(&site) == 75 }).await;
+/// What the user has seen, and what a stranger must not.
+struct Shown {
+    text: String,
+    cookies: Vec<String>,
+}
 
-    // A token that ends early is refused once and renewed, and the next one is
-    // refused for good.
+async fn turned_on(site: &Site) -> Shown {
+    let browser = site.log_in().await;
+    let cookies = browser.cookies.values().cloned().collect();
+    let mut text = String::new();
+    let file = write_setup(site);
+    for args in [&["accounts"][..], &["setup", "apply", &file]] {
+        text += &worked(site, args).await.output;
+    }
+    let on = worked(site, &["setup", "on", "S1"]).await.output;
+    assert!(on.contains("Turning on S1"), "{on}");
+    text += &on;
+    Shown { text, cookies }
+}
+
+/// A token that ends early is refused once and renewed.
+async fn token_renewed(site: &Site) -> String {
     let newest = || {
-        site.fake
-            .issued()
-            .into_iter()
-            .rfind(|t| t.starts_with("pa_"))
+        let issued = site.fake.issued().into_iter();
+        issued.rev().find(|token| token.starts_with("pa_")).unwrap()
     };
-    let first = newest().unwrap();
+    let first = newest();
     site.fake.revoke_token(&first);
-    shown += &worked(&site, &["accounts"]).await.output;
-    assert_ne!(newest().unwrap(), first);
-    lead(&site, Side::Sell);
-    until("nothing is exited", || async { held(&site) == 0 }).await;
+    let text = worked(site, &["accounts"]).await.output;
+    assert_ne!(newest(), first);
+    text
+}
+
+/// The next one is refused for good.
+async fn access_removed(site: &Site, log: impl Fn() -> String) -> String {
     site.fake.disconnect(USER);
     until("nobody notices the refusal", || async {
-        service.log().contains("AccessRemoved")
+        log().contains("AccessRemoved")
     })
     .await;
+    let mut text = String::new();
     for args in [&["copies"][..], &["alerts"], &["setups"]] {
-        shown += &worked(&site, args).await.output;
+        text += &worked(site, args).await.output;
     }
     assert_eq!(site.run(&["accounts"]).await.code, Some(1));
-    let log = service.log();
-    assert_eq!(service.stop().await, Some(0));
+    text
+}
 
-    assert!(log.contains("in charge") && shown.contains("copied 75 at 101"));
+/// In the log, in what the commands show, and in what is recorded.
+fn assert_nothing_secret(site: &Site, log: &str, shown: Shown) -> String {
     let is_dated = |line: &str| line.starts_with("20") && line.contains("Z ");
-    assert!(log.lines().all(is_dated), "{log}");
+    assert!(
+        log.contains("in charge") && log.lines().all(is_dated),
+        "{log}"
+    );
     let mut recorded = String::new();
-    for file in fs::read_dir(&folder).unwrap() {
+    for file in fs::read_dir(site.get("TRADINX_RECORD_DIR")).unwrap() {
         recorded += &fs::read_to_string(file.unwrap().path()).unwrap();
     }
-    assert!(recorded.contains("order_update"));
-    let secrets = secrets(&site, cookies);
+    let secrets = secrets(site, shown.cookies);
     assert!(secrets.len() >= 9, "{}", secrets.len());
     for secret in secrets {
-        for text in [&log, &shown, &on, &recorded] {
+        for text in [log, &shown.text, &recorded] {
             assert!(!text.contains(&secret), "{secret} is in {text}");
         }
     }
     for text in ["?code=", "Bearer ", "mongodb://"] {
         assert!(!log.contains(text), "{text} is in {log}");
     }
+    recorded
 }
 
-async fn restarted(site: &mut Site, service: Running, paper_only: &str) -> Running {
+async fn recording(name: &str) -> Site {
+    let mut site = Site::new(name).await;
+    let folder = site.path("feed");
+    site.set("TRADINX_RECORD_DIR", &folder);
+    add_accounts(&site, Some("paper"));
+    site
+}
+
+#[tokio::test]
+async fn logs_never_contain_tokens() {
+    let site = recording("prog_logs").await;
+    let service = Inside::started(&site).await;
+    let mut shown = turned_on(&site).await;
+    lead(&site, Side::Buy);
+    until("nothing is copied", || async { held(&site) == 75 }).await;
+    shown.text += &token_renewed(&site).await;
+    lead(&site, Side::Sell);
+    until("nothing is exited", || async { held(&site) == 0 }).await;
+    shown.text += &access_removed(&site, || service.log()).await;
+    let log = service.log();
+    service.stop().await;
+
+    assert!(shown.text.contains("copied 75 at 101"), "{}", shown.text);
+    let recorded = assert_nothing_secret(&site, &log, shown);
+    assert!(recorded.contains("order_update"));
+}
+
+/// The same for what the program itself writes, at any hour, so without an order.
+#[tokio::test]
+async fn the_program_writes_no_tokens() {
+    let site = recording("prog_output").await;
+    let service = site.started().await;
+    let mut shown = turned_on(&site).await;
+    shown.text += &token_renewed(&site).await;
+    shown.text += &access_removed(&site, || service.log()).await;
+    let log = service.log();
     assert_eq!(service.stop().await, Some(0));
+    assert!(log.contains("paper only"), "{log}");
+    assert_nothing_secret(&site, &log, shown);
+}
+
+async fn restarted(site: &mut Site, service: Inside, paper_only: &str) -> Inside {
+    service.stop().await;
     site.set("TRADINX_PAPER_ONLY", paper_only);
-    site.started().await
+    Inside::started(site).await
 }
 
 /// Missing, unknown or real: only the exact word `paper` counts. And a setting
@@ -128,7 +177,7 @@ async fn restarted(site: &mut Site, service: Running, paper_only: &str) -> Runni
 async fn paper_only_refuses_a_real_follower() {
     let mut site = Site::new("prog_paper").await;
     add_accounts(&site, Some("zerodha"));
-    let service = site.started().await;
+    let service = Inside::started(&site).await;
     assert!(service.log().contains("paper only"));
     site.log_in().await;
     worked(&site, &["setup", "apply", &write_setup(&site)]).await;
@@ -161,7 +210,7 @@ async fn paper_only_refuses_a_real_follower() {
     lead(&site, Side::Sell);
     lead(&site, Side::Sell);
     until("nothing is exited", || async { held(&site) == 0 }).await;
-    assert_eq!(service.stop().await, Some(0));
+    service.stop().await;
 }
 
 /// What is new is shown while it happens.
@@ -169,7 +218,7 @@ async fn paper_only_refuses_a_real_follower() {
 async fn copies_can_be_followed() {
     let site = Site::new("prog_follow").await;
     add_accounts(&site, Some("paper"));
-    let service = site.started().await;
+    let service = Inside::started(&site).await;
     site.log_in().await;
     worked(&site, &["setup", "apply", &write_setup(&site)]).await;
     let mut watching = site.start_with(&["copies", "--follow"]);
@@ -179,7 +228,7 @@ async fn copies_can_be_followed() {
         watching.log().contains("copied 75 at 101")
     })
     .await;
-    assert_eq!(service.stop().await, Some(0));
+    service.stop().await;
     until("nobody says that the service is gone", || async {
         watching.log().contains("Waiting for it")
     })

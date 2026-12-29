@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use std::panic::{self, PanicHookInfo};
 use std::sync::Arc;
 
-use tracing::Level;
+use tracing::{Level, Subscriber};
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -25,19 +25,34 @@ const SHORTEST_SECRET: usize = 6;
 /// What a word of an address cannot hold, or not where it is secret.
 const BETWEEN_WORDS: [char; 9] = [' ', '"', '\'', '(', ')', '<', '>', ',', '`'];
 
-/// Begins the log of this program. Only our own events are written: those of a
-/// library can hold addresses and headers.
+/// Begins the log of this program on the standard output. A line that cannot be
+/// written, for example on a full disk, is lost, and the copying goes on.
 pub fn start(config: &Config) {
+    let log = written_by(config, |line| {
+        let _ = io::stdout().lock().write_all(line);
+    });
+    // It fails when there is one already, and that one is as good.
+    let _ = log.try_init();
+    panic::set_hook(Box::new(log_panic));
+}
+
+/// Only our own events are written: those of a library can hold addresses and
+/// headers. `write` gets each line as a whole, without what is secret.
+pub fn written_by(
+    config: &Config,
+    write: impl Fn(&[u8]) + Send + Sync + 'static,
+) -> impl Subscriber + Send + Sync {
     let log = tracing_subscriber::fmt()
         .with_max_level(Level::INFO)
         .with_ansi(false)
         .log_internal_errors(false)
-        .with_writer(Masked::new(secrets_of(config)))
+        .with_writer(Masked {
+            secrets: secrets_of(config).into(),
+            write: Arc::new(write),
+        })
         .finish();
     let own = filter_fn(|event| event.target().starts_with("tradinx"));
-    // It fails when there is one already, and that one is as good.
-    let _ = log.with(own).try_init();
-    panic::set_hook(Box::new(log_panic));
+    log.with(own)
 }
 
 /// The place and nothing else: the message can hold anything.
@@ -60,17 +75,13 @@ fn secrets_of(config: &Config) -> Vec<String> {
     secrets
 }
 
+/// Gets a line with its end.
+type Output = dyn Fn(&[u8]) + Send + Sync;
+
 #[derive(Clone)]
 struct Masked {
     secrets: Arc<[String]>,
-}
-
-impl Masked {
-    fn new(secrets: Vec<String>) -> Masked {
-        Masked {
-            secrets: secrets.into(),
-        }
-    }
+    write: Arc<Output>,
 }
 
 impl<'a> MakeWriter<'a> for Masked {
@@ -82,16 +93,14 @@ impl<'a> MakeWriter<'a> for Masked {
 }
 
 impl Write for Masked {
-    /// Gets each event as a whole. When it cannot be written, for example on a
-    /// full disk, it is lost, and the copying goes on.
+    /// Gets each event as a whole.
     fn write(&mut self, event: &[u8]) -> io::Result<usize> {
         let line = clean(&String::from_utf8_lossy(event), &self.secrets) + "\n";
-        let _ = io::stdout().lock().write_all(line.as_bytes());
+        (self.write)(line.as_bytes());
         Ok(event.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        let _ = io::stdout().lock().flush();
         Ok(())
     }
 }

@@ -71,12 +71,17 @@ impl fmt::Display for ServeError {
 
 impl std::error::Error for ServeError {}
 
-/// Runs until `stop`.
+/// Runs until `stop`. The program gives it the clock of the computer, and only a
+/// test another one.
 ///
 /// Then it takes no new request, lets those that have begun come to their end, and
 /// gives up the lease last. All limits of the stop together are 55 seconds:
 /// `WEB_STOP`, about 25 for the copying, and `CONTROL_STOP`.
-pub async fn serve(config: Config, stop: CancellationToken) -> Result<(), ServeError> {
+pub async fn serve(
+    config: Config,
+    clock: Clock,
+    stop: CancellationToken,
+) -> Result<(), ServeError> {
     let socket = control::open(&config.control_socket).map_err(ServeError::Socket)?;
     let listen = |error| ServeError::Listen(config.listen, error);
     let listener = TcpListener::bind(config.listen).map_err(listen)?;
@@ -98,7 +103,7 @@ pub async fn serve(config: Config, stop: CancellationToken) -> Result<(), ServeE
         store
     };
     if let Some(store) = store {
-        let service = Service::new(&config, store)?;
+        let service = Service::new(&config, store, clock)?;
         // Nobody else sets it.
         let _ = desk.set(service.desk(&config));
         service.run(listener, &stop, control_stop.clone()).await?;
@@ -133,8 +138,10 @@ struct Service {
 }
 
 impl Service {
-    fn new(config: &Config, store: Store) -> Result<Service, ServeError> {
-        let (clock, timeouts) = (Clock::real(), Timeouts::default());
+    fn new(config: &Config, store: Store, clock: Clock) -> Result<Service, ServeError> {
+        let timeouts = Timeouts::default();
+        let of_store = clock.clone();
+        let store = store.with_clock(move || of_store.now());
         let sealer = Sealer::from_hex(config.token_key.expose()).map_err(|_| ServeError::Key)?;
         let sealer = Arc::new(sealer);
         let http = http_client(timeouts).map_err(|_| ServeError::Https)?;

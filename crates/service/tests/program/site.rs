@@ -45,6 +45,11 @@ pub async fn health(listen: SocketAddr) -> Option<u16> {
     Some(status)
 }
 
+pub async fn in_charge(listen: SocketAddr) {
+    let is_healthy = || async { health(listen).await == Some(200) };
+    until("it is not in charge", is_healthy).await;
+}
+
 pub struct Done {
     pub code: Option<i32>,
     /// What it wrote, errors included.
@@ -151,6 +156,10 @@ impl Site {
         &self.settings[name]
     }
 
+    pub fn setting(&self, name: &str) -> Option<String> {
+        self.settings.get(name).cloned()
+    }
+
     /// Something in the folder of this test.
     pub fn path(&self, name: &str) -> String {
         self.folder.join(name).to_str().unwrap().to_string()
@@ -202,10 +211,7 @@ impl Site {
     /// The service is in charge.
     pub async fn started(&self) -> Running {
         let service = self.start();
-        until("it is not in charge", || async {
-            health(self.listen).await == Some(200)
-        })
-        .await;
+        in_charge(self.listen).await;
         service
     }
 

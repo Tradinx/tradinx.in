@@ -11,6 +11,7 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio_util::sync::CancellationToken;
+use tradinx::clock::Clock;
 use tradinx::config::{control_socket, variable, Config};
 use tradinx::{logs, serve};
 
@@ -67,7 +68,7 @@ async fn serve() -> Result<(), String> {
     logs::start(&config);
     let stop = CancellationToken::new();
     stop_at_a_signal(&stop).map_err(|error| format!("No signals can be heard: {error}."))?;
-    let served = serve::serve(config, stop).await;
+    let served = serve::serve(config, Clock::real(), stop).await;
     served.map_err(|error| error.to_string())
 }
 
