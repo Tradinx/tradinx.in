@@ -55,7 +55,7 @@ pub(super) enum Request {
     Apply(Apply),
 }
 
-pub(crate) use access_back::open_places;
+pub(super) use access_back::open_places;
 pub use begin::NotReady;
 pub use changing::{Applied, ChangeError, TurnedOff};
 pub(super) use changing::{Apply, TurnOff};

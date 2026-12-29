@@ -11,6 +11,7 @@ mod gate;
 pub mod hours;
 pub mod ids;
 mod known;
+mod left_open;
 mod login;
 mod market;
 pub mod orders;
@@ -24,10 +25,11 @@ mod user;
 
 pub use ctx::{Ctx, Notice, Parts, Timings};
 pub use gate::{Gate, Permit};
+pub(crate) use left_open::left_open;
+pub use left_open::LeftOpen;
 pub use login::UserTokens;
 pub(crate) use paper::is_paper;
 pub use runner::{Health, Runner, RunnerParts};
-pub(crate) use user::open_places;
 pub use user::{
     Applied, ChangeError, DeleteError, Deleted, NotReady, TurnOnError, TurnedOff, TurnedOn,
 };

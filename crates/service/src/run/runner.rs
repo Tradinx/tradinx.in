@@ -261,7 +261,7 @@ impl Runner {
         }
     }
 
-    fn term(&self) -> Option<Arc<Term>> {
+    pub(super) fn term(&self) -> Option<Arc<Term>> {
         let term = self.term.lock().unwrap_or_else(PoisonError::into_inner);
         term.clone()
     }

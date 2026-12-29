@@ -5,9 +5,10 @@
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use tradinx_core::{CopyState, FollowerState, SetupState, Side, SkipReason};
+use tradinx_core::{CopyState, FollowerState, Side, SkipReason};
 
 use crate::alerts::AlertKind;
+use crate::run::LeftOpen;
 
 /// A longer question is refused.
 pub const LONGEST_QUESTION: usize = 64 * 1024;
@@ -60,8 +61,8 @@ pub enum Answer {
     TurnedOff {
         was_on: bool,
         has_ended_a_start: bool,
-        /// Copied units that nobody exits any more.
-        left_open: Vec<String>,
+        /// The copied units that no new exit closes any more.
+        left_open: LeftOpen,
     },
     Applied {
         setup_id: String,
@@ -147,12 +148,25 @@ pub struct AccountRow {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SetupRow {
-    pub id: String,
-    pub state: SetupState,
-    pub lead: String,
+    /// None when not even that can be read.
+    pub id: Option<String>,
+    pub state: ShownState,
+    /// None when it cannot be read.
+    pub lead: Option<String>,
     pub followers: Vec<FollowerRow>,
-    /// Copied units that are open, a text for each position.
-    pub open: Vec<String>,
+    pub left_open: LeftOpen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShownState {
+    Off,
+    On,
+    Paused,
+    /// It copies and exits nothing any more, and is not saved as off yet.
+    BeingTurnedOff,
+    /// Nobody knows it, because the setup cannot be read.
+    Unreadable,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

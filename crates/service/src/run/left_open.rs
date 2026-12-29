@@ -1,0 +1,206 @@
+//! What a setup has copied and not exited, for a user who may exit it by hand.
+//!
+//! An exit that has left is told apart, also one that ended without a known result:
+//! it may have closed its units already, and whoever exits them once more trades units of their own.
+
+use serde::{Deserialize, Serialize};
+use tradinx_core::{AccountId, Book, Copy, Exiting, Held, InDoubt, PositionKey, Side};
+
+use super::user::open_places;
+use crate::open::units_at;
+use crate::store::{Store, StoreError};
+
+/// An exit can end between the two reads. After so many of them its units are named
+/// as those of one that has left.
+const MOST_READS: usize = 3;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOpen {
+    /// A text for each position with units that no exit is on its way for, or for
+    /// which an open order may still add some.
+    pub open: Vec<String>,
+    /// The same for units whose exit has left. They are not in `open`.
+    pub leaving: Vec<String>,
+    /// True when it could not be read, so there may be others.
+    pub is_unknown: bool,
+}
+
+impl LeftOpen {
+    pub fn unknown() -> LeftOpen {
+        LeftOpen {
+            is_unknown: true,
+            ..LeftOpen::default()
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == LeftOpen::default()
+    }
+
+    /// What there is to say besides `open`, a sentence or more for each.
+    pub fn notes(&self) -> Vec<String> {
+        let leaving = (!self.leaving.is_empty()).then(|| {
+            format!(
+                "An exit has left for these units and may have closed them already: {}. Look at \
+                 the position in your broker's app before you exit any of them by hand.",
+                self.leaving.join(", ")
+            )
+        });
+        let unknown = self.is_unknown.then(|| {
+            "Which copied units are open is not known, because it cannot be read now. Look at \
+             the positions in your broker's app."
+                .to_string()
+        });
+        leaving.into_iter().chain(unknown).collect()
+    }
+}
+
+/// An error only when the database does not answer.
+pub async fn left_open(store: &Store, user: &str, setup_id: &str) -> Result<LeftOpen, StoreError> {
+    match read(store, user, setup_id).await {
+        Err(error @ (StoreError::Unavailable | StoreError::LeaseLost)) => Err(error),
+        Err(error) => {
+            tracing::error!(setup_id, %error, "nobody can say what is open");
+            Ok(LeftOpen::unknown())
+        }
+        found => found,
+    }
+}
+
+async fn read(store: &Store, user: &str, setup_id: &str) -> Result<LeftOpen, StoreError> {
+    let mut reads = 0;
+    loop {
+        reads += 1;
+        // In this order: an exit that waits in the second read had not left by the
+        // first one.
+        let Some(book) = store.book(user, setup_id).await? else {
+            return Ok(LeftOpen::default());
+        };
+        let copies = match book.exiting.is_empty() {
+            true => Vec::new(),
+            false => store.open_copies(user).await?,
+        };
+        let is_over = |exit: &Exiting| !copies.iter().any(|copy| copy.id == exit.copy_id);
+        if reads == MOST_READS || !book.exiting.iter().any(is_over) {
+            return Ok(of(&book, &copies));
+        }
+    }
+}
+
+/// Units that an order may have closed already.
+struct MayBeGone<'a> {
+    account: &'a AccountId,
+    key: &'a PositionKey,
+    side: Side,
+    is_by_hand: bool,
+    /// 0 for an exit that was not worked out: it may take all of its kind.
+    units: i64,
+}
+
+/// `copies` were read after the book.
+fn of(book: &Book, copies: &[Copy]) -> LeftOpen {
+    let only_waits = |exit: &&Exiting| {
+        let copy = copies.iter().find(|copy| copy.id == exit.copy_id);
+        copy.is_some_and(|copy| !has_left(copy))
+    };
+    let left = book.exiting.iter().filter(|exit| !only_waits(exit));
+    let left = left.map(|exit| MayBeGone {
+        account: &exit.account,
+        key: &exit.key,
+        side: exit.side,
+        is_by_hand: exit.is_by_hand,
+        units: exit.units,
+    });
+    let doubts = book.in_doubt.iter();
+    let doubted = doubts
+        .clone()
+        .map(|row| units_at(&row.account, &row.key, -row.units * row.side.sign()));
+    let known = Book {
+        in_doubt: Vec::new(),
+        ..book.clone()
+    };
+    let start = (
+        doubts.fold(known, without_doubt),
+        doubted.collect::<Vec<_>>(),
+    );
+    let (rest, leaving) = left.fold(start, |(rest, named), gone| {
+        let (rest, units) = without(&rest, &gone);
+        let text = (units != 0).then(|| units_at(gone.account, gone.key, units));
+        (rest, named.into_iter().chain(text).collect())
+    });
+    LeftOpen {
+        open: open_places(&rest),
+        leaving,
+        is_unknown: false,
+    }
+}
+
+/// Each try is saved before it leaves. One that was refused has closed nothing.
+fn has_left(exit: &Copy) -> bool {
+    let mut tries = exit.tries.iter();
+    tries.any(|one| one.units > 0 && (!one.is_answered || one.placed_units > 0))
+}
+
+/// The rest of an exit of the rules can have closed units that go only by hand, when
+/// it is for more than the others.
+fn without_doubt(book: Book, doubt: &InDoubt) -> Book {
+    let own = MayBeGone {
+        account: &doubt.account,
+        key: &doubt.key,
+        side: doubt.side,
+        is_by_hand: doubt.is_by_hand,
+        units: doubt.units,
+    };
+    let (book, closed) = without(&book, &own);
+    let beyond = doubt.units - closed.abs();
+    if beyond <= 0 {
+        return book;
+    }
+    let others = MayBeGone {
+        is_by_hand: !own.is_by_hand,
+        units: beyond,
+        ..own
+    };
+    without(&book, &others).0
+}
+
+/// The book without these units, and how many it had of them, with their sign.
+fn without(book: &Book, gone: &MayBeGone<'_>) -> (Book, i64) {
+    let is_of = |row: &Held| {
+        row.account == *gone.account && row.key == *gone.key && row.units * gone.side.sign() < 0
+    };
+    let rows = match gone.is_by_hand {
+        true => &book.by_hand,
+        false => &book.held,
+    };
+    let held = rows.iter().find(|row| is_of(row));
+    let held = held.map_or(0, |row| row.units.abs());
+    let units = match gone.units {
+        0 => held,
+        units => units.min(held),
+    };
+    let closed = -units * gone.side.sign();
+    let rest = rows.iter().map(|row| match is_of(row) {
+        true => Held {
+            units: row.units - closed,
+            ..row.clone()
+        },
+        false => row.clone(),
+    });
+    let rest = rest.collect();
+    let book = match gone.is_by_hand {
+        true => Book {
+            by_hand: rest,
+            ..book.clone()
+        },
+        false => Book {
+            held: rest,
+            ..book.clone()
+        },
+    };
+    (book, closed)
+}
+
+#[cfg(test)]
+#[path = "left_open_tests.rs"]
+mod tests;

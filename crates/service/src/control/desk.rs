@@ -10,12 +10,12 @@ use tradinx_cirrus::{AccountView, Cirrus, CirrusError, NoToken, TokenSource};
 use tradinx_core::{AccountId, Setup};
 use url::Url;
 
-use super::rows;
 use super::setup_file;
 use super::wire::{Answer, Applied, Ask, Question, Reason, Refusal};
+use super::{print, rows};
 use crate::clock::Clock;
-use crate::run::{self, Runner, UserTokens};
-use crate::store::Store;
+use crate::run::{self, left_open, Runner, UserTokens};
+use crate::store::{Found, Store, Unreadable};
 use crate::tokens::Tokens;
 
 /// How many copies are shown.
@@ -90,7 +90,7 @@ impl Desk {
 
     /// A task of its own, so that it goes on when the command is ended.
     fn turn_on(&self, user: String, setup_id: String, leave_open: bool) -> JoinHandle<Answer> {
-        let runner = self.runner.clone();
+        let (runner, store) = (self.runner.clone(), self.store.clone());
         tokio::spawn(async move {
             tracing::info!(setup_id, "a setup is being turned on");
             match runner.turn_on(&user, &setup_id, leave_open).await {
@@ -103,7 +103,7 @@ impl Desk {
                 }
                 Err(error) => {
                     tracing::warn!(setup_id, %error, "a setup was not turned on");
-                    Answer::Refused(error.into())
+                    Answer::Refused(named(&store, &user, &setup_id, error.into()).await)
                 }
             }
         })
@@ -115,7 +115,10 @@ impl Desk {
         setup_id: &str,
         leave_open: bool,
     ) -> Result<Answer, Refusal> {
-        let done = self.runner.turn_off(user, setup_id, leave_open).await?;
+        let done = match self.runner.turn_off(user, setup_id, leave_open).await {
+            Ok(done) => done,
+            Err(error) => return Err(named(&self.store, user, setup_id, error.into()).await),
+        };
         tracing::info!(setup_id, was_on = done.was_on, "a setup was turned off");
         Ok(Answer::TurnedOff {
             was_on: done.was_on,
@@ -127,10 +130,11 @@ impl Desk {
     async fn apply(&self, user: &str, file: &str) -> Result<Answer, Refusal> {
         let others = self.store.found_setups(user).await?.rows;
         let wanted: Setup = setup_file::read(user, file, &others)?;
-        let how = match self.runner.apply(user, &wanted).await? {
-            run::Applied::Created => Applied::Created,
-            run::Applied::Changed => Applied::Changed,
-            run::Applied::Same => Applied::Same,
+        let how = match self.runner.apply(user, &wanted).await {
+            Ok(run::Applied::Created) => Applied::Created,
+            Ok(run::Applied::Changed) => Applied::Changed,
+            Ok(run::Applied::Same) => Applied::Same,
+            Err(error) => return Err(named(&self.store, user, &wanted.id, error.into()).await),
         };
         tracing::info!(setup_id = wanted.id, ?how, "a setup was given");
         Ok(Answer::Applied {
@@ -140,7 +144,10 @@ impl Desk {
     }
 
     async fn setups(&self, user: &str) -> Result<Answer, Refusal> {
-        let setups = self.store.found_setups(user).await?.rows;
+        let Found {
+            rows: setups,
+            unreadable,
+        } = self.store.found_setups(user).await?;
         let accounts = match self.paper_only && !setups.is_empty() {
             true => self.read_accounts(user).await.ok(),
             false => None,
@@ -151,10 +158,14 @@ impl Desk {
         };
         let mut found = Vec::new();
         for setup in setups {
-            let book = self.store.book(user, &setup.id).await?;
-            found.push(rows::setup(&setup, book.as_ref(), left_out));
+            let left_open = left_open(&self.store, user, &setup.id).await?;
+            let is_not_off = self.runner.is_not_off(user, &setup.id);
+            found.push(rows::setup(&setup, is_not_off, left_open, left_out));
         }
-        Ok(Answer::Setups(found))
+        let unreadable = unreadable.iter().map(rows::unreadable);
+        Ok(Answer::Setups(
+            found.into_iter().chain(unreadable).collect(),
+        ))
     }
 
     async fn copies(&self, user: &str) -> Result<Answer, Refusal> {
@@ -207,5 +218,26 @@ impl Desk {
                 "Cirrus did not give the accounts. Try again.",
             )
         })
+    }
+}
+
+/// A refusal of the database says which setup it was when that cannot be read.
+async fn named(store: &Store, user: &str, setup_id: &str, refusal: Refusal) -> Refusal {
+    if refusal.reason != Reason::Failed {
+        return refusal;
+    }
+    let found = store.found_setups(user).await;
+    let unreadable = found.map_or(Vec::new(), |found| found.unreadable);
+    let is_it = |row: &Unreadable| row.setup_id.as_deref() == Some(setup_id);
+    match unreadable.iter().any(is_it) {
+        true => {
+            let text = format!(
+                "{}\n{}",
+                print::unreadable(setup_id),
+                "Nothing was changed."
+            );
+            Refusal { text, ..refusal }
+        }
+        false => refusal,
     }
 }

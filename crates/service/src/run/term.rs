@@ -10,6 +10,7 @@ use tokio_util::task::TaskTracker;
 use super::again::Restarts;
 use super::broken::why;
 use super::failures::{has_failed, Failures};
+use super::removed::Removed;
 use super::user::{Request, Source, UserLoop};
 use super::{Ctx, Parts};
 
@@ -24,6 +25,8 @@ pub struct Term {
     users: Mutex<BTreeMap<String, mpsc::Sender<Request>>>,
     /// Of each user whose task was started.
     failures: Mutex<Vec<Failures>>,
+    /// What each of them could not turn off.
+    removed: Mutex<BTreeMap<String, Removed>>,
     tasks: TaskTracker,
 }
 
@@ -35,6 +38,7 @@ impl Term {
             stop: CancellationToken::new(),
             users: Mutex::default(),
             failures: Mutex::default(),
+            removed: Mutex::default(),
             tasks: TaskTracker::new(),
         })
     }
@@ -72,12 +76,25 @@ impl Term {
         failures.iter().filter(|user| user.is_failing()).count()
     }
 
+    fn removed(&self) -> MutexGuard<'_, BTreeMap<String, Removed>> {
+        self.removed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// True for a setup that counts as off and may still be saved as on.
+    pub fn is_not_off(&self, user: &str, setup_id: &str) -> bool {
+        let removed = self.removed();
+        removed
+            .get(user)
+            .is_some_and(|row| row.is_not_off(setup_id))
+    }
+
     /// However the task of a user ends, it starts again, and nobody else notices
     /// it. What the user's feed has said and what is under way is kept: there is
     /// one context for the whole term.
     async fn keep_running(&self, user: &str, requests: mpsc::Receiver<Request>) {
         let ctx = Ctx::for_user(&self.parts, user);
         self.failures().push(ctx.failures.clone());
+        self.removed().insert(user.to_string(), ctx.removed.clone());
         let (mut restarts, mut requests) = (Restarts::new(&ctx.clock), requests);
         while !self.stop.is_cancelled() {
             let work = UserLoop::new(&ctx, &self.source, &self.stop);

@@ -3,10 +3,13 @@
 use std::fmt::Write;
 
 use chrono::{DateTime, Utc};
-use tradinx_core::{CopyState, FollowerState, SetupState, Side, SkipReason};
+use tradinx_core::{CopyState, FollowerState, Side, SkipReason};
 
-use super::wire::{AccountRow, AlertRow, Answer, Applied, CopyRow, FollowerRow, Refusal, SetupRow};
+use super::wire::{
+    AccountRow, AlertRow, Answer, Applied, CopyRow, FollowerRow, Refusal, SetupRow, ShownState,
+};
 use crate::india;
+use crate::run::LeftOpen;
 
 const HEADINGS: [&str; 6] = [
     "ACCOUNT",
@@ -106,12 +109,19 @@ fn accounts(rows: &[AccountRow]) -> String {
 }
 
 fn setup(row: &SetupRow) -> String {
-    let state = match row.state {
-        SetupState::Off => "off",
-        SetupState::On => "on",
-        SetupState::Paused => "paused: exits are copied, and no new entries",
+    let id = row.id.as_deref().unwrap_or("without a readable id");
+    let mut text = match row.state {
+        ShownState::Off => format!("Setup {id}: off"),
+        ShownState::On => format!("Setup {id}: on"),
+        ShownState::Paused => format!("Setup {id}: paused: exits are copied, and no new entries"),
+        ShownState::BeingTurnedOff => {
+            format!("Setup {id}: is being turned off. Nothing is copied or exited any more")
+        }
+        ShownState::Unreadable => unreadable(id),
     };
-    let mut text = format!("Setup {}: {state}\n  lead {}", row.id, row.lead);
+    if let Some(lead) = &row.lead {
+        let _ = write!(text, "\n  lead {lead}");
+    }
     for follower in &row.followers {
         // Writing to a text always works.
         let _ = write!(text, "\n  follower {}", follower_text(follower));
@@ -119,10 +129,23 @@ fn setup(row: &SetupRow) -> String {
             let _ = write!(text, "\n    {why}");
         }
     }
-    for units in &row.open {
-        let _ = write!(text, "\n  copied and open: {units}");
+    if !row.left_open.open.is_empty() {
+        let _ = write!(text, "\n  these copied units count as open: ");
+        text.push_str(&row.left_open.open.join(", "));
+    }
+    // It has said so already.
+    let notes = match row.state {
+        ShownState::Unreadable => Vec::new(),
+        _ => row.left_open.notes(),
+    };
+    for note in notes {
+        let _ = write!(text, "\n  {note}");
     }
     text
+}
+
+pub fn unreadable(setup_id: &str) -> String {
+    format!("Setup {setup_id} cannot be read. Which copied units are open in it is not known.")
 }
 
 fn follower_text(row: &FollowerRow) -> String {
@@ -239,19 +262,23 @@ fn turned_on(not_logged_in: &[String]) -> String {
     }
 }
 
-fn turned_off(was_on: bool, has_ended_a_start: bool, left_open: &[String]) -> String {
+fn turned_off(was_on: bool, has_ended_a_start: bool, left_open: &LeftOpen) -> String {
     let off = match (was_on, has_ended_a_start) {
         (true, _) => "The setup is off. Nothing is copied any more.",
         (false, true) => "The setup is off. It is not turned on any more.",
         (false, false) => "The setup was off already.",
     };
-    match left_open {
-        [] => off.to_string(),
-        units => format!(
-            "{off}\nStill open, and nobody exits them for you: {}.",
-            units.join(", ")
-        ),
-    }
+    let open = (!left_open.open.is_empty()).then(|| {
+        format!(
+            "These copied units count as open, and nobody exits them for you: {}.",
+            left_open.open.join(", ")
+        )
+    });
+    let told = (!left_open.leaving.is_empty())
+        .then(|| "An alert says what became of that exit.".to_string());
+    let texts = [off.to_string()].into_iter().chain(open);
+    let texts: Vec<_> = texts.chain(left_open.notes()).chain(told).collect();
+    texts.join("\n")
 }
 
 fn applied(setup_id: &str, how: Applied) -> String {

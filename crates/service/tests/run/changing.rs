@@ -5,7 +5,7 @@ use std::time::Duration;
 use mongodb::bson::doc;
 use rust_decimal_macros::dec;
 use tokio::time::sleep;
-use tradinx::run::{Applied, ChangeError, NotReady, TurnOnError, TurnedOff};
+use tradinx::run::{Applied, ChangeError, LeftOpen, NotReady, TurnOnError, TurnedOff};
 use tradinx_core::{CopyState, FollowerState, Setup, SetupError, SetupState, Side, Size};
 use tradinx_fake_cirrus::Behaviour;
 
@@ -50,8 +50,8 @@ async fn open_units_are_named_before_a_setup_is_turned_off() {
     let ChangeError::HoldsCopied(named) = refused else {
         panic!("{refused:?}");
     };
-    assert_eq!(named.len(), 2);
-    assert!(named[0].contains("75 units") && named[0].contains("F1"));
+    assert_eq!(named.open.len(), 2);
+    assert!(named.open[0].contains("75 units") && named.open[0].contains("F1"));
     assert_eq!(house.setup().await.state, SetupState::On);
 
     let done = turn_off(&service, true).await.unwrap();
@@ -107,7 +107,10 @@ async fn an_entry_that_may_still_fill_counts_as_open() {
         .await;
     let refused = turn_off(&service, false).await;
     let units = "75 units of I1 in account F1 that an open order may still add";
-    let named = ChangeError::HoldsCopied(vec![units.to_string()]);
+    let named = ChangeError::HoldsCopied(LeftOpen {
+        open: vec![units.to_string()],
+        ..LeftOpen::default()
+    });
     assert_eq!(refused, Err(named));
 }
 

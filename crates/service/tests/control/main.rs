@@ -8,6 +8,7 @@ mod commands;
 #[allow(dead_code)]
 #[path = "../run/house.rs"]
 mod house;
+mod left_open;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;

@@ -3,7 +3,7 @@
 use mongodb::bson::doc;
 use rust_decimal::Decimal;
 use tradinx::alerts::{Alert, AlertKind};
-use tradinx::control::wire::{AccountRow, Answer, Applied, Ask, CopyRow, Reason};
+use tradinx::control::wire::{AccountRow, Answer, Applied, Ask, CopyRow, Reason, ShownState};
 use tradinx_core::{CopyState, SetupState, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeAccount};
 
@@ -33,11 +33,11 @@ async fn left_out(office: &Office) -> Option<String> {
     }
 }
 
-async fn open_units(office: &Office) -> (SetupState, Vec<String>) {
+async fn open_units(office: &Office) -> (ShownState, Vec<String>) {
     match office.ask(Ask::Setups).await {
         Answer::Setups(mut rows) => {
             let row = rows.remove(0);
-            (row.state, row.open)
+            (row.state, row.left_open.open)
         }
         other => panic!("{other:?}"),
     }
@@ -155,17 +155,17 @@ async fn copies_and_alerts_are_shown_and_open_units_stop_a_turning_off() {
     // The entry may cost a little more than the lead has paid.
     assert_eq!(rows[0].average_price, Some(PRICE + Decimal::ONE));
     let (state, open) = open_units(&office).await;
-    assert_eq!((state, open.len()), (SetupState::On, 1));
+    assert_eq!((state, open.len()), (ShownState::On, 1));
 
     let refusal = office.refusal(turn_off(false)).await;
     assert_eq!(refusal.reason, Reason::HoldsCopied);
     assert!(refusal.text.contains(INSTRUMENT), "{}", refusal.text);
     let off = office.ask(turn_off(true)).await;
     assert!(
-        matches!(&off, Answer::TurnedOff { was_on: true, left_open, .. } if left_open.len() == 1),
+        matches!(&off, Answer::TurnedOff { was_on: true, left_open, .. } if left_open.open.len() == 1),
         "{off:?}"
     );
-    assert_eq!(open_units(&office).await.0, SetupState::Off);
+    assert_eq!(open_units(&office).await.0, ShownState::Off);
     // The user would lose sight of them otherwise.
     assert_eq!(office.refusal(turn_on()).await.reason, Reason::HoldsCopied);
 }

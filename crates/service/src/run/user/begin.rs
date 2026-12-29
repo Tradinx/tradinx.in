@@ -45,6 +45,9 @@ pub enum NotReady {
     LeadIsTrading,
     /// What is saved could not be read or changed.
     DatabaseAway,
+    /// The access was removed, and the setup could not be saved as off. It counts as
+    /// off, and that is tried again all the time.
+    BeingTurnedOff,
 }
 
 impl fmt::Display for NotReady {
@@ -64,6 +67,10 @@ impl fmt::Display for NotReady {
             }
             NotReady::LeadIsTrading => "The lead is trading now. Try again.",
             NotReady::DatabaseAway => "The database cannot be reached. Try again.",
+            NotReady::BeingTurnedOff => {
+                "This setup copies and exits nothing any more, but it could not be saved as turned \
+                 off yet. That is tried again all the time."
+            }
         })
     }
 }

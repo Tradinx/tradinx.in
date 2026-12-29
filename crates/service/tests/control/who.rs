@@ -32,7 +32,7 @@ async fn with_more_than_one_user_it_must_be_said_which_one() {
         panic!("{of_other:?}");
     };
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].id, "S9");
+    assert_eq!(rows[0].id.as_deref(), Some("S9"));
     let nobody = refused(ask_as(&office.path, Some("nobody"), Ask::Setups).await);
     assert_eq!(nobody.reason, Reason::UnknownUser);
     assert_eq!(nobody.users, [USER, OTHER_USER]);

@@ -252,7 +252,7 @@ impl UserLoop {
         }
         if self.ctx.removed.is_not_off(&request.setup_id) {
             // It would be turned off once more.
-            return Err(Not::Yet(NotReady::DatabaseAway));
+            return Err(Not::Yet(NotReady::BeingTurnedOff));
         }
         let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
         let setup = store.setup(&user, &request.setup_id).await?;

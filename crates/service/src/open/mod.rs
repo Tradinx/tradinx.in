@@ -14,7 +14,7 @@ mod cause;
 mod late;
 mod stop;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod texts;
 mod words;
 

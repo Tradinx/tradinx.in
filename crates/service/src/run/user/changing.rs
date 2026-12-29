@@ -6,11 +6,10 @@ use std::fmt;
 use tokio::sync::oneshot;
 use tradinx_core::{AccountId, Follower, Setup, SetupError, SetupState};
 
-use super::access_back::open_places;
+use super::super::{left_open, LeftOpen};
 use super::begin::NotReady;
 use super::conflicts::Conflicts;
 use super::state::UserLoop;
-use crate::open::holds_copied;
 use crate::store::StoreError;
 
 /// The setup is off.
@@ -19,8 +18,8 @@ pub struct TurnedOff {
     pub was_on: bool,
     /// It was being turned on, and that has ended.
     pub has_ended_a_start: bool,
-    /// Copied units that nobody exits any more, a text for each position.
-    pub left_open: Vec<String>,
+    /// The copied units that no new exit closes any more.
+    pub left_open: LeftOpen,
 }
 
 /// What became of a setup that the user gave.
@@ -38,9 +37,9 @@ pub enum ChangeError {
     NotReady(NotReady),
     NotFound,
     /// Copied units are still open, and nobody would exit them any more. The user
-    /// must know that first. The texts name them, also those that an open order may
-    /// still add.
-    HoldsCopied(Vec<String>),
+    /// must know that first. With them are those that an open order may still add,
+    /// and those that an exit may have closed.
+    HoldsCopied(LeftOpen),
     /// Followers come and go only while the setup is off.
     NotOff,
     /// Everything that is saved for a setup is about one lead, which is this.
@@ -54,12 +53,17 @@ impl fmt::Display for ChangeError {
         match self {
             ChangeError::NotReady(why) => why.fmt(f),
             ChangeError::NotFound => write!(f, "The setup does not exist."),
-            ChangeError::HoldsCopied(units) => write!(
-                f,
-                "Copied units are still open: {}. Once the setup is off, nobody exits them any \
-                 more, and you have to do it yourself.",
-                units.join(", ")
-            ),
+            ChangeError::HoldsCopied(still) => {
+                let open = (!still.open.is_empty()).then(|| {
+                    format!(
+                        "These copied units count as open: {}. Once the setup is off, nobody exits \
+                         them any more, and you have to do it yourself.",
+                        still.open.join(", ")
+                    )
+                });
+                let texts: Vec<_> = open.into_iter().chain(still.notes()).collect();
+                f.write_str(&texts.join("\n"))
+            }
             ChangeError::NotOff => write!(
                 f,
                 "Followers can only be added or removed while the setup is off. Turn it off first."
@@ -150,16 +154,17 @@ impl UserLoop {
         let mut done = TurnedOff {
             was_on: setup.state != SetupState::Off,
             has_ended_a_start: false,
-            left_open: Vec::new(),
+            left_open: LeftOpen::default(),
         };
         if !done.was_on {
             done.has_ended_a_start = self.end_turning_of(id);
+            done.left_open = self.left_open(id).await;
             return Ok(done);
         }
         if !request.user_knows {
-            let book = store.book(&user, id).await?;
-            if let Some(book) = book.filter(holds_copied) {
-                return Err(ChangeError::HoldsCopied(open_places(&book)));
+            let still = left_open(&store, &user, id).await?;
+            if !still.is_empty() {
+                return Err(ChangeError::HoldsCopied(still));
             }
         }
         let off = Setup {
@@ -168,14 +173,17 @@ impl UserLoop {
         };
         store.change_setup(&user, &setup, &off).await?;
         // Followers work beside this loop, so only now the book tells all of it.
-        done.left_open = match store.book(&user, id).await {
-            Ok(book) => book.iter().flat_map(open_places).collect(),
-            Err(error) => {
-                tracing::error!(setup = id, %error, "a book was not read");
-                Vec::new()
-            }
-        };
+        done.left_open = self.left_open(id).await;
         Ok(done)
+    }
+
+    /// The setup is off whether this can be read or not.
+    async fn left_open(&self, setup_id: &str) -> LeftOpen {
+        let found = left_open(&self.ctx.store, &self.ctx.user, setup_id).await;
+        found.unwrap_or_else(|error| {
+            tracing::error!(setup_id, %error, "a book was not read");
+            LeftOpen::unknown()
+        })
     }
 
     /// A setup that could not be saved as off when the access was removed counts
@@ -183,7 +191,7 @@ impl UserLoop {
     /// before that.
     fn is_saved_as_it_counts(&self, setup_id: &str) -> Result<(), ChangeError> {
         match self.ctx.removed.is_not_off(setup_id) {
-            true => Err(ChangeError::NotReady(NotReady::DatabaseAway)),
+            true => Err(ChangeError::NotReady(NotReady::BeingTurnedOff)),
             false => Ok(()),
         }
     }

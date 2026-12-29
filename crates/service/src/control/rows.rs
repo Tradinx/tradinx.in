@@ -1,11 +1,12 @@
 //! What is shown of accounts, setups, copies and alerts.
 
 use tradinx_cirrus::{AccountReadiness, AccountView};
-use tradinx_core::{AccountId, Book, Copy, CopyKind, Follower, Setup, Size};
+use tradinx_core::{AccountId, Copy, CopyKind, Follower, Setup, SetupState, Size};
 
-use super::wire::{AccountRow, AlertRow, CopyRow, FollowerRow, SetupRow};
+use super::wire::{AccountRow, AlertRow, CopyRow, FollowerRow, SetupRow, ShownState};
 use crate::alerts::SavedAlert;
-use crate::run::{is_paper, open_places};
+use crate::run::{is_paper, LeftOpen};
+use crate::store::Unreadable;
 
 pub fn account(
     view: &AccountView,
@@ -55,18 +56,35 @@ pub fn left_out(accounts: Option<&[AccountView]>, account: &AccountId) -> Option
     Some(why.to_string())
 }
 
+/// `is_not_off` says that it counts as off, whatever is saved.
 pub fn setup(
     setup: &Setup,
-    book: Option<&Book>,
+    is_not_off: bool,
+    left_open: LeftOpen,
     left_out: impl Fn(&AccountId) -> Option<String>,
 ) -> SetupRow {
     let row = |row: &Follower| follower(row, left_out(&row.account));
     SetupRow {
-        id: setup.id.clone(),
-        state: setup.state.clone(),
-        lead: setup.lead.0.clone(),
+        id: Some(setup.id.clone()),
+        state: match setup.state {
+            SetupState::Off => ShownState::Off,
+            _ if is_not_off => ShownState::BeingTurnedOff,
+            SetupState::On => ShownState::On,
+            SetupState::Paused => ShownState::Paused,
+        },
+        lead: Some(setup.lead.0.clone()),
         followers: setup.followers.iter().map(row).collect(),
-        open: book.map(open_places).unwrap_or_default(),
+        left_open,
+    }
+}
+
+pub fn unreadable(row: &Unreadable) -> SetupRow {
+    SetupRow {
+        id: row.setup_id.clone(),
+        state: ShownState::Unreadable,
+        lead: row.account.as_ref().map(|account| account.0.clone()),
+        followers: Vec::new(),
+        left_open: LeftOpen::unknown(),
     }
 }
 

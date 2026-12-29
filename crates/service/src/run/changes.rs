@@ -29,6 +29,13 @@ impl Runner {
         answer.unwrap_or_else(|why| Err(ChangeError::NotReady(why)))
     }
 
+    /// True for a setup that counts as off, although it could not be saved as that
+    /// yet.
+    pub fn is_not_off(&self, user: &str, setup_id: &str) -> bool {
+        let term = self.term();
+        term.is_some_and(|term| term.is_not_off(user, setup_id))
+    }
+
     /// Creates this setup, or changes the one with the same ID. It is never
     /// turned on or off by this, and a follower that is paused or stopped stays
     /// so. While it is on, only sizes and limits can change.

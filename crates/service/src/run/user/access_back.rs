@@ -181,7 +181,7 @@ fn name_of(setup_id: &str, lead: Option<&AccountId>) -> String {
 /// Each position with copied units, also with those that go only by hand. Units in
 /// doubt stay in the book. An exit without an answer may have sold them, so whoever
 /// sells them once more would sell units of their own.
-pub(crate) fn open_places(book: &Book) -> Vec<String> {
+pub(in crate::run) fn open_places(book: &Book) -> Vec<String> {
     let rows = book.held.iter().chain(&book.by_hand);
     let places: BTreeSet<_> = rows.map(|row| (&row.account, &row.key)).collect();
     let held = places.into_iter().map(|(account, key)| {

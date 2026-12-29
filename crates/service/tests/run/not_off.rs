@@ -100,7 +100,7 @@ async fn an_exit_does_not_leave_for_a_setup_that_could_not_be_turned_off() {
         assert!(text.contains("nothing exits them now"), "{text}");
         assert_eq!(state_of(&house, "S1").await, SetupState::On);
         let refused = house.answered(service.begin(true)).await;
-        let away = TurnOnError::NotReady(NotReady::DatabaseAway);
+        let away = TurnOnError::NotReady(NotReady::BeingTurnedOff);
         assert_eq!(refused, Err(away));
 
         cannot_be_saved(&house, false).await;
@@ -120,7 +120,7 @@ async fn no_command_changes_a_setup_that_is_still_being_turned_off() {
     let mut other = house.setup().await;
     other.followers[0].max_lots = 3;
 
-    let away = ChangeError::NotReady(NotReady::DatabaseAway);
+    let away = ChangeError::NotReady(NotReady::BeingTurnedOff);
     let off = in_time(service.runner.turn_off(USER, "S1", true)).await;
     assert_eq!(off, Err(away.clone()));
     let changed = in_time(service.runner.apply(USER, &other)).await;
