@@ -95,7 +95,7 @@ struct Answer {
 
 impl Login {
     pub fn new(parts: LoginParts) -> Self {
-        let callback = callback_of(&parts.public_url);
+        let callback = page_of(&parts.public_url, "callback");
         // A browser does not keep a `Secure` cookie from plain HTTP.
         let is_secure = !is_this_machine(&parts.public_url);
         Login {
@@ -212,14 +212,19 @@ fn has_needed_scopes(pair: &TokenPair) -> bool {
     NEEDED_SCOPES.iter().all(is_granted)
 }
 
-fn callback_of(public_url: &Url) -> Url {
-    let mut callback = public_url.clone();
-    callback.set_query(None);
-    callback.set_fragment(None);
-    if let Ok(mut path) = callback.path_segments_mut() {
-        path.pop_if_empty().extend(["auth", "callback"]);
+/// Where a browser begins a login.
+pub fn start_of(public_url: &Url) -> Url {
+    page_of(public_url, "start")
+}
+
+fn page_of(public_url: &Url, name: &str) -> Url {
+    let mut page = public_url.clone();
+    page.set_query(None);
+    page.set_fragment(None);
+    if let Ok(mut path) = page.path_segments_mut() {
+        path.pop_if_empty().extend(["auth", name]);
     }
-    callback
+    page
 }
 
 fn is_this_machine(url: &Url) -> bool {

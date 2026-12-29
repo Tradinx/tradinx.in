@@ -9,11 +9,13 @@ pub mod crypto;
 pub mod days;
 mod india;
 pub mod login;
+pub mod logs;
 mod open;
 mod random;
 pub mod record;
 pub mod run;
 #[cfg(test)]
 mod samples;
+pub mod serve;
 pub mod store;
 pub mod tokens;

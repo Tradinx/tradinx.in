@@ -1,0 +1,70 @@
+//! The web server: the login, the health check, and a page that says whether this
+//! browser is logged in.
+
+use std::io;
+use std::net::{SocketAddr, TcpListener};
+use std::sync::Arc;
+
+use axum::extract::{RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::get;
+use axum::Router;
+use tokio_util::sync::CancellationToken;
+
+use crate::login::Login;
+use crate::run::Runner;
+
+/// Until the database is there, everything is answered with 503.
+pub async fn while_away(listener: TcpListener, ready: CancellationToken) -> io::Result<()> {
+    let away = Router::new().fallback(|| async { StatusCode::SERVICE_UNAVAILABLE });
+    let server = axum::serve(tokio::net::TcpListener::from_std(listener)?, away);
+    server.with_graceful_shutdown(ready.cancelled_owned()).await
+}
+
+/// Until `stop`. Requests that have begun still get their answer.
+pub async fn serve(
+    listener: TcpListener,
+    login: Login,
+    runner: Arc<Runner>,
+    stop: CancellationToken,
+) -> io::Result<()> {
+    let own = Router::new()
+        .route("/", get(page).with_state(login.clone()))
+        .route("/health", get(health).with_state(runner));
+    let router = own.merge(login.routes());
+    let router = router.into_make_service_with_connect_info::<SocketAddr>();
+    let server = axum::serve(tokio::net::TcpListener::from_std(listener)?, router);
+    server.with_graceful_shutdown(stop.cancelled_owned()).await
+}
+
+/// 200 while this copy of the service copies. It says no more, because anybody
+/// can ask.
+async fn health(State(runner): State<Arc<Runner>>) -> StatusCode {
+    let health = runner.health();
+    match health.is_in_charge && health.database_away_since.is_none() {
+        true => StatusCode::OK,
+        false => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+/// Where a browser comes after a login when there is no other site.
+async fn page(
+    State(login): State<Login>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> (StatusCode, &'static str) {
+    const START: &str = "Open /auth/start to log in with Cirrus.\n";
+    const REFUSED: &str = "You did not allow TradinX to use Cirrus, so you are not logged in. \
+                           Open /auth/start to try again.\n";
+    const FAILED: &str = "The login did not work. Open /auth/start to try again.\n";
+    match (query.as_deref(), login.user(&headers).await) {
+        (Some("login=refused"), _) => (StatusCode::OK, REFUSED),
+        (Some("login=failed"), _) => (StatusCode::OK, FAILED),
+        (_, Ok(Some(_))) => (StatusCode::OK, "You are logged in. TradinX is running.\n"),
+        (_, Ok(None)) => (StatusCode::OK, START),
+        (_, Err(_)) => {
+            let text = "The database cannot be reached. Try again.\n";
+            (StatusCode::SERVICE_UNAVAILABLE, text)
+        }
+    }
+}

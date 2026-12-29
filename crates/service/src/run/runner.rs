@@ -88,11 +88,19 @@ impl Runner {
     /// Runs until `stop`. While another copy of the service has the lease, it
     /// waits for it.
     pub async fn run_all(&self, stop: CancellationToken) {
+        let mut is_waiting = false;
         while !stop.is_cancelled() {
             let asked_at = self.parts.clock.steady();
             match self.take_lease().await {
-                Ok(Some(lease)) => self.hold(lease, asked_at, &stop).await,
-                Ok(None) => {}
+                Ok(Some(lease)) => {
+                    is_waiting = false;
+                    self.hold(lease, asked_at, &stop).await;
+                }
+                Ok(None) if is_waiting => {}
+                Ok(None) => {
+                    is_waiting = true;
+                    tracing::info!("another copy of the service is in charge, this one waits");
+                }
                 Err(error) => tracing::error!(%error, "the lease was not taken"),
             }
             self.pause(&stop).await;
