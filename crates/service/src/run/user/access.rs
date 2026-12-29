@@ -165,7 +165,7 @@ impl UserLoop {
 }
 
 /// Each position with copied units, also with those that go only by hand.
-pub(super) fn open_places(book: &Book) -> Vec<String> {
+pub(crate) fn open_places(book: &Book) -> Vec<String> {
     let rows = book.held.iter().chain(&book.by_hand);
     let places: BTreeSet<_> = rows.map(|row| (&row.account, &row.key)).collect();
     let units = places

@@ -25,6 +25,7 @@ pub use ctx::{Ctx, Notice, Parts, Timings};
 pub use gate::{Gate, Permit};
 pub use login::UserTokens;
 pub use runner::{Health, Runner, RunnerParts};
+pub(crate) use user::open_places;
 pub use user::{
     Applied, ChangeError, DeleteError, Deleted, NotReady, TurnOnError, TurnedOff, TurnedOn,
 };
