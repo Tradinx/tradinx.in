@@ -331,9 +331,13 @@ async fn an_old_close_that_comes_first_before_the_opening_is_not_taken() {
     // The first price after the opening has the right one.
     house.world.time.pass(HOUR + 30 * MINUTE);
     house.fake().first_price(INSTRUMENT, dec!(100), dec!(102));
+    house
+        .pass_until("the right close is not taken", || async {
+            base(&house).await == dec!(102)
+        })
+        .await;
     house.looked_at().await;
-    let expected = (FollowerState::On, dec!(102));
-    assert_eq!((state(&house).await, base(&house).await), expected);
+    assert_eq!(state(&house).await, FollowerState::On);
     let told = service.told();
     assert!(!told.contains(&AlertKind::DailyLoss), "{told:?}");
 }
