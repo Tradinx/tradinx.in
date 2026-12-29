@@ -1,6 +1,7 @@
 //! Settings from environment variables.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::{env, fmt};
 
 use axum::http::HeaderName;
@@ -12,6 +13,7 @@ use crate::crypto::Sealer;
 const DEFAULT_MONGODB_DB: &str = "tradinx";
 const DEFAULT_CIRRUS_API: &str = "https://api.cirrus.trade/";
 const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
+const DEFAULT_CONTROL_SOCKET: &str = "data/control.sock";
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -28,11 +30,17 @@ pub struct Config {
     /// The header that the proxy in front always sets to the address of the
     /// client.
     pub client_ip_header: Option<HeaderName>,
+    /// Copies go to paper accounts only.
+    pub paper_only: bool,
+    /// Where the commands reach the running service.
+    pub control_socket: PathBuf,
+    /// Where the messages of the live feed are written down, if they are.
+    pub record_dir: Option<PathBuf>,
 }
 
 impl Config {
     pub fn from_env() -> Result<Config, ConfigError> {
-        Config::from_lookup(|name| env::var(name).ok())
+        Config::from_lookup(variable)
     }
 
     /// Reads the settings from any source. An empty value counts as missing.
@@ -45,7 +53,6 @@ impl Config {
         let public_url = "TRADINX_PUBLIC_URL";
         let site_url = "TRADINX_SITE_URL";
         let token_key = "TRADINX_TOKEN_KEY";
-        let listen = "TRADINX_LISTEN";
         let client_ip_header = "TRADINX_CLIENT_IP_HEADER";
         Ok(Config {
             mongodb_uri: checked(mongodb_uri, required(mongodb_uri)?, is_mongodb_uri)?,
@@ -56,14 +63,49 @@ impl Config {
             public_url: web_address(public_url, &required(public_url)?)?,
             site_url: web_address(site_url, &required(site_url)?)?,
             token_key: checked(token_key, required(token_key)?, is_token_key)?,
-            listen: or_default(listen, DEFAULT_LISTEN)
-                .parse()
-                .map_err(|_| ConfigError::Bad(listen))?,
+            listen: listen(&lookup)?,
             client_ip_header: read(client_ip_header)
                 .map(|name| name.parse())
                 .transpose()
                 .map_err(|_| ConfigError::Bad(client_ip_header))?,
+            paper_only: is_paper_only("TRADINX_PAPER_ONLY", &lookup)?,
+            control_socket: control_socket(&lookup),
+            record_dir: read("TRADINX_RECORD_DIR").map(PathBuf::from),
         })
+    }
+}
+
+/// The value of an environment variable. One that is no text is still a value,
+/// so it is not taken for a missing one.
+pub fn variable(name: &str) -> Option<String> {
+    env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+}
+
+/// All that a command needs to know to reach the running service.
+pub fn control_socket(lookup: impl Fn(&str) -> Option<String>) -> PathBuf {
+    let path = lookup("TRADINX_CONTROL_SOCKET").filter(|value| !value.trim().is_empty());
+    path.map_or_else(|| PathBuf::from(DEFAULT_CONTROL_SOCKET), PathBuf::from)
+}
+
+/// The address of the web server.
+pub fn listen(lookup: impl Fn(&str) -> Option<String>) -> Result<SocketAddr, ConfigError> {
+    let name = "TRADINX_LISTEN";
+    let address = lookup(name).filter(|value| !value.trim().is_empty());
+    let address = address.unwrap_or_else(|| DEFAULT_LISTEN.to_string());
+    address.parse().map_err(|_| ConfigError::Bad(name))
+}
+
+/// Real accounts need the exact word `false`. Without a value they are kept out,
+/// and a value that is not understood is an error.
+fn is_paper_only(
+    name: &'static str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<bool, ConfigError> {
+    match lookup(name).as_deref() {
+        Some("false") => Ok(false),
+        None | Some("true") => Ok(true),
+        Some(value) if value.trim().is_empty() => Ok(true),
+        Some(_) => Err(ConfigError::NotTrueOrFalse(name)),
     }
 }
 
@@ -105,6 +147,7 @@ fn web_address(name: &'static str, value: &str) -> Result<Url, ConfigError> {
 pub enum ConfigError {
     Missing(&'static str),
     Bad(&'static str),
+    NotTrueOrFalse(&'static str),
 }
 
 impl fmt::Display for ConfigError {
@@ -112,6 +155,9 @@ impl fmt::Display for ConfigError {
         match self {
             ConfigError::Missing(name) => write!(f, "{name} is not set."),
             ConfigError::Bad(name) => write!(f, "The value of {name} is not valid."),
+            ConfigError::NotTrueOrFalse(name) => {
+                write!(f, "The value of {name} must be exactly true or false.")
+            }
         }
     }
 }

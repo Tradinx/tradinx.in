@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use tradinx::config::{Config, ConfigError};
 
@@ -41,6 +42,27 @@ fn starting_values_are_used() {
     assert_eq!(config.cirrus_client_id, "client-1");
     assert_eq!(config.token_key.expose(), KEY);
     assert_eq!(config.client_ip_header, None);
+    assert!(config.paper_only);
+    assert_eq!(config.control_socket, PathBuf::from("data/control.sock"));
+    assert_eq!(config.record_dir, None);
+}
+
+/// Only the exact word lets real money in, and a slip of the pen stops the start
+/// instead of being read as one of the two.
+#[test]
+fn only_the_exact_word_allows_real_accounts() {
+    let paper_only = |value: &str| read(&with("TRADINX_PAPER_ONLY", value)).map(|it| it.paper_only);
+    assert!(!paper_only("false").unwrap());
+    for value in ["", "  ", "true"] {
+        assert!(paper_only(value).unwrap(), "{value:?}");
+    }
+    for value in [
+        "False", "FALSE", "false ", " false", "0", "no", "fasle", "True",
+    ] {
+        let error = paper_only(value).unwrap_err();
+        assert_eq!(error, ConfigError::NotTrueOrFalse("TRADINX_PAPER_ONLY"));
+        assert!(error.to_string().contains("true or false"));
+    }
 }
 
 #[test]
@@ -48,12 +70,16 @@ fn own_values_win_over_the_starting_ones() {
     let mut variables = with("TRADINX_LISTEN", "0.0.0.0:9000");
     variables.insert("TRADINX_MONGODB_DB", "other".to_string());
     variables.insert("TRADINX_CLIENT_IP_HEADER", "X-Real-IP".to_string());
+    variables.insert("TRADINX_CONTROL_SOCKET", "/run/one.sock".to_string());
+    variables.insert("TRADINX_RECORD_DIR", "/feeds".to_string());
     variables.insert("TRADINX_CIRRUS_API", "https://broker.example/".to_string());
 
     let config = read(&variables).unwrap();
 
     assert_eq!(config.listen, "0.0.0.0:9000".parse().unwrap());
     assert_eq!(config.mongodb_db, "other");
+    assert_eq!(config.control_socket, PathBuf::from("/run/one.sock"));
+    assert_eq!(config.record_dir, Some(PathBuf::from("/feeds")));
     assert_eq!(config.cirrus_api.as_str(), "https://broker.example/");
     let header = config.client_ip_header.unwrap();
     assert_eq!(header.as_str(), "x-real-ip");
