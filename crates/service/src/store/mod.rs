@@ -17,6 +17,7 @@ mod rows;
 mod setups;
 mod steps;
 mod transaction;
+mod watch;
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -149,6 +150,7 @@ impl Store {
         self.copies().create_index(expiring.clone()).await?;
         self.fills().create_index(expiring).await?;
         self.make_alert_indexes().await?;
+        self.make_watch_index().await?;
         let expiring = IndexOptions::builder().expire_after(KEEP_DAYS_FOR).build();
         let expiring = index(doc! { "created_at": 1 }, expiring);
         self.days_rows().create_index(expiring).await?;

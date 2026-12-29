@@ -13,3 +13,4 @@ mod samples;
 mod setups;
 mod steps;
 mod unreadable;
+mod watch;
