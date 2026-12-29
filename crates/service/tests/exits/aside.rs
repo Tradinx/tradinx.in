@@ -32,7 +32,8 @@ pub async fn save(room: &Room, version: u64, book: Book, copies: Vec<Copy>) {
 /// The user has seen that the lead holds nothing any more.
 pub async fn put_aside(room: &Room) {
     let book = room.desk.book().await;
-    let taken = take_lead_position(&book, &key(INSTRUMENT), 0, &[]).unwrap();
+    let today = room.desk.ctx.clock.now().date_naive();
+    let taken = take_lead_position(&book, &key(INSTRUMENT), 0, &[], today).unwrap();
     save(room, book.version, taken, Vec::new()).await;
 }
 

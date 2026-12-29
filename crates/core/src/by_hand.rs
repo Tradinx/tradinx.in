@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 
 use crate::book::{Book, Held, LeadOrder};
 use crate::catch_up::exit;
@@ -71,6 +71,7 @@ pub fn take_lead_position(
     key: &PositionKey,
     net: i64,
     orders: &[LeadOrder],
+    today: NaiveDate,
 ) -> Result<Book, NotYet> {
     if let Some(reason) = not_yet(book, key) {
         return Err(reason);
@@ -91,6 +92,12 @@ pub fn take_lead_position(
         ..book.with_closed(key, &parts, &[]).with_net(key, net)
     };
     let after = after.with_seen(orders().filter(|order| is_ahead(book, order)));
+    // Without this, the last day of an older contract with the same number could take
+    // out what the lead holds now.
+    let after = match net == 0 {
+        true => after,
+        false => after.with_day_traded(&key.instrument, today),
+    };
     let share = Share {
         parts,
         is_flat: left == 0,

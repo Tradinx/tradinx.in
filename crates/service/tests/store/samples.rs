@@ -194,6 +194,7 @@ pub fn full_book(setup_id: &str) -> Book {
             close: dec!(101.05),
             before: Some(dec!(99.95)),
         }],
+        traded: vec![(InstrumentId("I1".to_string()), now().date_naive())],
     }
 }
 

@@ -9,7 +9,7 @@ use crate::house::*;
 use crate::world::{DAY, HOUR, MINUTE};
 
 /// The order books of a new day are empty.
-fn forget_orders(house: &House) {
+pub fn forget_orders(house: &House) {
     for order in house.fake().orders() {
         house.fake().leave_out_order(&order.order_tag);
     }

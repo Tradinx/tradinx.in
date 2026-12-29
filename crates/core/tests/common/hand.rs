@@ -18,7 +18,7 @@ pub fn both_hold() -> Book {
 }
 
 pub fn taken(book: &Book, net: i64) -> Book {
-    take_lead_position(book, &i1(), net, &[]).expect("nothing is on its way")
+    take_lead_position(book, &i1(), net, &[], today()).expect("nothing is on its way")
 }
 
 /// What F holds that rules may exit, and what goes only by hand.

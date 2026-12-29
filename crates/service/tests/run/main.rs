@@ -28,6 +28,7 @@ mod logs;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;
+mod old_units;
 mod repeats;
 mod stops;
 mod turning;

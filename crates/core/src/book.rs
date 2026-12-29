@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::doubt::InDoubt;
 use crate::exit::Share;
 use crate::layers::{at_start, Layer};
+use crate::prune::day_of;
 use crate::still_held::StillHeld;
 use crate::types::{AccountId, InstrumentId, OrderState, PositionKey, Segment, Side};
 
@@ -261,6 +262,11 @@ pub struct Book {
     /// The previous closes that were seen last, of contracts that are held.
     #[serde(default)]
     pub closes: Vec<SeenClose>,
+    /// The last day on which the lead is known to have traded a contract, or on which
+    /// the user has said that it holds it. Nobody trades one after its last day, so
+    /// this tells whether the number belongs to a new contract by now.
+    #[serde(default)]
+    pub traded: Vec<(InstrumentId, NaiveDate)>,
 }
 
 /// The previous close of a contract.
@@ -293,6 +299,7 @@ impl Book {
             still_held: Vec::new(),
             expiries: Vec::new(),
             closes: Vec::new(),
+            traded: Vec::new(),
         };
         // An order without an ID cannot be saved. If it was already filled and
         // gets an ID later, it will look like a new fill.
@@ -310,10 +317,39 @@ impl Book {
                     Some(saved) => saved.merged(row),
                     None => row,
                 };
-                book.with_order(id, progress)
+                let book = book.with_order(id, progress);
+                match order.filled_units > 0 {
+                    true => book.with_trade(&order.key.instrument, id),
+                    false => book,
+                }
             }
             None => book,
         })
+    }
+
+    /// The order has filled. Not every ID says its day.
+    pub(crate) fn with_trade(&self, instrument: &InstrumentId, order_id: &str) -> Book {
+        match day_of(order_id) {
+            Some(day) => self.with_day_traded(instrument, day),
+            None => self.clone(),
+        }
+    }
+
+    pub(crate) fn with_day_traded(&self, instrument: &InstrumentId, day: NaiveDate) -> Book {
+        if self.traded_on(instrument) >= Some(day) {
+            return self.clone();
+        }
+        let others = self.traded.iter().filter(|(id, _)| id != instrument);
+        Book {
+            traded: others.cloned().chain([(instrument.clone(), day)]).collect(),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn traded_on(&self, instrument: &InstrumentId) -> Option<NaiveDate> {
+        let mut traded = self.traded.iter();
+        let found = traded.find(|(id, _)| id == instrument);
+        found.map(|(_, day)| *day)
     }
 
     pub(crate) fn net(&self, key: &PositionKey) -> i64 {

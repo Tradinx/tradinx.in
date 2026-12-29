@@ -186,7 +186,7 @@ impl Night {
             Happens::Turned(state) => self.turn(state),
             Happens::TakesOver(net) => {
                 // Not while something is open, and then nothing changes.
-                let taken = take_lead_position(&self.book, &key("I1"), *net, &[]);
+                let taken = take_lead_position(&self.book, &key("I1"), *net, &[], day);
                 self.book = taken.unwrap_or_else(|_| self.book.clone());
             }
             Happens::Asks { is_done } => self.ask(*is_done),

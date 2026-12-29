@@ -232,11 +232,11 @@ fn the_book_waits_for_doubt_that_is_not_due() {
     book.in_doubt[0].not_due = 1;
 
     assert_eq!(
-        take_lead_position(&book, &i1(), 0, &[]),
+        take_lead_position(&book, &i1(), 0, &[], today()),
         Err(NotYet::InDoubt)
     );
     let known = on_copy_ended(&book, &exit.id);
-    assert!(take_lead_position(&known, &i1(), 0, &[]).is_ok());
+    assert!(take_lead_position(&known, &i1(), 0, &[], today()).is_ok());
     // What the user asked for is due in any case.
     let (book, exit) = pressed(&four_and_six(), "hand");
     let lost = on_exit_unknown(&book, &exit);
@@ -259,7 +259,7 @@ fn the_book_waits_for_an_exit_that_is_not_due() {
     };
 
     assert_eq!(
-        take_lead_position(&book, &i1(), 0, &[]),
+        take_lead_position(&book, &i1(), 0, &[], today()),
         Err(NotYet::OnItsWay)
     );
 }

@@ -6,8 +6,7 @@ use std::time::Duration;
 use chrono::NaiveDate;
 use tradinx_cirrus::OrderData;
 use tradinx_core::{
-    day_of, on_lead_order, with_expired, AccountId, Book, Conditions, LeadOrder, Seen, Setup,
-    SetupState,
+    before_late, on_lead_order, AccountId, Book, Conditions, LeadOrder, Seen, Setup, SetupState,
 };
 
 use super::super::market::{tick_now, until_answered};
@@ -142,11 +141,8 @@ impl UserLoop {
         let (setup, saved) = &view;
         let today = self.today();
         let days = &self.days_of(today).await?;
-        // What an earlier day has left is counted on that day.
-        let book = &match earlier_day(order, today) {
-            Some(day) => with_expired(saved, day),
-            None => book_of_today(saved, &contracts_of(&self.ctx, saved), today),
-        };
+        let book = &before_late(saved, order, today)
+            .unwrap_or_else(|| book_of_today(saved, &contracts_of(&self.ctx, saved), today));
         let as_today = &with_stops(setup, days, today);
         let tick = self.tick_of(order);
         // An exit needs no price, so nothing waits for the tick. The order is
@@ -203,12 +199,6 @@ impl UserLoop {
                 .collect(),
         }
     }
-}
-
-/// The day of an order that is not of today. One without a day is of now.
-fn earlier_day(order: &LeadOrder, today: NaiveDate) -> Option<NaiveDate> {
-    let day = order.order_id.as_deref().and_then(day_of);
-    day.filter(|day| *day < today)
 }
 
 /// The form that the rules use. One that cannot be used is left out.

@@ -93,15 +93,16 @@ fn a_short_position_and_an_unknown_one() {
     let (_, exit) = pressed(&short, "hand");
     assert_eq!((exit.units, exit.side), (6, Buy));
 
-    let new = take_lead_position(&both_hold(), &key("I2"), 7, &[]).unwrap();
+    let new = take_lead_position(&both_hold(), &key("I2"), 7, &[], today()).unwrap();
     assert_eq!((net(&new, &key("I2")), parts(&new)), (7, (10, 0)));
 }
 
 #[test]
-fn the_same_position_changes_nothing() {
+fn the_same_position_changes_only_the_day_it_was_seen_on() {
+    let traded = vec![(i1().instrument, today())];
     let book = both_hold();
-
-    assert_eq!(taken(&book, 10), book);
+    assert_eq!(taken(&book, 10), Book { traded, ..book });
+    let book = both_hold();
     assert_eq!(taken(&taken(&book, 4), 4), taken(&book, 4));
 }
 
@@ -299,10 +300,10 @@ fn the_book_waits_for_an_entry() {
     let step = step(&both_hold(), &one_to_one(), &order("B", Buy, 5));
 
     assert_eq!(
-        take_lead_position(&step.book, &i1(), 0, &[]),
+        take_lead_position(&step.book, &i1(), 0, &[], today()),
         Err(NotYet::OnItsWay)
     );
-    assert!(take_lead_position(&step.book, &key("I2"), 5, &[]).is_ok());
+    assert!(take_lead_position(&step.book, &key("I2"), 5, &[], today()).is_ok());
     let filled = settle_all(&step);
     assert_eq!(parts(&taken(&filled, 0)), (0, 15));
 }
@@ -402,7 +403,7 @@ fn an_exit_of_another_position_does_not_matter() {
     });
 
     assert_eq!(
-        take_lead_position(&book, &key("I2"), 0, &[]),
+        take_lead_position(&book, &key("I2"), 0, &[], today()),
         Err(NotYet::OnItsWay)
     );
     assert_eq!(parts(&taken(&book, 4)), (4, 6));
