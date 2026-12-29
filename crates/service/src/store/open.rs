@@ -7,8 +7,8 @@ use tradinx_core::{Book, Copy, Setup, SetupState};
 
 use crate::alerts::Alert;
 use crate::open::{
-    is_about_units, of_a_stop, of_an_earlier_exit, of_named_units, of_the_book, of_the_book_before,
-    of_units_beyond, News, Sale,
+    bare, is_about_units, of_a_stop, of_an_earlier_exit, of_named_units, of_the_book,
+    of_the_book_before, of_units_beyond, told_apart, News, Sale,
 };
 
 use super::transaction::{Failure, Work};
@@ -37,9 +37,15 @@ impl Work for StopInAlerts<'_> {
         now: DateTime<Utc>,
     ) -> Result<(), Failure> {
         let open = store.alerts_about_units(self.user, &self.setup.id, session);
-        let changed = of_a_stop(self.setup, &open.await?);
-        let change = store.change_each(self.user, &changed, self.write, now, session);
-        change.await
+        let open = open.await?;
+        let changed = of_a_stop(self.setup, &bare(&open));
+        let by = Writer {
+            user: self.user,
+            write: self.write,
+            now,
+        };
+        let change = store.change_units(by, (&open, &changed), session);
+        change.await.map(|_| ())
     }
 }
 
@@ -116,7 +122,8 @@ impl Store {
             Units::Exit { after, .. } => &after.setup_id,
             Units::Beyond { exit, .. } => &exit.setup_id,
         };
-        let open = self.alerts_about_units(by.user, setup_id, session).await?;
+        let saved = self.alerts_about_units(by.user, setup_id, session).await?;
+        let open = bare(&saved);
         let changed = match units {
             Units::Book { book, news, is_off } => {
                 let setup = self.setup_row(by.user, setup_id, session).await?;
@@ -134,9 +141,24 @@ impl Store {
                 of_units_beyond(exit, (units, unclear), has_setup, &open)
             }
         };
-        self.change_each(by.user, &changed, by.write, by.now, session)
-            .await?;
-        Ok(changed.into_iter().filter(|one| !one.is_over()).collect())
+        let told = self.change_units(by, (&saved, &changed), session).await?;
+        Ok(told.into_iter().filter(|one| !one.is_over()).collect())
+    }
+
+    /// Saves what the rules have changed of the `open` alerts of a setup, and gives it
+    /// as it is told.
+    pub(super) async fn change_units(
+        &self,
+        by: Writer<'_>,
+        (open, changed): (&[Alert], &[Alert]),
+        session: &mut ClientSession,
+    ) -> Result<Vec<Alert>, Failure> {
+        let (told, reworded) = told_apart(open, changed);
+        for alerts in [&told, &reworded] {
+            self.change_each(by.user, alerts, by.write, by.now, session)
+                .await?;
+        }
+        Ok(told)
     }
 
     /// So many units that the user was told to exit were closed by an order of this

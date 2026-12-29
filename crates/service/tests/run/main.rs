@@ -33,6 +33,7 @@ mod mongo;
 mod not_off;
 mod old_units;
 mod paper;
+mod partly;
 mod record;
 mod repeats;
 mod stops;

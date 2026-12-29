@@ -7,9 +7,10 @@ use mongodb::ClientSession;
 use tradinx_core::{validate, Setup, SetupState};
 
 use crate::alerts::Alert;
-use crate::open::{holds_copied, of_a_start, of_a_stop, started};
+use crate::open::{bare, holds_copied, of_a_start, of_a_stop, started};
 
 use super::error::{code, DUPLICATE_KEY};
+use super::open::Writer;
 use super::rows::{by_id, AccountRow, BookRow, RowId, SetupRow};
 use super::transaction::{Failure, Work};
 use super::{all, limited, names, Found, Store, StoreError, Unreadable};
@@ -323,12 +324,13 @@ impl Work for SaveSetup<'_> {
         let setups = store.setup_rows();
         let replace = setups.replace_one(by_id(user, id), self.row());
         replace.upsert(true).session(&mut *session).await?;
-        let open = store.alerts_about_units(user, id, session).await?;
+        let saved = store.alerts_about_units(user, id, session).await?;
+        let open = bare(&saved);
         let mut changed = of_a_stop(self.after, &open);
         changed.extend(self.of_a_start(store, &open, session).await?);
-        store
-            .change_each(user, &changed, self.write, now, session)
-            .await?;
+        let write = self.write;
+        let by = Writer { user, write, now };
+        store.change_units(by, (&saved, &changed), session).await?;
         store.free_accounts(user, id, session).await?;
         let accounts = store.setup_accounts();
         let insert = accounts.insert_many(self.account_rows()).session(session);

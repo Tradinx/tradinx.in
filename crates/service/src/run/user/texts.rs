@@ -6,7 +6,9 @@ use tradinx_core::{AccountId, Book, Follower, LeadDiffers, PositionKey, Setup};
 
 use super::access_back::LeftOver;
 use crate::alerts::{Alert, AlertKind};
-use crate::open::{copied_units, off_first, units_at, CANCEL_AND_EXIT, EXITED, SOLD, UNSEEN};
+use crate::open::{
+    copied_units, off_first, units_at, CANCEL_AND_EXIT, EXITED, EXITED_SOME, SOLD, UNSEEN,
+};
 
 /// About the whole account, so there is one however many exits wait.
 pub fn exit_waits(account: &AccountId, key: &PositionKey) -> Alert {
@@ -100,9 +102,6 @@ fn not_off(left: &LeftOver) -> String {
         names.join(", ")
     )
 }
-
-/// These alerts can name units of more than one account.
-const EXITED_SOME: &str = "If you have exited some of them, exit only the others.";
 
 /// Whoever exits what an exit of before has sold sells units of their own.
 const LOOK_FIRST: &str = "Before you exit any, look first how many are still there: an exit that \
