@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
+use tokio::time::timeout;
 use tradinx::control::wire::{Answer, Ask, Question, Reason};
 use tradinx::control::Limits;
 use tradinx_core::SetupState;
@@ -56,7 +57,8 @@ async fn an_answer_that_takes_too_long_is_not_waited_for() {
     };
     let office = Office::with(&house, &service, limits);
     // The time stands still, so it never comes to its end.
-    let refusal = office.refusal(turn_on()).await;
+    let refusal = timeout(Duration::from_secs(20), office.refusal(turn_on())).await;
+    let refusal = refusal.expect("the command waits without an end");
     assert_eq!(refusal.reason, Reason::NoAnswerInTime);
     assert!(refusal.text.contains("tradinx setups"));
 }
@@ -82,7 +84,7 @@ async fn turning_off_ends_a_turning_on_and_both_are_told() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
-    let turning_off = tokio::time::timeout(Duration::from_secs(20), turning_off).await;
+    let turning_off = timeout(Duration::from_secs(20), turning_off).await;
     turning_off.expect("nothing was being turned on");
     assert_eq!(refused(on.await.unwrap()).reason, Reason::TurnedOff);
     assert_eq!(state(&house).await, SetupState::Off);
@@ -102,7 +104,7 @@ async fn the_stop_answers_a_command_that_waits() {
     service.stop().await;
     assert_eq!(refused(on.await.unwrap()).reason, Reason::NotReady);
     let serving = std::mem::replace(&mut office.serving, tokio::spawn(async {}));
-    let ended = tokio::time::timeout(Duration::from_secs(5), serving).await;
+    let ended = timeout(Duration::from_secs(5), serving).await;
     ended.unwrap().unwrap();
     assert_eq!(state(&house).await, SetupState::Off);
 }
