@@ -7,7 +7,7 @@ use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
 use tradinx_core::{CopyState, FollowerState, Side};
 
-use crate::daily_loss::{limited, until_paused};
+use crate::daily_loss::{buys, limited, until_paused};
 use crate::house::*;
 use crate::kept_prices::until_saved;
 use crate::world::{DAY, HOUR, MINUTE};
@@ -20,7 +20,7 @@ pub async fn on_friday(name: &str, thursday: Decimal) -> (House, Service) {
     house
         .fake()
         .change_instrument(INSTRUMENT, |found| found.prev_close = thursday);
-    house.lead(Side::Buy, 75);
+    buys(&house, "L1");
     house.until_held("F1", 75).await;
     house.price(dec!(101));
     house.looked_at().await;

@@ -9,6 +9,7 @@ mod average;
 mod browser;
 mod checks;
 mod clock;
+mod cover;
 mod desk;
 mod feed;
 mod gate;

@@ -6,8 +6,9 @@ use std::time::Duration;
 use tradinx_cirrus::{CirrusError, ExitOrder};
 use tradinx_core::{Copy, ExitTry};
 
+use super::super::calendar::is_open;
 use super::super::entries::count::book_of;
-use super::super::hours::{is_open, Market, Purpose};
+use super::super::hours::{Market, Purpose};
 use super::super::ids::exit_key;
 use super::super::known::has_passed;
 use super::super::login::Login;
@@ -114,7 +115,7 @@ impl Request<'_> {
 
     /// Why it does not leave now. Nothing is waited for here.
     fn last_look(&self, last: &ExitTry, market: Option<&Market>) -> Option<Refusal> {
-        if !is_open(market, Purpose::Exit, self.ctx.clock.now()) {
+        if !is_open(self.ctx, &self.copy.key.instrument, market, Purpose::Exit) {
             return Some(Refusal::closed());
         }
         // Cirrus forgets the key some time after this, and would exit again.

@@ -25,7 +25,7 @@ const ORDER_ID: Parameter = ("order_id", "path", "string");
 /// The one body that is not sent as JSON.
 const TOKEN_PATH: &str = "/v1/oauth/token";
 
-const OPERATIONS: [Operation; 12] = [
+const OPERATIONS: [Operation; 13] = [
     (
         "get",
         "/.well-known/oauth-authorization-server",
@@ -107,6 +107,18 @@ const OPERATIONS: [Operation; 12] = [
         None,
         Some("Success_PortfolioRefresh"),
         &[("account", "query", "string")],
+    ),
+    (
+        "get",
+        "/v2/market/calendar",
+        None,
+        Some("Success_CalendarResult"),
+        &[
+            ("types", "query", "string"),
+            ("from", "query", "string"),
+            ("to", "query", "string"),
+            ("limit", "query", "integer"),
+        ],
     ),
     ("get", "/v1/stream", None, None, &[]),
 ];

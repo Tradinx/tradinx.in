@@ -346,7 +346,10 @@ async fn units_are_written_off_after_the_orders_were_read_or_five_minutes() {
         let took = room.desk.ctx.clock.now() - began;
         assert_eq!(took >= TimeDelta::minutes(5), is_long, "{name}: {took}");
         assert_eq!(room.desk.held("F1").await, 0, "{name}");
-        assert!(room.alerts().await.is_empty(), "{name}");
+        // Without the positions nobody knows whether they are under another product.
+        let told = room.alert_kinds().await;
+        assert_eq!(told == [AlertKind::ExitNeeded], is_long, "{name}");
+        assert_eq!(told.is_empty(), !is_long, "{name}");
     }
 }
 
@@ -368,7 +371,8 @@ async fn an_exit_that_found_nothing_sells_nothing_later() {
     room.follow_for(3).await;
 
     assert_eq!((room.sold("F1"), room.position("F1")), (0, 75));
-    assert!(room.alerts().await.is_empty());
+    let text = room.text_of(AlertKind::ExitNeeded).await;
+    assert!(text.contains("could not be read"), "{text}");
 }
 
 /// The setup was turned on again in between, so the exit with the open order is

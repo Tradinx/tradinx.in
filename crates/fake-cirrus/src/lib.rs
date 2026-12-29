@@ -2,6 +2,7 @@
 //! port of this machine and follows the rules of the real API that the copier
 //! relies on. All its state is in one `World`.
 
+mod calendar;
 mod control;
 mod exit;
 mod feed;

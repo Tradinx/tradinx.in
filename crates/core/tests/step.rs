@@ -146,6 +146,7 @@ fn a_new_copy_leaves_the_service_fields_empty() {
         side: Buy,
         units: 5,
         lot_size: 1,
+        cover_day: None,
     };
     assert_eq!(step.book.waiting, vec![waiting]);
     assert_eq!(step.book.planned[0].entry_lots, 5);
@@ -404,11 +405,11 @@ fn a_late_price_is_given_out_only_to_a_waiting_entry() {
 
 #[test]
 fn a_limit_of_zero_is_skipped_as_no_price() {
-    let update = LeadOrder {
-        average_price: Some(dec!(0.01)),
-        ..order("A", Buy, 1)
-    };
-    let step = step(&lead_holds(0), &one_to_one(), &update);
+    let mut setup = one_to_one();
+    setup.followers[0].max_gap_pct = dec!(100);
+    let (book, sale, no_tick) = (lead_holds(0), order("A", Sell, 1), dec!(0));
+    let at = conditions(&setup);
+    let step = on_lead_order(&book, &setup, &sale, no_tick, OWN_APP, Seen::Live, &at);
     assert_eq!(reasons(&step), [Some(SkipReason::NoPrice)]);
     assert_eq!(step.book.waiting, vec![]);
 }

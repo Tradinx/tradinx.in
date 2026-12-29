@@ -3,6 +3,7 @@
 mod actions;
 mod again;
 mod broken;
+mod calendar;
 mod changes;
 mod ctx;
 pub mod entries;
@@ -21,6 +22,7 @@ mod paper;
 mod quotes;
 mod removed;
 mod runner;
+mod special;
 mod term;
 mod texts;
 mod unclear;
@@ -33,6 +35,7 @@ pub use left_open::LeftOpen;
 pub use login::UserTokens;
 pub(crate) use paper::is_paper;
 pub use runner::{Health, Runner, RunnerParts};
+pub use special::{DayKind, MarketCalendar, MarketDay};
 pub use user::{
     AllAsked, Applied, ChangeError, DeleteError, Deleted, Done, DoneError, ExitAsked, ExitNowError,
     InDoubt, NotReady, Resumed, Says, Seen, StateError, TakeLeadError, TakenOver, TurnOnError,

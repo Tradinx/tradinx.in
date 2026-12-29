@@ -198,7 +198,7 @@ fn with_opened_share(
 /// The entry or exit is finished: filled, cancelled, refused, or an exit with
 /// nothing to send. Nothing of it is in doubt any more.
 pub fn on_copy_ended(book: &Book, copy_id: &str) -> Book {
-    let after = without_copy(book, copy_id);
+    let after = without_copy(&book.with_cover_ended(copy_id), copy_id);
     match book.due_of(copy_id) {
         Some(ended) => after.with_due_of(&ended),
         None => after,

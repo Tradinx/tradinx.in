@@ -2,6 +2,7 @@
 
 mod alerts;
 mod books;
+mod calendar;
 mod copies;
 mod days;
 mod deleting;

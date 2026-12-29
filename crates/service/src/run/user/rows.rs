@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use tradinx_cirrus::OrderData;
-use tradinx_core::{broker_time, AccountId, LeadOrder};
+use tradinx_core::{broker_time, AccountId, InstrumentId, LeadOrder};
 
 use super::super::entries::joined;
 use super::super::orders::lead_order;
+use crate::india::day;
 
 #[derive(Default)]
 struct Book {
@@ -72,6 +73,24 @@ impl OrderRows {
         orders
             .into_iter()
             .find(|order| order.order_id.as_deref() == Some(id))
+    }
+
+    /// What has filled on the day of `now`, and when. An order for which the
+    /// broker says no time has filled when it was made, or later.
+    pub fn filled_on(
+        &self,
+        account: &AccountId,
+        now: DateTime<Utc>,
+    ) -> Vec<(InstrumentId, DateTime<Utc>)> {
+        let filled = self.of(account).filter(|row| row.filled_qty > 0);
+        let is_of_today = |at: &DateTime<Utc>| day(*at) == day(now);
+        let filled = filled.filter(|row| is_of_today(&row.created_at));
+        let filled = filled.filter_map(|row| {
+            let at = broker_time(row.broker_updated_at, now);
+            let at = at.or(broker_time(Some(row.created_at), now));
+            Some((row.instrument_token.clone(), at.filter(is_of_today)?))
+        });
+        filled.collect()
     }
 
     /// When the account last had a fill, by the clock of its broker. When the

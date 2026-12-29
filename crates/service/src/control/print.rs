@@ -239,6 +239,9 @@ fn reason(reason: SkipReason) -> &'static str {
         SkipReason::LeadPositionUnclear => {
             "the lead does not hold what its orders say, and an alert asks about it"
         }
+        SkipReason::CoverMissed => {
+            "the account did not get the bought option that limits the loss of this one"
+        }
         SkipReason::AlreadyFlat => "nothing was left to exit",
         SkipReason::PositionTurned => "the account holds the other side, not from copying",
         SkipReason::TurnedOnAgain => "the setup was turned on again meanwhile",

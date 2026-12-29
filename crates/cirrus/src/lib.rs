@@ -23,7 +23,7 @@ pub use stream::{
 };
 pub use transport::{http_client, Timeouts, NOTHING_DONE};
 pub use wire::{
-    AccountPositions, AccountReadiness, AccountUpdates, AccountView, EntryOrder, ExitOrder,
-    ExitResult, InstrumentRow, MissingField, OrderData, OrderSide, PositionRow, ProductCode,
-    SliceResult, SliceStatus, SplitFrom,
+    AccountPositions, AccountReadiness, AccountUpdates, AccountView, CalendarEvent, EntryOrder,
+    ExitOrder, ExitResult, InstrumentRow, MissingField, OrderData, OrderSide, PositionRow,
+    ProductCode, SliceResult, SliceStatus, SplitFrom,
 };

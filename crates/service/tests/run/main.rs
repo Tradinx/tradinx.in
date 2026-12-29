@@ -12,7 +12,9 @@ mod browser;
 mod changing;
 mod closes;
 mod conflicts;
+mod converted;
 mod copying;
+mod cover;
 mod daily_loss;
 mod day;
 mod deleted_days;
@@ -24,6 +26,7 @@ mod exit_now;
 mod exit_seen;
 mod failing;
 mod feed;
+mod holidays;
 #[allow(dead_code)]
 mod house;
 mod kept_prices;

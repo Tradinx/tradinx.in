@@ -131,6 +131,7 @@ pub fn check_same_book(whole: &Book, pruned: &Book, today: NaiveDate) -> Checked
         by_hand: vec![],
         planned: vec![],
         traded: vec![],
+        missed_cover: vec![],
         ..book.clone()
     };
     prop_assert_eq!(lists(whole), lists(pruned));

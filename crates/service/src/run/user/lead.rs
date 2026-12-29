@@ -56,6 +56,7 @@ impl UserLoop {
         if !self.leads.contains(account) {
             return Ok(());
         }
+        self.prove_open(account);
         let orders = usable(account, rows);
         let setups = self.setups_patiently().await?;
         for setup in &setups.unreadable {

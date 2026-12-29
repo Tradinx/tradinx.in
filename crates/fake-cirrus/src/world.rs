@@ -7,6 +7,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use tradinx_core::{OrderState, Product, Side};
 
+use crate::calendar::Calendar;
 use crate::control::broker_id;
 use crate::model::{FakeAccount, FakeInstrument, FakeOrder, Recorded, Split};
 use crate::oauth::{OAuth, Tokens};
@@ -48,6 +49,7 @@ pub struct World {
     /// Account ID to its user and the account.
     pub accounts: BTreeMap<String, (String, FakeAccount)>,
     pub instruments: BTreeMap<String, FakeInstrument>,
+    pub calendar: Calendar,
     pub orders: Vec<FakeOrder>,
     pub positions: Positions,
     /// The positions of accounts that Cirrus only reads when it is asked to, as

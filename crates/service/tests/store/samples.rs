@@ -5,9 +5,9 @@ use rust_decimal_macros::dec;
 use tradinx::store::{Lease, Saved, StoreError};
 use tradinx_core::{
     AccountId, Book, Carried, Copy, CopyKind, CopyState, ExitTry, Exiting, Expiry, Fill, Follower,
-    FollowerState, Held, InDoubt, InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey,
-    Product, Refused, SeenClose, Setup, SetupState, Share, Side, Size, SkipReason, Step, StillHeld,
-    Waiting,
+    FollowerState, Held, InDoubt, InstrumentId, Layer, LeadProgress, MissedCover, Part, Planned,
+    PositionKey, Product, Refused, SeenClose, Setup, SetupState, Share, Side, Size, SkipReason,
+    Step, StillHeld, Waiting,
 };
 
 use crate::mongo::TestDb;
@@ -171,6 +171,7 @@ pub fn full_book(setup_id: &str) -> Book {
             side: Side::Buy,
             units: 50,
             lot_size: 25,
+            cover_day: Some(now().date_naive()),
         }],
         exiting: vec![full_exiting()],
         in_doubt: vec![InDoubt {
@@ -196,6 +197,11 @@ pub fn full_book(setup_id: &str) -> Book {
             before: Some(dec!(99.95)),
         }],
         traded: vec![(InstrumentId("I1".to_string()), now().date_naive())],
+        missed_cover: vec![MissedCover {
+            account: account("G"),
+            instrument: InstrumentId("I1".to_string()),
+            day: now().date_naive(),
+        }],
     }
 }
 

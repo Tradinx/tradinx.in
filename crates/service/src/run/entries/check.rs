@@ -6,12 +6,17 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use tradinx_core::{
-    check_delay, check_state, holds_other_side, is_within_maximum, Book, Copy, Setup, SkipReason,
+    check_delay, check_state, contracts_to_cover, cover_of, holds_other_side, is_within_maximum,
+    Book, Contracts, Copy, Cover, Setup, Side, SkipReason,
 };
 
+use super::super::calendar::known;
 use super::super::hours::{is_open, Market, Purpose};
+use super::super::market::{contracts_now, contracts_of};
+use super::super::special::{Contract, Known};
 use super::super::Ctx;
 use super::save::{is_waiting, Tries};
+use crate::india;
 use crate::store::StoreError;
 
 /// An entry with everything that decides whether it may be sent. Only the time
@@ -23,8 +28,12 @@ pub struct Checked {
     book: Option<Book>,
     /// None when it is not known.
     market: Option<Market>,
+    /// Of days that are not like others.
+    days: Known,
     /// The lead does not hold what its orders say.
     is_unclear: bool,
+    /// Those that say whether it is a sold option without its cover.
+    contracts: Contracts,
 }
 
 impl Checked {
@@ -48,12 +57,19 @@ impl Checked {
         copy: &Copy,
         market: Option<&Market>,
     ) -> Result<Checked, StoreError> {
+        let book = ctx.store.book(&ctx.user, &copy.setup_id).await?;
+        let contracts = match &book {
+            Some(book) => contracts_for(ctx, book, copy).await,
+            None => Contracts::new(),
+        };
         Ok(Checked {
             copy: copy.clone(),
             setup: ctx.setup(&copy.setup_id).await?,
-            book: ctx.store.book(&ctx.user, &copy.setup_id).await?,
+            book,
             market: market.cloned(),
+            days: known(ctx),
             is_unclear: ctx.unclear.has(&copy.setup_id, &copy.key.instrument),
+            contracts,
         })
     }
 
@@ -77,7 +93,11 @@ impl Checked {
         self.allows_at(filled_at, at)?;
         // It can become known during the wait.
         let is_told_later = self.market.is_none() && at > now;
-        match is_told_later || is_open(self.market.as_ref(), Purpose::Entry, at) {
+        let of = Contract {
+            instrument: Some(&self.copy.key.instrument),
+            market: self.market.as_ref(),
+        };
+        match is_told_later || is_open(of, Purpose::Entry, at, &self.days) {
             true => Ok(()),
             // Cirrus could keep the order for the next day.
             false => Err(SkipReason::MarketClosed),
@@ -108,6 +128,35 @@ impl Checked {
         if !is_within_maximum(book, copy, follower.max_lots) {
             return Err(SkipReason::MaxLots);
         }
+        // One that nobody knows is not sold either.
+        match cover_of(book, copy, &self.contracts, india::day(at)) {
+            Cover::Missing | Cover::Unknown => return Err(SkipReason::CoverMissed),
+            // Whoever sends it has waited for the one that was on its way then.
+            Cover::Enough | Cover::OnItsWay => {}
+        }
         check_delay(follower, filled_at, at)
+    }
+
+    /// Whether it is a sold option, and a bought one that belongs to it has not
+    /// ended yet.
+    pub fn waits_for_cover(&self, now: DateTime<Utc>) -> bool {
+        let book = self.book.as_ref();
+        let cover = book.map(|book| cover_of(book, &self.copy, &self.contracts, india::day(now)));
+        cover == Some(Cover::OnItsWay)
+    }
+}
+
+async fn contracts_for(ctx: &Ctx, book: &Book, copy: &Copy) -> Contracts {
+    let own = contracts_now(ctx, std::slice::from_ref(&copy.key.instrument));
+    if own.values().any(Option::is_none) {
+        // It is no option, and waits for nothing.
+        return own;
+    }
+    let today = india::day(ctx.clock.now());
+    let asked = contracts_to_cover(book, &copy.follower, today);
+    match copy.side {
+        // Nobody waits for them when a sold one lacks nothing.
+        Side::Sell if !asked.is_empty() => contracts_of(ctx, &asked).await,
+        _ => Contracts::new(),
     }
 }

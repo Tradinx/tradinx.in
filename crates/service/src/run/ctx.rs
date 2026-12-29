@@ -9,6 +9,7 @@ use tokio::sync::{mpsc, Mutex};
 use tradinx_cirrus::Cirrus;
 use tradinx_core::{Book, Setup, SetupState, Step};
 
+use super::calendar::Calendar;
 use super::entries::save::Tries;
 use super::exits::Lanes;
 use super::failures::Failures;
@@ -125,6 +126,7 @@ pub struct Ctx {
     pub(super) quotes: Arc<Quotes>,
     pub(super) markets: Arc<Markets>,
     pub(super) papers: Arc<Papers>,
+    pub(super) calendar: Arc<Calendar>,
     pub(super) lanes: Arc<Lanes>,
     pub(super) failures: Failures,
     pub(super) removed: Removed,
@@ -142,6 +144,7 @@ impl Ctx {
             quotes: Arc::default(),
             markets: Arc::default(),
             papers: Arc::default(),
+            calendar: Arc::default(),
             lanes: Arc::default(),
             failures: Failures::default(),
             removed: Removed::default(),

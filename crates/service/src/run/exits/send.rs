@@ -11,9 +11,10 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tradinx_core::{units_due, Book, Copy, ExitTry, Setup, SkipReason};
 
+use super::super::calendar::is_open;
 use super::super::entries::count::book_of;
 use super::super::entries::save::{find, Tries};
-use super::super::hours::{is_open, Purpose};
+use super::super::hours::Purpose;
 use super::super::known::has_passed;
 use super::super::login::Login;
 use super::super::market::market_of;
@@ -121,7 +122,7 @@ impl Sending<'_> {
             return Ok(Round::End(Ending::failed(ASKED_LONG_AGO.into())));
         }
         let market = market_of(ctx, &copy.key.instrument).await;
-        if !is_open(market.as_ref(), Purpose::Exit, ctx.clock.now()) {
+        if !is_open(ctx, &copy.key.instrument, market.as_ref(), Purpose::Exit) {
             return Ok(Round::End(Ending::failed(Refusal::closed().text)));
         }
         // The user can have closed some in between, and then ask for the exit too.

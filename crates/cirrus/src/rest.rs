@@ -1,3 +1,4 @@
+use chrono::NaiveDate;
 use reqwest::Method;
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
@@ -9,10 +10,13 @@ use crate::error::CirrusError;
 use crate::results::{cancel_outcome, check_exit, complete};
 use crate::transport::{send, Call};
 use crate::wire::{
-    exit_body, place_body, AccountList, AccountPositions, AccountView, EntryOrder, ExitOrder,
-    ExitResult, InstrumentRow, OrderBooks, OrderData, Placed, PositionBooks, Profile, Refreshing,
-    SliceResult,
+    exit_body, place_body, AccountList, AccountPositions, AccountView, CalendarEvent, CalendarPage,
+    EntryOrder, ExitOrder, ExitResult, InstrumentRow, OrderBooks, OrderData, Placed, PositionBooks,
+    Profile, Refreshing, SliceResult, HOLIDAY, SPECIAL_SESSION,
 };
+
+/// The most that a page can have. Two months hold far fewer holidays.
+const MOST_EVENTS: &str = "500";
 
 /// The API of one Cirrus address. It holds no token: each call gets one.
 ///
@@ -159,6 +163,23 @@ impl Cirrus {
         }
         let url = self.url(&["v1", "instruments", &id.0])?;
         self.get(Need::Exit, token, url).await
+    }
+
+    /// The holidays and special sessions from the first of these days to the
+    /// last.
+    pub async fn calendar(
+        &self,
+        token: &Secret,
+        (from, to): (NaiveDate, NaiveDate),
+    ) -> Result<Vec<CalendarEvent>, CirrusError> {
+        let mut url = self.url(&["v2", "market", "calendar"])?;
+        url.query_pairs_mut()
+            .append_pair("types", &format!("{HOLIDAY},{SPECIAL_SESSION}"))
+            .append_pair("from", &from.to_string())
+            .append_pair("to", &to.to_string())
+            .append_pair("limit", MOST_EVENTS);
+        let page: CalendarPage = self.get(Need::Read, token, url).await?;
+        Ok(page.events)
     }
 
     /// One result per slice: each status must be looked at. There is at least

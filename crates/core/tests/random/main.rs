@@ -7,6 +7,7 @@ mod by_hand;
 mod by_hand_money;
 #[path = "../common/mod.rs"]
 mod common;
+mod cover;
 mod doubt;
 mod events;
 mod factor;

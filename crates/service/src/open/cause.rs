@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 pub enum Cause {
     /// The last exit did not go through. Holds what was said about that.
     Failed(String),
+    /// The broker has rejected the last exit, and one more follows within seconds.
+    Rejected(String),
     /// An order of an earlier exit is still open and can close them. They are
     /// exited by themselves once it is over, so the user must not do it too.
     HeldBack,
@@ -41,7 +43,10 @@ impl Cause {
 
 /// True for what stays the reason while the follower copies.
 fn is_of_an_exit(cause: &Cause) -> bool {
-    matches!(cause, Cause::Failed(_) | Cause::HeldBack)
+    matches!(
+        cause,
+        Cause::Failed(_) | Cause::Rejected(_) | Cause::HeldBack
+    )
 }
 
 /// `new` is why the save that is made now leaves units open, and `told` what an

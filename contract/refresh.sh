@@ -37,10 +37,11 @@ PATHS = {
     "/v1/portfolio/refresh": ["post"],
     "/v1/portfolio/{kind}": ["get"],
     "/v1/stream": ["get"],
+    "/v2/market/calendar": ["get"],
 }
 SCHEMAS = """
-AccountMissingField AccountReadiness AccountUpdates AccountView ErrorBody
-ErrorCode ErrorResponse ErrorStatus ExitRequest MissingCode OAuthErrorCode
+AccountMissingField AccountReadiness AccountUpdates AccountView CalendarEvent
+ErrorBody ErrorCode ErrorResponse ErrorStatus EventType ExitRequest MissingCode OAuthErrorCode
 OAuthErrorResponse OAuthGrantType OAuthServerMetadata OAuthTokenRequest
 OAuthTokenResponse OrderData OrderInput OrderState OrderTag OrderType
 PartResult PlaceOrdersRequest PortfolioAccountData PortfolioData PortfolioKind
@@ -48,7 +49,8 @@ PortfolioMissing PositionRow Product Side SliceReason SliceResult SliceStatus
 SnapshotData SnapshotKind SplitFrom StreamAccount StreamAuth StreamError
 StreamErrorCode StreamHello StreamMissing StreamOrderUpdate StreamPortfolio
 StreamResync StreamSnapshot StreamSnapshotDone StreamSubscribe SuccessStatus
-Success_AccountList Success_AmendResult Success_ExitResult
+Success_AccountList Success_AmendResult Success_CalendarResult
+Success_ExitResult
 Success_InstrumentRow Success_OrderData Success_PlaceOrdersResponse
 Success_PortfolioRefresh Success_PortfolioResponse Success_UserProfile
 """.split()

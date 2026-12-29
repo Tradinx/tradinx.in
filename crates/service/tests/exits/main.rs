@@ -2,13 +2,16 @@
 //!
 //! The time stands still until the code waits. Each wait also brings the feed.
 
+mod again;
 mod as_told;
 mod aside;
 mod behind;
 #[allow(dead_code)]
 #[path = "../login/browser.rs"]
 mod browser;
+mod buy_backs;
 mod by_hand;
+mod converted;
 #[allow(dead_code)]
 #[path = "../entries/desk.rs"]
 mod desk;

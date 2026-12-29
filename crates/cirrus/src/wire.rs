@@ -203,11 +203,36 @@ pub struct InstrumentRow {
     pub underlying_symbol: Option<String>,
     /// `YYYY-MM-DD`
     pub expiry: Option<String>,
+    /// `CE` for a call, `PE` for a put, and nothing for all others.
+    pub option_type: Option<String>,
     /// 0 for an index, which cannot be traded.
     pub lot_size: i64,
     #[serde(with = "number::option")]
     pub tick_size: Option<Decimal>,
     pub freeze_qty: Option<i64>,
+}
+
+/// The types of `CalendarEvent` that say when a market is open.
+pub const HOLIDAY: &str = "holiday";
+pub const SPECIAL_SESSION: &str = "special_session";
+
+/// A day on which something is different. What the API describes of it does not
+/// say more, so whoever uses it must look at what is there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CalendarEvent {
+    /// `YYYY-MM-DD`, in India.
+    pub date: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The fields differ by type, and the API does not describe them. For a
+    /// holiday `exchanges` names those that are closed.
+    #[serde(default)]
+    pub detail: serde_json::Value,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CalendarPage {
+    pub events: Vec<CalendarEvent>,
 }
 
 /// What became of one slice. A status we do not know is `Unknown`, so it is

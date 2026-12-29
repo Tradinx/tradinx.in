@@ -1,7 +1,10 @@
 //! Running the copies of a step in the right order.
 
 use std::future::Future;
+use std::time::Duration;
 
+use tokio::task::JoinHandle;
+use tokio::time::{timeout_at, Instant};
 use tradinx_core::{Copy, CopyKind, CopyState};
 
 use super::super::broken::why;
@@ -9,6 +12,7 @@ use super::super::entries::feed::read_orders;
 use super::super::entries::save::find;
 use super::super::entries::send_entries;
 use super::super::Ctx;
+use super::again::try_again;
 use super::ask::is_too_late;
 use super::ending::{why_dropped, Ending};
 use super::finish::{ended_before, finish, Finished};
@@ -17,23 +21,29 @@ use super::prepare::{plan, settle_before};
 use super::send::send;
 use crate::store::StoreError;
 
+/// So long an exit that sells is held back by those that buy back. After it, it
+/// goes whatever became of them.
+const LONGEST_HELD_BACK: Duration = Duration::from_secs(3);
+
 /// Sends entries and exits, and gives them back as they are saved at the end,
 /// in the same order. Give the copies of a step here in their own order, one
 /// step after the other. The call itself decides what waits for what, not the
 /// first poll, and the work goes on when nobody waits for the answer.
 ///
 /// An exit waits for the exits of its follower and position that were given
-/// before it, and so does an entry. Nothing else waits.
+/// before it, and so does an entry. One that sells also lets those go first that
+/// buy back for the same follower. Nothing else waits.
 pub fn run_copies(ctx: &Ctx, copies: &[Copy]) -> impl Future<Output = Vec<Copy>> + Send + 'static {
-    let (mut free, mut running) = (Vec::new(), Vec::new());
+    let (mut free, mut running, mut entered) = (Vec::new(), Vec::new(), Vec::new());
     for copy in copies {
         let is_exit = matches!(copy.kind, CopyKind::Exit { .. });
         match ctx.lanes.last(copy).filter(|_| !is_exit) {
-            _ if is_exit => running.push(tokio::spawn(run_exit(ctx, copy))),
+            _ if is_exit => entered.push((copy.id.clone(), ctx.lanes.enter(copy))),
             Some(turn) => running.push(tokio::spawn(send_after(ctx.clone(), copy.clone(), turn))),
             None => free.push(copy.clone()),
         }
     }
+    let lines = start_lines(ctx, entered);
     let owner = ctx.clone();
     // All in one request.
     let sent = tokio::spawn(async move { send_entries(&owner, &free).await });
@@ -41,6 +51,9 @@ pub fn run_copies(ctx: &Ctx, copies: &[Copy]) -> impl Future<Output = Vec<Copy>>
     async move {
         for one in running {
             log_broken(one.await.map(|_| ()));
+        }
+        for line in lines {
+            log_broken(line.await);
         }
         log_broken(sent.await.map(|_| ()));
         let mut newest = Vec::new();
@@ -78,7 +91,25 @@ pub fn run_exit(ctx: &Ctx, copy: &Copy) -> impl Future<Output = Copy> + Send + '
 
 /// The same without waiting for the end.
 pub fn start_exit(ctx: &Ctx, copy: &Copy) {
-    drop(run_exit(ctx, copy));
+    start_exits(ctx, [copy]);
+}
+
+/// The same for several that are due at the same time, in the order in which they
+/// were given.
+pub fn start_exits<'a>(ctx: &Ctx, copies: impl IntoIterator<Item = &'a Copy>) {
+    let copies = copies.into_iter();
+    let entered = copies.map(|copy| (copy.id.clone(), ctx.lanes.enter(copy)));
+    start_lines(ctx, entered.collect());
+}
+
+/// None starts before all are in their lines, so that each sees which of them buy
+/// back.
+fn start_lines(ctx: &Ctx, entered: Vec<(String, Entered)>) -> Vec<JoinHandle<()>> {
+    let lines = entered.into_iter().map(|(id, entered)| {
+        let ctx = ctx.clone();
+        tokio::spawn(async move { run_line(&ctx, id, entered).await })
+    });
+    lines.collect()
 }
 
 fn log_broken(result: Result<(), tokio::task::JoinError>) {
@@ -89,12 +120,20 @@ fn log_broken(result: Result<(), tokio::task::JoinError>) {
 
 async fn run_line(ctx: &Ctx, id: String, entered: Entered) {
     let (mut id, mut entered) = (id, entered);
+    // One time for the whole line, so the exits that follow add nothing to it.
+    let goes_at = Instant::now() + LONGEST_HELD_BACK;
     loop {
         let mut place = match entered {
             Entered::New(place) => place,
             Entered::Running(turn) => return turn.wait().await,
         };
         place.wait().await;
+        if timeout_at(goes_at, place.let_buy_backs_go()).await.is_err() {
+            tracing::warn!(
+                copy = id,
+                "an exit goes before those that buy back have ended"
+            );
+        }
         let Some(next) = run_to_the_end(ctx, &id).await else {
             return;
         };
@@ -144,6 +183,11 @@ async fn work(ctx: &Ctx, id: &str) -> Result<Finished, StoreError> {
         return ended_before(ctx, &exit).await;
     }
     let ending = send(ctx, id).await?;
+    if matches!(ending, Ending::Rejected(_)) {
+        let finished = finish(ctx, id, ending).await?;
+        try_again(ctx, &exit);
+        return Ok(finished);
+    }
     if !ending.are_units_gone() || read_orders(ctx, &exit.follower).await {
         return finish(ctx, id, ending).await;
     }

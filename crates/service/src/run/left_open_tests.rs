@@ -167,6 +167,7 @@ fn units_that_are_not_there_yet_are_named_apart() {
         side: Side::Buy,
         units: 50,
         lot_size: 25,
+        cover_day: None,
     };
     let book = Book {
         exiting: vec![],

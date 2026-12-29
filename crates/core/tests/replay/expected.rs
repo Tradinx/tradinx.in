@@ -59,7 +59,8 @@ fn is_late(filled_at: Option<DateTime<Utc>>, seen: Seen, now: DateTime<Utc>) -> 
 }
 
 /// Whether an entry may have this limit: in the whole steps of the price, as far
-/// from the lead's price as the follower allows, and not a step less or more.
+/// from the lead's price as the follower allows, which is at least one step, and not a
+/// step less or more.
 pub fn is_limit_right(
     follower: &Follower,
     side: Side,
@@ -70,6 +71,7 @@ pub fn is_limit_right(
         return lead.is_none() && limit.is_none();
     };
     let gap = lead * follower.max_gap_pct / Decimal::ONE_HUNDRED;
+    let gap = gap.max(TICK);
     let unused = match side {
         Side::Buy => lead + gap - limit,
         Side::Sell => limit - (lead - gap),

@@ -1,6 +1,22 @@
 use super::Purpose::{Entry, Exit};
 use super::*;
 
+/// On days of which nothing special is known.
+fn is_open(market: Option<&Market>, purpose: Purpose, now: DateTime<Utc>) -> bool {
+    super::is_open(contract(market), purpose, now, &Known::default())
+}
+
+fn has_opened(market: Option<&Market>, now: DateTime<Utc>) -> bool {
+    super::has_opened(contract(market), now, &Known::default())
+}
+
+fn contract(market: Option<&Market>) -> Contract<'_> {
+    Contract {
+        instrument: None,
+        market,
+    }
+}
+
 /// 2027-01-15 is a Friday, in the winter of the US.
 const WINTER: &str = "2027-01-15";
 const SUMMER: &str = "2027-07-15";

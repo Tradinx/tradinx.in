@@ -13,12 +13,23 @@ use crate::store::StoreError;
 
 /// `exit` has ended, and with it units that it has found gone have left the book. One
 /// that has turned has an alert of its own, which names all of its units.
-pub async fn told(ctx: &Ctx, exit: &Copy, ending: &Ending) -> Result<Option<Alert>, StoreError> {
+///
+/// `beside` is about the same units, when the account can hold them as another product.
+/// Then only that is told: both together would ask for two orders. And neither is, when
+/// orders have closed them.
+pub async fn told(
+    ctx: &Ctx,
+    (exit, ending): (&Copy, &Ending),
+    beside: Vec<Alert>,
+) -> Result<Vec<Alert>, StoreError> {
     if !matches!(ending, Ending::Flat) || exit.found_gone <= 0 {
-        return Ok(None);
+        return Ok(beside);
     }
     let is_explained = are_explained(ctx, exit).await?;
-    Ok(Some(gone_unseen(exit, is_explained)))
+    Ok(match is_explained || beside.is_empty() {
+        true => vec![gone_unseen(exit, is_explained)],
+        false => beside,
+    })
 }
 
 /// Whether orders that are not ours have closed as many since the last unit was copied.

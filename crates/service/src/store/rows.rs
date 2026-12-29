@@ -11,6 +11,7 @@ use super::StoreError;
 use crate::days::Day;
 use crate::open::holds_copied;
 use crate::prices::KeptPrice;
+use crate::run::MarketCalendar;
 
 /// MongoDB takes 16 MiB per document. The rest is room for the other fields.
 const MOST_BYTES: usize = 15 * 1024 * 1024;
@@ -188,6 +189,15 @@ pub(super) struct PricesRow {
     pub id: RowId,
     pub user: String,
     pub prices: Vec<KeptPrice>,
+}
+
+/// The last calendar of the markets that a user has got.
+#[derive(Serialize, Deserialize)]
+pub(super) struct CalendarRow {
+    #[serde(rename = "_id")]
+    pub id: RowId,
+    pub user: String,
+    pub calendar: MarketCalendar,
 }
 
 #[cfg(test)]
