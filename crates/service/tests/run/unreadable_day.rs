@@ -162,6 +162,26 @@ async fn a_day_that_cannot_be_read_hides_no_loss_of_another_account() {
     assert_eq!(told.account, Some(account("F2")));
 }
 
+/// The day of F2 can be read again, and the alert about it cannot be closed.
+#[tokio::test]
+async fn an_alert_that_cannot_be_closed_hides_no_loss_of_another_account() {
+    let (house, service) = holding("day_closes", &["F1", "F2"]).await;
+    service.stop().await;
+    break_day(&house, "/F2").await;
+    let service = house.start().await;
+    in_charge(&service).await;
+    until_told(&house, true).await;
+    house.world.db.refuse_inserts("alerts", true).await;
+    repair_days(&house).await;
+    house.looked_at().await;
+
+    house.price(dec!(80));
+
+    until_paused(&house, "S1", "F1").await;
+    house.world.db.refuse_inserts("alerts", false).await;
+    until_told(&house, false).await;
+}
+
 /// It gets no entries anyway.
 #[tokio::test]
 async fn nobody_is_told_about_the_day_of_an_account_whose_setups_are_off() {

@@ -79,7 +79,10 @@ async fn units_of_an_old_contract_are_told_until_the_user_has_answered() {
             house.pass(40).await;
             house.looked_at().await;
             let told = changed(&house).await.map(|row| row.alert.text);
-            let part = format!("holds {held} of I1");
+            let part = match held {
+                -75 => "holds 75 (sold, to be bought back) of I1".to_string(),
+                _ => format!("holds {held} of I1"),
+            };
             assert!(
                 told.as_ref().is_some_and(|text| text.contains(&part)),
                 "{told:?}"
