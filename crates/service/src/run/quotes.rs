@@ -22,6 +22,9 @@ struct Last {
     day: NaiveDate,
     price: Decimal,
     earlier: Option<Decimal>,
+    /// The last one since this start. A saved one is a base and nothing more: what
+    /// has been lost since it was saved is not in it.
+    heard: Option<Decimal>,
 }
 
 /// The previous close that came with a price of this time.
@@ -78,11 +81,12 @@ impl Quotes {
         }
     }
 
-    /// The last ones that are known, whatever their day.
+    /// The last ones that were heard since this start, whatever their day.
     pub fn last(&self) -> Prices {
         let inner = self.inner();
         let last = inner.last.iter();
-        last.map(|(id, last)| (id.clone(), last.price)).collect()
+        last.filter_map(|(id, last)| Some((id.clone(), last.heard?)))
+            .collect()
     }
 
     /// The last ones of a day before this one. When none is known, the one that
@@ -110,6 +114,7 @@ impl Quotes {
                 day: row.day,
                 price: row.price,
                 earlier: row.earlier,
+                heard: None,
             };
             let last = inner.last.get(&row.instrument);
             let last = last.map_or(saved, |last| last.with_saved(saved));
@@ -155,12 +160,16 @@ impl Last {
             day,
             price,
             earlier,
+            heard: Some(price),
         }
     }
 
     fn with_saved(self, saved: Last) -> Last {
         if saved.day > self.day {
-            return saved;
+            return Last {
+                heard: self.heard,
+                ..saved
+            };
         }
         let of_before = match saved.day < self.day {
             true => Some(saved.price),
@@ -298,8 +307,20 @@ mod tests {
     fn a_saved_price_that_is_newer_stays() {
         let quotes = Quotes::default();
         quotes.take(&[row("I1", (90.0, 0.0), Some(friday()))], monday());
+        let saved = kept(monday(), dec!(88), Some(dec!(101)));
+        quotes.take_saved(std::slice::from_ref(&saved));
+        assert_eq!(quotes.to_save(&[id("I1")].into()), [saved]);
+        assert_eq!(quotes.last(), [(id("I1"), dec!(90))].into());
+    }
+
+    /// Nobody knows what was lost since it was saved.
+    #[test]
+    fn a_saved_price_is_not_one_of_now() {
+        let quotes = Quotes::default();
         quotes.take_saved(&[kept(monday(), dec!(88), Some(dec!(101)))]);
-        assert_eq!(quotes.last(), [(id("I1"), dec!(88))].into());
+        assert_eq!(quotes.last(), Prices::new());
+        let before = quotes.before(india::day(monday()));
+        assert_eq!(before, [(id("I1"), dec!(101))].into());
     }
 
     /// Bought elsewhere, and nothing was ever saved.
