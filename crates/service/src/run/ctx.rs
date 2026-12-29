@@ -236,7 +236,9 @@ impl Ctx {
                 .setup
                 .is_some_and(|read| read.state != SetupState::Off)
         {
-            // It was read before that.
+            // It was read before the access was removed, and what the caller has
+            // worked out from it can exit units. The caller reads it again, and
+            // then it counts as off.
             return Err(StoreError::Conflict);
         }
         let change = &CopyChange {

@@ -27,6 +27,9 @@ pub enum DeleteError {
     /// It cannot be done now.
     NotReady(NotReady),
     NotOff,
+    /// The access was removed, and the setup could not be saved as off yet. The user
+    /// has nothing to do for that.
+    NotOffYet,
     /// Copied units are still open, and nobody would exit them any more. The user
     /// must know that first.
     HoldsCopied,
@@ -41,6 +44,12 @@ impl fmt::Display for DeleteError {
         match self {
             DeleteError::NotReady(why) => why.fmt(f),
             DeleteError::NotOff => write!(f, "Turn the setup off first."),
+            DeleteError::NotOffYet => write!(
+                f,
+                "This service is still trying to save the setup as turned off, because the \
+                 access to Cirrus was removed. It copies and exits nothing meanwhile. Ask again \
+                 in a minute."
+            ),
             DeleteError::HoldsCopied => write!(
                 f,
                 "This setup still counts copied units as open. Once it is deleted, nothing knows \
@@ -108,7 +117,10 @@ impl UserLoop {
             });
         };
         if setup.state != SetupState::Off {
-            return Err(DeleteError::NotOff);
+            return Err(match self.ctx.removed.is_not_off(&setup.id) {
+                true => DeleteError::NotOffYet,
+                false => DeleteError::NotOff,
+            });
         }
         let last = self.last_day(&setup).await?;
         // Right after a start the prices are still on their way. Without an

@@ -11,7 +11,7 @@ use super::super::unclear;
 use super::lead::Waits;
 use super::state::UserLoop;
 use super::texts;
-use crate::alerts::{Alert, AlertKind};
+use crate::alerts::{Alert, AlertKind, Solved};
 use crate::open::{copied_units, units_at};
 use crate::store::StoreError;
 
@@ -101,7 +101,17 @@ impl UserLoop {
     ) -> Result<(), StoreError> {
         let (removed, left) = (&self.ctx.removed, self.left_over().await?);
         if is_in && left.open.is_empty() && left.not_off.is_empty() {
-            self.solve(AlertKind::AccessRemoved, None).await;
+            // The next service turns off what an open alert names. So nothing can be
+            // turned on before it is closed.
+            let solved = Solved {
+                kinds: vec![AlertKind::AccessRemoved],
+                account: None,
+                key: None,
+                setup_id: None,
+                copy_id: None,
+            };
+            let solve = self.ctx.store.solve_alerts(&self.ctx.user, &solved);
+            solve.await?;
             removed.is_saved_with(BTreeSet::new());
             return Ok(());
         }

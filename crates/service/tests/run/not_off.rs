@@ -4,7 +4,7 @@
 
 use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
-use tradinx::run::{NotReady, TurnOnError};
+use tradinx::run::{DeleteError, NotReady, TurnOnError};
 use tradinx_core::{Setup, SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
@@ -12,7 +12,7 @@ use crate::access_back::{remove, until_text, BACK};
 use crate::failing::two_setups;
 use crate::house::*;
 use crate::repeats::{asked_once, no_answer, sell_by_hand, GIVEN_UP};
-use crate::unreadable::is_marked_as_done;
+use crate::unreadable::{is_marked_as_done, until_open};
 use crate::world::{DAY, USER};
 
 const UNITS: &str = "75 units of I1 in account F1";
@@ -102,6 +102,13 @@ async fn an_exit_does_not_leave_for_a_setup_that_could_not_be_turned_off() {
         let refused = house.answered(service.begin(true)).await;
         let away = TurnOnError::NotReady(NotReady::DatabaseAway);
         assert_eq!(refused, Err(away));
+        let refused = in_time(service.runner.delete_setup(USER, "S1", true)).await;
+        assert_eq!(refused, Err(DeleteError::NotOffYet));
+        let text = DeleteError::NotOffYet.to_string();
+        assert!(
+            text.contains("Ask again") && !text.contains("Turn"),
+            "{text}"
+        );
 
         cannot_be_saved(&house, false).await;
         until_off(&house, "S1").await;
@@ -194,6 +201,38 @@ async fn a_setup_that_could_not_be_turned_off_is_turned_off_by_the_next_task() {
         house.looked_at().await;
         assert_eq!(state_of(&house, "S1").await, SetupState::On);
     }
+}
+
+/// The alert says that S1 must be off, and the next service believes it. So nobody
+/// can turn S1 on before the alert is closed.
+#[tokio::test]
+async fn a_setup_is_not_on_again_while_an_open_alert_says_that_it_must_be_off() {
+    let (house, service) = House::on("off_unclosed", &["F1"]).await;
+    cannot_be_saved(&house, true).await;
+    remove(&house).await;
+    until_text(&house, NOT_OFF).await;
+    house.world.logged_in(USER).await;
+    until_text(&house, BACK).await;
+
+    let db = &house.world.db;
+    db.refuse_inserts("alerts", true).await;
+    cannot_be_saved(&house, false).await;
+    until_off(&house, "S1").await;
+    house.looked_at().await;
+    let refused = house.answered(service.begin(true)).await;
+    let away = TurnOnError::NotReady(NotReady::DatabaseAway);
+    assert_eq!(refused, Err(away));
+
+    db.refuse_inserts("alerts", false).await;
+    until_open(&house, AlertKind::AccessRemoved, false).await;
+    house.turn_on(&service, "S1").await;
+    house.lead(Side::Buy, 75);
+    house.until_held("F1", 75).await;
+    service.stop().await;
+    let service = house.start().await;
+    in_charge(&service).await;
+    house.lead(Side::Sell, 75);
+    house.until_held("F1", 0).await;
 }
 
 /// The alert is what the next task knows of it.
