@@ -9,6 +9,7 @@ pub mod days;
 mod india;
 pub mod login;
 mod open;
+pub mod prices;
 mod random;
 pub mod run;
 #[cfg(test)]

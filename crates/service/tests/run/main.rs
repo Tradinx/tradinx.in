@@ -21,6 +21,7 @@ mod failing;
 mod feed;
 #[allow(dead_code)]
 mod house;
+mod kept_prices;
 mod last_day;
 mod lead_position;
 mod lease;

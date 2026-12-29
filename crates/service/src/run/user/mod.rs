@@ -29,6 +29,7 @@ mod differing;
 mod failing;
 mod feed;
 mod follow;
+mod kept_prices;
 mod lead;
 mod lead_position;
 mod owed;

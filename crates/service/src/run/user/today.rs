@@ -22,7 +22,8 @@ use crate::india;
 pub struct Contracts {
     pub last_days: Vec<(InstrumentId, NaiveDate)>,
     /// The previous closes, each with the day whose market the price that it came
-    /// with is from.
+    /// with is from. Without one that came with a price of today from before the
+    /// opening: it can be the right one or an older one, and nobody can say which.
     pub closes: BTreeMap<InstrumentId, (NaiveDate, Decimal)>,
     /// The last prices of a day before today, as far as they are known.
     pub last_prices: Prices,
@@ -120,15 +121,17 @@ pub fn contracts_of(ctx: &Ctx, book: &Book) -> Contracts {
         let factor = ctx.known.known_multiplier(account, instrument)?;
         Some((account.clone(), instrument.clone(), factor))
     };
-    // A price from before the opening can still come with the close before.
     let day_of = |id: &InstrumentId, at: DateTime<Utc>| {
-        let is_from_the_market = has_opened(market_seldom(ctx, id).as_ref(), at);
-        let days_ago = Days::new(u64::from(!is_from_the_market));
-        india::day(at) - days_ago
+        let day = india::day(at);
+        match has_opened(market_seldom(ctx, id).as_ref(), at) {
+            true => Some(day),
+            // It was of the day before then, and is older than today anyway.
+            false => (day < india::day(now)).then(|| day - Days::new(1)),
+        }
     };
     let closes = all.iter().filter_map(|id| {
         let (at, close) = quotes.close(id)?;
-        Some((id.clone(), (day_of(id, at), close)))
+        Some((id.clone(), (day_of(id, at)?, close)))
     });
     Contracts {
         last_days,

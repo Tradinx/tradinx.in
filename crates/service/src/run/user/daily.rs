@@ -16,6 +16,7 @@ use tradinx_core::{
 };
 
 use super::super::quotes::Prices;
+use super::kept_prices::Keeping;
 use super::lead_position::Differs;
 use super::state::UserLoop;
 use super::texts;
@@ -36,6 +37,7 @@ pub struct Daily {
     /// On which day the whole order book of an account was heard last.
     pub heard_on: BTreeMap<AccountId, NaiveDate>,
     pub differs: Differs,
+    pub prices: Keeping,
     /// The user was told that their day cannot be read.
     pub told_unreadable: BTreeSet<AccountId>,
     /// On which day the book of a setup was pruned last.
@@ -64,6 +66,10 @@ impl Daily {
 
     pub fn book(&self, setup_id: &str) -> Option<&Book> {
         self.books.get(setup_id).map(|row| &row.book)
+    }
+
+    pub fn all_books(&self) -> impl Iterator<Item = &Book> {
+        self.books.values().map(|row| &row.book)
     }
 }
 
@@ -105,6 +111,7 @@ impl UserLoop {
         }
         let alerts = store.open_alerts(&user).await?;
         let alerts = self.without_old_losses(alerts, today).await?;
+        self.try_kept_prices().await?;
         self.look_at_unreadable_days(&alerts, today).await?;
         if !self.is_ready() {
             // Nobody can say that they have stayed the same meanwhile.
@@ -113,6 +120,7 @@ impl UserLoop {
         }
         let setups = store.found_setups(&user).await?;
         self.read_books(&setups.rows).await?;
+        self.keep_prices();
         self.keep_results(&setups.rows, today).await?;
         for setup in &setups.rows {
             let looked = self.look_at_book(setup, &alerts, today).await;

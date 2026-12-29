@@ -24,6 +24,7 @@ use super::feed::Set;
 use super::rows::OrderRows;
 use super::turning::Turning;
 use super::Request;
+use crate::prices::KeptPrice;
 use crate::store::StoreError;
 
 /// Where the feed comes from.
@@ -44,6 +45,8 @@ pub(super) enum Report {
     /// The order book of an account that was away.
     Back(AccountId, Vec<OrderData>),
     LeadRead(String, Box<LeadRead>),
+    /// None when they were not saved.
+    PricesKept(Option<Vec<KeptPrice>>),
 }
 
 /// A held row of a setup for which it is asked whether an exit is owed.
@@ -176,6 +179,8 @@ impl UserLoop {
     /// waits end early.
     pub async fn run(mut self, mut requests: mpsc::Receiver<Request>) -> Result<(), StoreError> {
         forget_all_positions(&self.ctx);
+        // Before anything can sell: what that loses is a loss of today.
+        self.try_kept_prices().await?;
         self.open_feed();
         let clock = self.ctx.clock.clone();
         let every = self.ctx.timings.look_every;
@@ -217,6 +222,10 @@ impl UserLoop {
             Report::Accounts(views) => self.on_accounts(views).await,
             Report::Back(account, orders) => self.on_back(&account, &orders).await,
             Report::LeadRead(setup_id, read) => self.on_lead_read(&setup_id, *read).await,
+            Report::PricesKept(saved) => {
+                self.daily.prices.saved = saved.or(self.daily.prices.saved.take());
+                Ok(())
+            }
         }
     }
 

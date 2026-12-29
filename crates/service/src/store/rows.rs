@@ -10,6 +10,7 @@ use tradinx_core::{AccountId, Book, Copy, CopyState, Fill, Setup, SetupState};
 use super::StoreError;
 use crate::days::Day;
 use crate::open::holds_copied;
+use crate::prices::KeptPrice;
 
 /// MongoDB takes 16 MiB per document. The rest is room for the other fields.
 const MOST_BYTES: usize = 15 * 1024 * 1024;
@@ -178,6 +179,15 @@ pub(super) struct DayRow {
     pub created_at: BsonDateTime,
     pub write: ObjectId,
     pub day: Day,
+}
+
+/// The last prices of what the setups of one user hold.
+#[derive(Serialize, Deserialize)]
+pub(super) struct PricesRow {
+    #[serde(rename = "_id")]
+    pub id: RowId,
+    pub user: String,
+    pub prices: Vec<KeptPrice>,
 }
 
 #[cfg(test)]

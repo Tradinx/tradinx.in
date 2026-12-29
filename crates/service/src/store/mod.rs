@@ -13,6 +13,7 @@ mod found;
 mod lease;
 mod logins;
 mod open;
+mod prices;
 mod rows;
 mod setups;
 mod steps;
@@ -44,7 +45,7 @@ pub use steps::Saved;
 
 use alerts::AlertRow;
 use found::Logged;
-use rows::{AccountRow, BookRow, CopyRow, DayRow, FillRow, SetupRow};
+use rows::{AccountRow, BookRow, CopyRow, DayRow, FillRow, PricesRow, SetupRow};
 
 /// How long a single call may take, and how long MongoDB is looked for.
 const CALL_LIMIT: Duration = Duration::from_secs(3);
@@ -104,6 +105,7 @@ impl Store {
             "copies",
             "days",
             "fills",
+            "prices",
             "setups",
             "setup_accounts",
             connections::COLLECTION,
@@ -200,6 +202,10 @@ impl Store {
 
     fn fills(&self) -> Collection<FillRow> {
         self.db.collection("fills")
+    }
+
+    fn prices_rows(&self) -> Collection<PricesRow> {
+        self.db.collection("prices")
     }
 
     fn setup_rows(&self) -> Collection<SetupRow> {
