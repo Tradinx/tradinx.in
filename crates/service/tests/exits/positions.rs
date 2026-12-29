@@ -31,10 +31,11 @@ async fn already_flat_clears_what_is_held() {
 }
 
 /// The position that Cirrus has is from long after the last fill, or from right
-/// after it. Then a new one is asked for.
+/// after it. Then a new one is asked for each second, until one is from two seconds
+/// after it.
 #[tokio::test]
 async fn a_turned_position_sends_nothing() {
-    for (name, passed, refreshes) in [("turned", 10, 0), ("turned_young", 0, 3)] {
+    for (name, passed, refreshes) in [("turned", 10, 0), ("turned_young", 0, 2)] {
         let mut room = Room::holding(name, &["F1"], 75).await;
         room.desk.pass(passed).await;
         room.by_hand("F1", Side::Sell, 150);
