@@ -8,6 +8,7 @@ mod breaking;
 #[allow(dead_code)]
 #[path = "../login/browser.rs"]
 mod browser;
+mod changing;
 mod closes;
 mod conflicts;
 mod copying;

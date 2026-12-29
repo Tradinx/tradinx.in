@@ -1,6 +1,7 @@
 //! Copying: what is done with the live feed.
 
 mod again;
+mod changes;
 mod ctx;
 pub mod entries;
 pub mod exits;
@@ -23,4 +24,6 @@ pub use ctx::{Ctx, Notice, Parts, Timings};
 pub use gate::{Gate, Permit};
 pub use login::UserTokens;
 pub use runner::{Health, Runner, RunnerParts};
-pub use user::{DeleteError, Deleted, NotReady, TurnOnError, TurnedOn};
+pub use user::{
+    Applied, ChangeError, DeleteError, Deleted, NotReady, TurnOnError, TurnedOff, TurnedOn,
+};

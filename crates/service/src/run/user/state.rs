@@ -215,6 +215,8 @@ impl UserLoop {
                 Ok(())
             }
             Request::Delete(request) => self.on_deletion(request).await,
+            Request::TurnOff(request) => self.on_turn_off(request).await,
+            Request::Apply(request) => self.on_apply(request).await,
         }
     }
 

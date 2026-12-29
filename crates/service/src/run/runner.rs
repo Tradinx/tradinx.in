@@ -325,7 +325,7 @@ impl Runner {
 
     /// Gives a request to the task of the user, which is started when there is
     /// none. An error says that nobody can work on it now.
-    async fn ask<T>(
+    pub(super) async fn ask<T>(
         &self,
         user: &str,
         request: impl FnOnce(oneshot::Sender<T>) -> Request,

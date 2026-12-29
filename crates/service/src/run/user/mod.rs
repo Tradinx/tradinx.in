@@ -15,12 +15,14 @@
 //! 6. A new day, the daily loss and the position of the lead do not need an
 //!    event either (`daily`, `lead_position`).
 //! 7. What the user asks for comes as a `Request`: `turning` turns a setup on,
-//!    and `deleting` deletes one. `access` ends copying when the user has taken
+//!    `changing` turns one off, creates or changes one, and `deleting` deletes
+//!    one. `access` ends copying when the user has taken
 //!    the access back.
 
 mod access;
 mod accounts;
 mod begin;
+mod changing;
 mod conflicts;
 mod daily;
 mod deleting;
@@ -47,9 +49,13 @@ mod works;
 pub(super) enum Request {
     TurnOn(TurnOn),
     Delete(Deletion),
+    TurnOff(TurnOff),
+    Apply(Apply),
 }
 
 pub use begin::NotReady;
+pub use changing::{Applied, ChangeError, TurnedOff};
+pub(super) use changing::{Apply, TurnOff};
 pub(super) use deleting::Deletion;
 pub use deleting::{DeleteError, Deleted};
 pub(super) use state::{Source, UserLoop};

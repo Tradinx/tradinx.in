@@ -32,6 +32,8 @@ pub enum TurnOnError {
     NotFound,
     /// It is on already.
     NotOff,
+    /// The user has turned it off before it was on.
+    TurnedOff,
     /// Cirrus does not tell the orders of this account at once, or cannot trade
     /// in it.
     CannotLead,
@@ -51,6 +53,9 @@ impl fmt::Display for TurnOnError {
             TurnOnError::AccessRemoved => write!(f, "Log in with Cirrus again."),
             TurnOnError::NotFound => write!(f, "The setup does not exist."),
             TurnOnError::NotOff => write!(f, "The setup is on already."),
+            TurnOnError::TurnedOff => {
+                write!(f, "The setup was turned off before it was on.")
+            }
             TurnOnError::CannotLead => write!(f, "This account cannot be a lead."),
             TurnOnError::UnknownFollower(account) => {
                 write!(f, "Account {} is not linked in Cirrus.", account.0)
@@ -134,6 +139,20 @@ impl UserLoop {
             // Nobody waits for the answer any more when this fails.
             let _ = row.request.answer.send(Err(TurnOnError::AccessRemoved));
         }
+    }
+
+    /// False when this setup is not being turned on.
+    pub(super) fn end_turning_of(&mut self, setup_id: &str) -> bool {
+        let turning = std::mem::take(&mut self.turning).into_iter();
+        let (ended, others): (Vec<_>, Vec<_>) =
+            turning.partition(|row| row.request.setup_id == setup_id);
+        self.turning = others;
+        let is_one = !ended.is_empty();
+        for row in ended {
+            // Nobody waits for the answer any more when this fails.
+            let _ = row.request.answer.send(Err(TurnOnError::TurnedOff));
+        }
+        is_one
     }
 
     /// Those that wait are looked at again, until it takes too long or nobody
