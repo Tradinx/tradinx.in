@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from 'react'
 import { get } from '../api/client.ts'
+import { NOT_FOUND } from '../api/session.ts'
 import type { Alert, SetupDetail, SetupState, TurnedOff } from '../api/types.ts'
 import { useLive } from '../api/useLive.ts'
 import { openText } from '../format.ts'
@@ -12,11 +13,10 @@ import { Loaded, OldValues } from '../parts/live.tsx'
 import { Page } from '../parts/Page.tsx'
 import { useSetupControls } from '../parts/setupControls.tsx'
 import { UnitList } from '../parts/units.tsx'
-import { Link, PATHS } from '../route.tsx'
+import { Link, PATHS, usePlace } from '../route.tsx'
 import { fullName, useShared } from '../shared.ts'
 import { NOT_KNOWN, setupTag } from '../words.ts'
 
-const NOT_FOUND = 404
 /** So many copies come with a setup. */
 const MOST_COPIES = 50
 
@@ -49,7 +49,10 @@ const belongsTo = (setup: SetupDetail) => (alert: Alert): boolean => {
 function SetupPage({ setup, refresh, old }: { setup: SetupDetail; refresh: () => void; old: ReactNode }) {
   const [turnedOff, setTurnedOff] = useState<TurnedOff | null>(null)
   const controls = useSetupControls(setup, { onChanged: refresh, onTurnedOff: setTurnedOff })
+  const { query } = usePlace()
   const isReadable = setup.state !== 'unreadable'
+  // Its start was refused before it began, so the service keeps no reason.
+  const isOnlySaved = query.get('start') === 'failed' && setup.state === 'off' && setup.start === null
   return (
     <>
       <div className="head">
@@ -61,6 +64,7 @@ function SetupPage({ setup, refresh, old }: { setup: SetupDetail; refresh: () =>
       </div>
       {old}
       {controls.notes}
+      {isOnlySaved && <p className="notice bad" role="alert"><span><b>The setup is saved, but it is not turned on.</b> Nothing is copied. Turn it on here.</span></p>}
       {turnedOff && setup.state === 'off' && <OffNote result={turnedOff} onClose={() => setTurnedOff(null)} />}
       <Alerts isHere={belongsTo(setup)} onChanged={refresh} />
       {isReadable ? <Board setup={setup} refresh={refresh} /> : <Unreadable />}

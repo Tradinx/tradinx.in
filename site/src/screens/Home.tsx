@@ -15,6 +15,7 @@ const LINES = [40, 120, 200, 280]
 const LOGIN_ENDS: Record<string, string> = {
   refused: 'You did not allow TradinX to use Cirrus, so you are not logged in.',
   failed: 'The login did not work. Please try again.',
+  disconnected: 'TradinX is disconnected from Cirrus. Nothing is copied any more, exits included.',
 }
 
 const FanOut = () => (

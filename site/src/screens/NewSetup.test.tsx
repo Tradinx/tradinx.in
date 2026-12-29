@@ -1,0 +1,108 @@
+import { screen, waitFor } from '@testing-library/react'
+import type { UserEvent } from '@testing-library/user-event'
+import { expect, test } from 'vitest'
+import { goBack, openPage, press } from '../testing/page.tsx'
+import { asked } from '../testing/world.ts'
+
+const choose = async (user: UserEvent, role: 'radio' | 'checkbox', name: RegExp) => user.click(await screen.findByRole(role, { name }))
+const isDisabled = async (name: string) => (await screen.findByRole<HTMLButtonElement>('button', { name })).disabled
+
+/** To the step with the sizes. */
+async function toSizes(user: UserEvent) {
+  await choose(user, 'radio', /Kotak Neo 3315/)
+  await press(user, 'Continue')
+  await choose(user, 'checkbox', /Dhan 5560/)
+  await choose(user, 'checkbox', /practice 4/)
+  await press(user, 'Continue')
+}
+
+test('from the lead to a setup that is turning on', async () => {
+  const { world, user } = openPage('/new-setup')
+  await screen.findByRole('heading', { name: 'Which account do you trade in?' })
+  expect(await isDisabled('Continue')).toBe(true)
+  await toSizes(user)
+  const [first] = screen.getAllByRole('spinbutton', { name: 'Times the lead' })
+  await user.clear(first!)
+  expect(await isDisabled('Continue')).toBe(true)
+  await user.type(first!, '0.5')
+  screen.getByText((_, element) => element?.tagName === 'P' && element.textContent === 'Lead buys 2 lots, this account buys 1 lot')
+  await press(user, 'Continue')
+  await screen.findByRole('heading', { name: 'When should copying hold back?' })
+  await press(user, 'Continue')
+  await screen.findByText('This places real orders.')
+  const name = screen.getByRole('textbox', { name: 'Name' })
+  await user.clear(name)
+  await user.type(name, 'Morning')
+  await user.dblClick(await screen.findByRole('button', { name: 'Turn on copying' }))
+  await screen.findByRole('heading', { level: 1, name: 'Morning' })
+  expect(asked(world, 'POST')).toEqual(['POST /setups', 'POST /setups/s3/on'])
+  expect(world.requests.find((row) => row.path === '/setups' && row.method === 'POST')?.body).toMatchObject({
+    name: 'Morning', lead: 'kotak',
+    followers: [
+      { account: 'dhan2', size: { multiplier: '0.5' }, maxLots: 20, dailyLoss: '10000', maxDelaySecs: 10, maxGapPct: '1' },
+      { account: 'paper4', size: { multiplier: '1' }, segments: ['options', 'futures'], products: ['intraday', 'carryForward'] },
+    ],
+  })
+}, 15_000)
+
+test('accounts that cannot be picked say why', async () => {
+  openPage('/new-setup')
+  const angel = await screen.findByRole<HTMLInputElement>('radio', { name: /Angel One 6402/ })
+  expect(angel.disabled).toBe(true)
+  expect(angel.closest('label')?.textContent).toContain('Log in at the broker first')
+  expect((await screen.findByRole('radio', { name: /Zerodha 4821/ })).closest('label')?.textContent).toContain('Already in Index options')
+})
+
+test('back and a reload keep what was chosen', async () => {
+  const { user } = openPage('/new-setup')
+  await toSizes(user)
+  await screen.findByRole('heading', { name: 'How much should each account trade?' })
+  await goBack()
+  await screen.findByRole('heading', { name: 'Which accounts should copy it?' })
+  expect((await screen.findByRole<HTMLInputElement>('checkbox', { name: /Dhan 5560/ })).checked).toBe(true)
+  expect(sessionStorage.length).toBe(1)
+})
+
+test('a step in the address that is not reached yet does not open', async () => {
+  openPage('/new-setup?step=5')
+  await screen.findByRole('heading', { name: 'Which account do you trade in?' })
+})
+
+test('only paper followers: no real orders', async () => {
+  const { user } = openPage('/new-setup')
+  await choose(user, 'radio', /Kotak Neo 3315/)
+  await press(user, 'Continue')
+  await choose(user, 'checkbox', /practice 4/)
+  for (const _ of [1, 2, 3]) await press(user, 'Continue')
+  await screen.findByText('No real orders.')
+})
+
+test('a refusal is shown and nothing is lost', async () => {
+  const { world, user } = openPage('/new-setup')
+  await toSizes(user)
+  for (const _ of [1, 2]) await press(user, 'Continue')
+  await screen.findByRole('button', { name: 'Turn on copying' })
+  const handle = world.handle.bind(world)
+  world.handle = async (request) => (request.method === 'POST'
+    ? { status: 400, body: { error: { reason: 'badSetup', text: 'A setup can have at most 20 followers.' } } } : handle(request))
+  await press(user, 'Turn on copying')
+  await screen.findByText('A setup can have at most 20 followers.')
+  screen.getByRole('heading', { name: 'Check and turn on' })
+})
+
+test('a setup that was made but not turned on says so', async () => {
+  const { world, user } = openPage('/new-setup')
+  await toSizes(user)
+  for (const _ of [1, 2]) await press(user, 'Continue')
+  const handle = world.handle.bind(world)
+  world.handle = async (request) => (request.path.endsWith('/on')
+    ? { status: 503, body: { error: { reason: 'notReady', text: 'Try again in a minute.' } } } : handle(request))
+  await press(user, 'Turn on copying')
+  await screen.findByText('The setup is saved, but it is not turned on.')
+  await waitFor(() => expect(screen.getAllByText('Try again in a minute.').length).toBeGreaterThan(0))
+})
+
+test('without accounts it says what is needed', async () => {
+  openPage('/new-setup', 'empty')
+  await screen.findByRole('heading', { name: 'You need two accounts' })
+})

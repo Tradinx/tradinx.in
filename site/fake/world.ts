@@ -24,6 +24,8 @@ export type Context = { state: State; later: Later; settings: Settings }
 export type Settings = {
   /** How long turning on and an exit take. */
   workMs: number
+  /** How long a copy waits before it is filled. */
+  fillMs: number
   /** The next start ends with this. */
   startError: ApiError | null
   /** "Mark as done" ends with this first. */
@@ -31,14 +33,13 @@ export type Settings = {
 }
 
 const PAGE = 100
-const FILL_MS = 1200
 
 export class World {
   readonly site: string
   readonly now: () => number
   /** Every request that has arrived, for tests. */
   requests: Request[] = []
-  settings: Settings = { workMs: 1500, startError: null, doneError: null }
+  settings: Settings = { workMs: 1500, fillMs: 1200, startError: null, doneError: null }
   #state: State
   #dues: { at: number; change: (state: State) => Partial<State> }[] = []
 
@@ -74,7 +75,7 @@ export class World {
     const done = copiesOf(setup.id, { ...NEXT_FILL, id, time, outcomes }, this.today)
     const waiting = done.map((row): Copy => ({ ...row, state: 'waiting', filledUnits: 0, price: null, delayMs: null }))
     this.set({ copies: [...waiting, ...this.#state.copies] })
-    this.#later(FILL_MS, (state) => ({
+    this.#later(this.settings.fillMs, (state) => ({
       copies: state.copies.map((row) => done.find((copy) => copy.id === row.id) ?? row),
       setups: state.setups.map((row) => (row.id === setup.id ? withFill(row) : row)),
     }))
@@ -166,10 +167,11 @@ export class World {
 
 const ok = (body: unknown): Result => ({ answer: answer(200, body) })
 
+/** There is no price for what was just bought, so the result is not known. */
 function withFill(setup: SetupDetail): SetupDetail {
   const { instrument } = NEXT_FILL
   const followers = setup.followers.map((row) => ({
-    ...row, pnlToday: row.pnlToday ?? '0', open: [...row.open, openUnits(row.account, instrument, 1)],
+    ...row, pnlToday: null, open: [...row.open, openUnits(row.account, instrument, 1)],
   }))
   return { ...setup, followers, leadOpen: [...setup.leadOpen, openUnits(setup.lead ?? '', instrument, 1)] }
 }
