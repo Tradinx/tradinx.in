@@ -8,6 +8,10 @@ services:
     restart: unless-stopped
     # The stop lets everything end that has begun, which takes up to 55 seconds.
     stop_grace_period: 70s
+    # Each connection is a file: 1,000 of visitors, one for the feed of each user,
+    # and those to Cirrus and the database.
+    ulimits:
+      nofile: 65536
     depends_on:
       mongodb:
         condition: service_healthy

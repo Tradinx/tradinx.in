@@ -3537,6 +3537,8 @@ dependencies = [
  "chrono",
  "futures-util",
  "getrandom 0.4.4",
+ "hyper",
+ "hyper-util",
  "mongodb",
  "reqwest",
  "rust_decimal",

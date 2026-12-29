@@ -1,6 +1,7 @@
 //! `tradinx serve`: the login page, the health check, the socket of the commands
 //! and the copying, from the start to the stop.
 
+mod connections;
 mod database;
 mod web;
 
