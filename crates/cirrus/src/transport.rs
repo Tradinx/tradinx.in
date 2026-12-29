@@ -16,7 +16,7 @@ use crate::error::CirrusError;
 use crate::wire::ErrorBody;
 
 /// Larger answers are not read.
-const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
 
 /// The longest wait that is believed. No number of a server can overflow then.
 const LONGEST_WAIT_SECONDS: u64 = 24 * 60 * 60;

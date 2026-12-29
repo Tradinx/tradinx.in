@@ -619,6 +619,29 @@ async fn a_new_token_goes_on() {
     assert_eq!(tokens.asked(), 3);
 }
 
+/// As large as an answer to another call may be. The rest would only fill the
+/// memory.
+#[tokio::test]
+async fn a_message_that_is_too_large_ends_the_connection() {
+    const MIB: usize = 1024 * 1024;
+    let fake = fake().await;
+    let timings = FeedTimings {
+        silence: 2 * LONGEST,
+        ..timings()
+    };
+    let mut feed = open(&fake, &Tokens::default(), timings);
+    feed.ready().await;
+    let note = |bytes: usize| format!(r#"{{"type":"note","text":"{}"}}"#, "x".repeat(bytes));
+
+    fake.send_message(USER, &note(3 * MIB));
+    sleep(20 * SECOND).await;
+    assert_eq!(fake.streams_opened_at().len(), 1);
+    fake.send_message(USER, &note(4 * MIB));
+
+    assert_eq!(feed.next().await, lost(false));
+    feed.ready().await;
+}
+
 /// Cirrus closes a stream when its token ends, and counts that as a refused call.
 /// Each token ends after a day, so the feed changes to the next one before.
 #[tokio::test]
