@@ -44,10 +44,15 @@ async fn works_without_the_lead(name: &str, is_restarted: bool) -> (House, Servi
     };
     in_charge(&service).await;
     house.pass(180).await;
+    // A slow answer of the database can begin the time once more.
+    house
+        .pass_until("it does not work", || async {
+            service.runner.health().failing_users == 0
+        })
+        .await;
     let alert = house.alert(AlertKind::CopyingStopped).await;
     let text = alert.expect("the sale may still be missing").alert.text;
     assert!(text.starts_with("Copying has stopped"), "{text}");
-    assert_eq!(service.runner.health().failing_users, 0, "it works");
     (house, service)
 }
 
@@ -276,7 +281,14 @@ async fn a_stop_that_was_not_saved_is_told_after_a_restart_too() {
 /// and the order book of that day does not have the sale.
 #[tokio::test]
 async fn a_stop_over_midnight_that_was_not_saved_is_told_after_a_restart_too() {
-    let (house, service) = two_setups("not_saved_night").await;
+    // The task can fail once more after midnight, and that saves the alert.
+    for (name, fails_again) in [("not_saved_night", false), ("saved_next_day", true)] {
+        not_saved_before_midnight(name, fails_again).await;
+    }
+}
+
+async fn not_saved_before_midnight(name: &str, fails_again: bool) {
+    let (house, service) = two_setups(name).await;
     house.world.time.pass(house.until_midnight() - 120);
     in_charge(&service).await;
     house.looked_at().await;
@@ -291,9 +303,17 @@ async fn a_stop_over_midnight_that_was_not_saved_is_told_after_a_restart_too() {
     house.lead(Side::Sell, 75);
     without_the_last_order(&house).await;
     house.pass(house.until_midnight() + 1).await;
+    if fails_again {
+        db.refuse_inserts("alerts", false).await;
+        until_open(&house, AlertKind::CopyingStopped, true).await;
+    }
     house.world.time.break_nothing_off();
     db.refuse_inserts("alerts", false).await;
     until_open(&house, AlertKind::CopyingStopped, true).await;
+    if fails_again {
+        house.looked_at().await;
+        house.pass(20).await;
+    }
 
     service.stop().await;
     let _service = house.start().await;

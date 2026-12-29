@@ -52,15 +52,21 @@ impl UserLoop {
         if let Some(since) = self.ctx.failures.failing_since() {
             let (store, user) = (&self.ctx.store, &self.ctx.user);
             let open = store.open_alerts(user).await?;
-            let is_it = |row: &SavedAlert| row.alert.kind == AlertKind::CopyingStopped;
-            let is_of_today = india::day(since) == india::day(self.ctx.clock.now());
-            match open.iter().any(is_it) {
-                true => {}
-                false if is_of_today => {
+            let mut open = open.iter();
+            let told = open.find(|row| row.alert.kind == AlertKind::CopyingStopped);
+            let day = india::day(since);
+            let is_of_today = day == india::day(self.ctx.clock.now());
+            // One that was saved only after midnight says a day too late.
+            let is_right = |row: &SavedAlert| {
+                texts::is_told_as_working(&row.alert) || india::day(row.first_at) <= day
+            };
+            match told {
+                Some(row) if is_right(row) => {}
+                None if is_of_today => {
                     store.raise_alert(user, &texts::copying_stopped()).await?;
                 }
                 // The alert would say that it began today.
-                false => {
+                _ => {
                     self.stopped_at = Some(since);
                     self.tell_that_it_works().await?;
                 }
