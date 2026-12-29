@@ -42,4 +42,5 @@ mod watch;
 pub(super) use count::count_order;
 pub use follow::follow_exits;
 pub(super) use lanes::Lanes;
+pub(super) use position::new_net;
 pub use run::{run_copies, run_exit};

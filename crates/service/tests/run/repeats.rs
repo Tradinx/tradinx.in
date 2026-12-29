@@ -68,7 +68,7 @@ async fn nothing_was_sold_twice(house: &House, sends: usize, told: AlertKind) {
     assert_eq!(the_exit(house).await.state, CopyState::Unknown);
     let text = house.until_alert(told).await.alert.text;
     assert!(text.contains("75 units of I1 in account F1"), "{text}");
-    assert!(!text.contains("by themselves"), "{text}");
+    assert!(!text.contains("by itself"), "{text}");
 }
 
 #[tokio::test]
@@ -169,10 +169,7 @@ async fn an_exit_is_not_asked_for_again_after_the_next_login() {
     // The alert about the access is about the same units, and they may be gone.
     let doubt = "75 units of I1 in account F1, of which 75 may have been exited already";
     let text = until_text(&house, doubt).await;
-    assert!(
-        text.contains("look first how many are still there"),
-        "{text}"
-    );
+    assert!(text.contains("look how many are still there"), "{text}");
 }
 
 /// The service was not there when the user turned the setup off.

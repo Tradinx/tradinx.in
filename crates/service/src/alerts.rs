@@ -117,6 +117,11 @@ pub struct Alert {
     /// Whoever chooses "Done" has seen this number. None for all others.
     #[serde(default)]
     pub lead_holds: Option<i64>,
+    /// Units that an order may have closed and that the setup still counts as held,
+    /// for `ExitedTooMuch`. They leave the book when the user says so. 0 for all
+    /// others.
+    #[serde(default)]
+    pub uncounted: i64,
     /// Why nothing closes them.
     pub cause: Option<Cause>,
     /// Orders of the lead that could not be saved, by ID, with their filled
@@ -154,6 +159,8 @@ impl Alert {
 pub struct SavedAlert {
     /// As it was raised last. Its text names all that is still open.
     pub alert: Alert,
+    /// Each of its texts as one, the newest last.
+    pub parts: Vec<Alert>,
     /// All copies that it is still about, the newest last.
     pub copy_ids: Vec<String>,
     /// How often it was raised since it is open.

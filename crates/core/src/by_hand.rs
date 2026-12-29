@@ -41,11 +41,12 @@ impl fmt::Display for NotYet {
         match self {
             NotYet::OnItsWay => write!(
                 f,
-                "An order for this position is still on its way. Try again shortly."
+                "An order for this position can still fill. Try again shortly, or cancel it in your \
+                 broker's app."
             ),
             NotYet::InDoubt => write!(
                 f,
-                "The result of an exit of this position is not known. Mark that exit as done first."
+                "The result of an exit of this position is not known. Choose \"Done\" for that exit first."
             ),
             NotYet::UnknownOrder => write!(
                 f,

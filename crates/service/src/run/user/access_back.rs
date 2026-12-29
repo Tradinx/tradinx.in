@@ -71,7 +71,9 @@ impl UserLoop {
 
     /// Also after a restart, which knows nothing of the time without a login.
     pub(super) async fn look_at_the_next_login(&mut self) {
-        let is_in = self.ctx.tokens.get(&self.ctx.user).await.is_ok();
+        // While the loop counts as logged out it refuses to turn a setup on, so nobody
+        // is told before that.
+        let is_in = !self.is_out && self.ctx.tokens.get(&self.ctx.user).await.is_ok();
         let (of_all, of_one): (Vec<_>, Vec<_>) = self
             .removals
             .clone()

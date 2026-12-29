@@ -71,8 +71,6 @@ pub fn unheard(before: &Copy, orders: &[OrderData], now: DateTime<Utc>) -> Optio
 /// The book of an exit as it is saved now.
 pub struct BookNow {
     pub book: Book,
-    /// False when it began after the exit.
-    pub is_current: bool,
     /// False once the setup is deleted. The book can still get units after that,
     /// and no exit follows for them.
     pub has_setup: bool,
@@ -82,7 +80,6 @@ impl BookNow {
     pub async fn read(ctx: &Ctx, copy: &Copy) -> Result<BookNow, StoreError> {
         let (store, user) = (&ctx.store, &ctx.user);
         Ok(BookNow {
-            is_current: store.is_of_current_book(user, copy).await?,
             book: book_of(ctx, copy).await?,
             has_setup: store.is_there(user, &copy.setup_id).await?,
         })
@@ -105,7 +102,6 @@ pub fn ended_unheard(before: &Copy, now: &BookNow) -> (Copy, AlertChanges) {
     let too_many = TooMany {
         certain: before.closed_too_many,
         maybe: maybe_too_many(before, units, held),
-        are_uncounted: !now.is_current,
         has_setup: now.has_setup,
     };
     let maybe = (units > 0).then(|| too_much(&after, too_many));
@@ -486,14 +482,12 @@ mod tests {
         };
         let now = BookNow {
             book,
-            is_current: true,
             has_setup: true,
         };
         let (after, alerts) = ended_unheard(&exit, &now);
         let maybe = TooMany {
             certain: 0,
             maybe: 50,
-            are_uncounted: false,
             has_setup: true,
         };
         assert_eq!(units_open(&after), 0);

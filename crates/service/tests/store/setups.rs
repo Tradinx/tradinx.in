@@ -334,6 +334,7 @@ async fn users_with_something_open_are_known_without_a_setup() {
         units: None,
         is_sold: false,
         lead_holds: None,
+        uncounted: 0,
         cause: None,
         unsaved: Vec::new(),
     };

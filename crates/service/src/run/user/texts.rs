@@ -6,9 +6,7 @@ use tradinx_core::{AccountId, Book, Follower, LeadDiffers, PositionKey, Setup};
 
 use super::access_back::LeftOver;
 use crate::alerts::{Alert, AlertKind};
-use crate::open::{
-    copied_units, off_first, units_at, CANCEL_AND_EXIT, EXITED, EXITED_SOME, SOLD, UNSEEN,
-};
+use crate::open::{copied_units, off_first, units_at, SOLD, UNSEEN};
 
 /// About the whole account, so there is one however many exits wait.
 pub fn exit_waits(account: &AccountId, key: &PositionKey) -> Alert {
@@ -38,6 +36,7 @@ fn of_the_user(kind: AlertKind, text: String) -> Alert {
         units: None,
         is_sold: false,
         lead_holds: None,
+        uncounted: 0,
         cause: None,
         unsaved: Vec::new(),
     }
@@ -52,13 +51,13 @@ pub fn access_removed(left: &LeftOver) -> Alert {
         true => NOTHING_OPEN.to_string(),
         false => format!(
             "These copied units still count as open, and nothing closes them now: {}. \
-             {EXITED} {EXITED_SOME} {CANCEL_AND_EXIT} {LOOK_FIRST}",
+             {CLOSE_THERE}",
             left.open.join(", ")
         ),
     };
     let text = format!(
         "Cirrus does not accept the login any more, {off} {open} Log in with Cirrus again before \
-         you turn a setup on."
+         you turn a setup on. After that you can say here that you have taken care of the units."
     );
     about_the_access(left, text)
 }
@@ -73,9 +72,10 @@ pub fn access_is_back(left: &LeftOver) -> Alert {
         true => NOTHING_OPEN.to_string(),
         false => format!(
             "These copied units still count as open, and nothing closes them now: {}. Compare them \
-             with the positions of the leads in your broker's app. {EXITED} {EXITED_SOME} \
-             {CANCEL_AND_EXIT} {LOOK_FIRST} Then mark this as done. A setup that you turn on \
-             again does not know them any more, and never exits them.",
+             with the positions of the leads in your broker's app. {CLOSE_THERE} Choose \"Done\" \
+             once you have taken care of all of them: then the setups do not count them any more. \
+             A setup that you turn on again does not know them any more either, and never exits \
+             them.",
             left.open.join(", ")
         ),
     };
@@ -105,9 +105,13 @@ fn not_off(left: &LeftOver) -> String {
     )
 }
 
-/// Whoever exits what an exit of before has sold sells units of their own.
-const LOOK_FIRST: &str = "Before you exit any, look first how many are still there: an exit that \
-                          had begun before may have sold some already.";
+/// Whoever closes what an exit of before has closed trades units of their own. For
+/// bought and sold units at once.
+const CLOSE_THERE: &str =
+    "Those that you have closed yourself already need nothing more. If you do not want the \
+     others, first cancel every open order for them in your broker's app. Then look how many are \
+     still there, because an exit that had begun before may have closed some, and close them: \
+     exit those that were bought, and buy back those that were sold.";
 
 const BACK: &str = "Cirrus accepts the login again";
 
@@ -132,8 +136,8 @@ pub fn exit_may_be_missing(setup: &Setup) -> Alert {
     let text = format!(
         "A trade of account {} could not be copied, so an exit may be missing in its followers. \
          New trades are copied again. Compare the positions of the followers with those of this \
-         lead in your broker's app, exit there what should not be open any more, and then mark \
-         this as done. But {}",
+         lead in your broker's app, exit there what should not be open any more, and then choose \
+         \"Done\". But {}",
         setup.lead.0,
         off_first("this setup is")
     );
@@ -214,8 +218,8 @@ pub fn copying_works_again(accounts: &[String], is_out: bool) -> Alert {
     let text = format!(
         "{what} Copying had stopped on an earlier day, and nobody can see any more what the \
          leads did until then. So an exit may be missing. Compare the positions in \
-         your broker's app: {}. Exit there what should not be open any more, and then mark this \
-         as done. But {}",
+         your broker's app: {}. Exit there what should not be open any more, and then choose \
+         \"Done\". But {}",
         accounts.join("; "),
         off_first("the setups of these leads are")
     );

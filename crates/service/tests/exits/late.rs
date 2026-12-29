@@ -83,7 +83,7 @@ async fn a_late_fill_that_closes_wanted_units_is_told() {
     assert_eq!(alert.kind, AlertKind::HoldsLess);
     assert!(alert.text.contains("holds 0 long units"), "{}", alert.text);
     assert!(alert.text.contains("would be 225"), "{}", alert.text);
-    assert!(alert.text.contains("Nothing is bought back"));
+    assert!(alert.text.contains("Nothing corrects that"));
 
     // What is left over was never wanted.
     room.follow_to_the_end().await;

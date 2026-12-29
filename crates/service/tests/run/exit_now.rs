@@ -36,7 +36,7 @@ pub fn refused() -> Behaviour {
 }
 
 /// The exit of 75 of 150 units was refused.
-async fn one_refused(name: &str) -> (House, Service) {
+pub async fn one_refused(name: &str) -> (House, Service) {
     let (house, service) = House::holding(name, &["F1"], 150).await;
     house.fake().script(refused());
     house.lead(Side::Sell, 75);
@@ -53,7 +53,7 @@ pub async fn until_position(house: &House, units: i64) {
 }
 
 /// Nothing is open or told, and nothing more is sent.
-async fn all_is_over(house: &House, held: i64, position: i64) {
+pub async fn all_is_over(house: &House, held: i64, position: i64) {
     house
         .pass_until("something is still open", || async {
             let is_told = house.alert(AlertKind::ExitNeeded).await.is_some();
@@ -247,7 +247,7 @@ async fn one_that_fails_is_not_tried_again_by_itself() {
     let told = house.until_alert(AlertKind::ExitNeeded).await.alert;
     assert_eq!(told.units, Some(75));
     assert!(
-        told.text.contains("Choose \"Exit now\" again"),
+        told.text.contains("not tried again by itself"),
         "{}",
         told.text
     );

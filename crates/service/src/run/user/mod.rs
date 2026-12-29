@@ -17,7 +17,8 @@
 //! 7. What the user asks for comes as a `Request`: `turning` turns a setup on,
 //!    `taking_over` takes over the position of a lead, and `deleting` deletes a
 //!    setup. The first two need the lead of one moment (`moment`). `exit_now`
-//!    exits what the lead does not hold any more.
+//!    exits what the lead does not hold any more, and `done` ends an alert when the
+//!    user has taken care of what it names.
 //! 8. `access` ends copying when the user has taken the access back, and
 //!    `access_back` tells what is open after the next login.
 
@@ -29,6 +30,7 @@ mod conflicts;
 mod daily;
 mod deleting;
 mod differing;
+mod done;
 mod exit_now;
 mod failing;
 mod feed;
@@ -57,11 +59,14 @@ pub(super) enum Request {
     TakeLead(TakeLead),
     Delete(Deletion),
     ExitNow(ExitNow),
+    Done(Finish),
 }
 
 pub use begin::NotReady;
 pub(super) use deleting::Deletion;
 pub use deleting::{DeleteError, Deleted};
+pub(super) use done::Finish;
+pub use done::{Done, DoneError, InDoubt, Says, Seen, Unfit};
 pub(super) use exit_now::ExitNow;
 pub use exit_now::{ExitAsked, ExitNowError};
 pub(super) use state::{Source, UserLoop};

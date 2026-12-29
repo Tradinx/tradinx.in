@@ -140,8 +140,13 @@ pub struct Copy {
     /// knows whether they had filled before that. Not in `closed_too_many`.
     #[serde(default)]
     pub maybe_too_many: i64,
-    /// True for an exit that ended after its setup had been turned on again. No
-    /// book owes the units that it did not close.
+    /// Of those two, the units that the book has counted, that another alert had
+    /// named, or for which the user has said what became of them.
+    #[serde(default)]
+    pub known_too_many: i64,
+    /// True for an exit that ended after its setup had been turned on again, or had
+    /// no known result when the user said that its units are done. No book owes the
+    /// units that it did not close.
     #[serde(default)]
     pub is_left_behind: bool,
     /// Of an exit that the user asked for: how far copying was stopped by then. It

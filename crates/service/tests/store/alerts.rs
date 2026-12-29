@@ -19,6 +19,7 @@ fn alert(kind: AlertKind) -> Alert {
         units: None,
         is_sold: false,
         lead_holds: None,
+        uncounted: 0,
         cause: None,
         unsaved: Vec::new(),
     }

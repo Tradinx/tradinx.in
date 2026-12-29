@@ -11,7 +11,8 @@ use crate::room::*;
 use crate::still_open::*;
 use crate::world::USER;
 
-const MARK: &str = "Mark this as done once you have exited them.";
+const MARK: &str = "Choose \"Done\" once you have exited them. Units that you have marked as done \
+                    already are not among them.";
 
 /// F1 holds `units` copied ones and 75 of the user's own. The exit of 75 was
 /// settled as never placed, its order rests unseen, and the next exit was

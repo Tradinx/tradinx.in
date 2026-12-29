@@ -17,8 +17,9 @@ use url::Url;
 
 use super::term::Term;
 use super::user::{
-    DeleteError, Deleted, Deletion, ExitAsked, ExitNow, ExitNowError, NotReady, Request, Source,
-    TakeLead, TakeLeadError, TakenOver, TurnOn, TurnOnError, TurnedOn,
+    DeleteError, Deleted, Deletion, Done, DoneError, ExitAsked, ExitNow, ExitNowError, Finish,
+    NotReady, Request, Says, Seen, Source, TakeLead, TakeLeadError, TakenOver, TurnOn, TurnOnError,
+    TurnedOn,
 };
 use super::{Gate, Notice, Parts, Timings};
 use crate::clock::Clock;
@@ -360,6 +361,18 @@ impl Runner {
             Ok(Some(answer)) => answer,
             Ok(None) => Err(ExitNowError::GoesOn),
             Err(why) => Err(ExitNowError::NotReady(why)),
+        }
+    }
+
+    /// "Done": the user has taken care of what this alert says. Units that it names
+    /// leave the book, so nothing exits them again. For `PositionChanged` it is
+    /// `take_lead_position`.
+    pub async fn done(&self, user: &str, seen: Seen, says: Says) -> Result<Done, DoneError> {
+        let request = |answer| Request::Done(Finish { seen, says, answer });
+        match self.ask_in_time(user, request).await {
+            Ok(Some(answer)) => answer,
+            Ok(None) => Err(DoneError::GoesOn),
+            Err(why) => Err(DoneError::NotReady(why)),
         }
     }
 

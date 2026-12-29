@@ -61,7 +61,7 @@ pub fn forgotten_at(exit: &Copy) -> Option<DateTime<Utc>> {
 async fn settle(ctx: &Ctx, copy_id: &str) -> Result<(), StoreError> {
     let exit = find(ctx, copy_id).await?;
     if !is_read_since(ctx, &exit).await {
-        if !ask_to_refresh(ctx, &exit).await {
+        if !ask_to_refresh(ctx, &exit.follower).await {
             return Ok(());
         }
         ctx.clock.pause(REFRESH_TAKES).await;

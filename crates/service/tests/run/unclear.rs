@@ -130,6 +130,7 @@ async fn an_entry_that_waits_is_looked_at_again_before_it_is_sent() {
         units: None,
         is_sold: false,
         lead_holds: None,
+        uncounted: 0,
         cause: None,
         unsaved: Vec::new(),
     };

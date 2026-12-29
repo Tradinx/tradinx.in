@@ -9,11 +9,11 @@ use crate::alerts::AlertKind::{
     ExitNeeded, ExitedTooMuch, LateFillNotExited, LeftBehind, LeftBehindClosed,
 };
 
-fn account() -> AccountId {
+pub(super) fn account() -> AccountId {
     AccountId("F".into())
 }
 
-fn key() -> PositionKey {
+pub(super) fn key() -> PositionKey {
     PositionKey {
         instrument: InstrumentId("I1".into()),
         product: Product::Mis,
@@ -93,6 +93,7 @@ pub(super) fn exit() -> Copy {
         never_placed: 0,
         closed_too_many: 0,
         maybe_too_many: 0,
+        known_too_many: 0,
         is_left_behind: false,
         asked_while: None,
     }
@@ -362,7 +363,8 @@ fn an_exit_of_an_earlier_book_names_its_own_units() {
         state: CopyState::Sent,
         ..exit()
     };
-    let raised = |before: &Copy, after: &Copy| of_an_earlier_exit(before, after, &[]);
+    let raised =
+        |before: &Copy, after: &Copy| of_an_earlier_exit(before, after, Sale::Earlier, &[]);
     let lost = raised(&sent, &exit());
     assert_eq!(summary(&lost), [(LeftBehind, Some("C1"), Some(150))]);
     let failed = raised(&sent, &settled(&sent, 75));
@@ -387,7 +389,8 @@ fn an_exit_of_an_earlier_book_names_its_own_units() {
 fn the_alert_of_a_lost_exit_goes_down_with_its_fills() {
     let place = place("S1", &account(), &key(), false).behind_in_doubt("C1", 75);
     let open = [place];
-    let changed = |filled| of_an_earlier_exit(&exit(), &settled(&exit(), filled), &open);
+    let changed =
+        |filled| of_an_earlier_exit(&exit(), &settled(&exit(), filled), Sale::Earlier, &open);
     assert_eq!(summary(&changed(0)), [(LeftBehind, Some("C1"), Some(75))]);
     let wanted = [
         (LeftBehind, Some("C1"), Some(0)),
@@ -448,7 +451,10 @@ fn an_exit_that_has_left_is_told_when_it_fills_after_a_stop() {
 /// The user has seen to it, or the account was seen without them.
 #[test]
 fn a_solved_alert_comes_back_only_for_more_units() {
-    assert_eq!(of_an_earlier_exit(&exit(), &settled(&exit(), 0), &[]), []);
+    assert_eq!(
+        of_an_earlier_exit(&exit(), &settled(&exit(), 0), Sale::Earlier, &[]),
+        []
+    );
 }
 
 /// The account was seen without them.
@@ -464,7 +470,7 @@ fn units_that_are_written_off_are_not_left_behind() {
             is_written_off,
             ..settled(&before, 0)
         };
-        of_an_earlier_exit(&before, &after, &[])
+        of_an_earlier_exit(&before, &after, Sale::Earlier, &[])
     };
     assert_eq!(summary(&told(false)), [(LeftBehind, Some("C1"), Some(150))]);
     assert_eq!(told(true), []);
@@ -510,12 +516,15 @@ fn a_late_order_takes_what_the_earlier_book_had_left() {
 #[test]
 fn only_units_that_no_alert_had_named_were_closed_too_much() {
     let open = of_the_book_before(&owes(75), &[]);
+    assert_eq!(due_behind(&exit(), &open), 75);
     let exit = Copy {
         closed_too_many: 150,
         maybe_too_many: 25,
+        known_too_many: 75,
         ..exit()
     };
-    let text = &of_units_beyond(&exit, (150, 25), true, &open)[2].text;
+    let told = &of_units_beyond(&exit, (150, 25), true, &open)[2];
+    let text = &told.text;
     assert!(
         text.contains(" 75 units of I1 in account F were closed"),
         "{text}"
@@ -524,7 +533,13 @@ fn only_units_that_no_alert_had_named_were_closed_too_much() {
         text.contains(" 25 units of I1 in account F may have"),
         "{text}"
     );
-    assert!(text.contains("The setup does not count them"), "{text}");
+    let counted = "The setup still counts 100 units of I1 in account F as held";
+    assert!(text.contains(counted), "{text}");
+    assert_eq!(told.uncounted, 100);
+    // Nothing is counted once the setup is deleted.
+    let deleted = &of_units_beyond(&exit, (150, 25), false, &open)[2];
+    assert_eq!(deleted.uncounted, 0);
+    assert!(!deleted.text.contains("as held"), "{}", deleted.text);
 }
 
 /// Units were bought later only when the ones of the exit were gone.
@@ -546,10 +561,6 @@ fn units_that_were_still_held_are_not_said_to_be_bought_later() {
     assert!(text(gone).contains("bought later"));
     let held = text(held);
     assert!(!held.contains("later"), "{held}");
-    assert!(
-        held.contains("Those that still count as held would be sold again"),
-        "{held}"
-    );
 }
 
 /// The exit of a short position buys.
@@ -589,7 +600,7 @@ fn an_alert_goes_down_with_what_others_have_closed() {
         closed_late,
         ..left.clone()
     };
-    let changed = |units| of_an_earlier_exit(&left, &closed(units), &open);
+    let changed = |units| of_an_earlier_exit(&left, &closed(units), Sale::Earlier, &open);
     let wanted = |left, sold| {
         [
             (LeftBehind, Some("C1"), Some(left)),
@@ -604,7 +615,10 @@ fn an_alert_goes_down_with_what_others_have_closed() {
         is_left_behind: false,
         ..closed(150)
     };
-    assert_eq!(of_an_earlier_exit(&sent, &closed(150), &[]), []);
+    assert_eq!(
+        of_an_earlier_exit(&sent, &closed(150), Sale::Earlier, &[]),
+        []
+    );
 }
 
 /// Two setups can copy into the same account.
@@ -656,7 +670,7 @@ fn no_next_exit_is_named_when_the_setup_is_gone() {
         maybe_too_many: 25,
         ..exit()
     };
-    for (has_setup, times) in [(true, 2), (false, 0)] {
+    for (has_setup, times) in [(true, 1), (false, 0)] {
         let told = of_units_beyond(&exit, (75, 25), has_setup, &[]).remove(0);
         let named = told.text.matches("next exit").count();
         assert_eq!(named, times, "{}", told.text);
@@ -664,104 +678,10 @@ fn no_next_exit_is_named_when_the_setup_is_gone() {
     }
 }
 
-const ALL: Left = Left {
+pub(super) const ALL: Left = Left {
     units: 75,
     by_hand: 0,
 };
-
-/// This service does not see what is exited by hand. Once it exits as many again,
-/// units of the user's own are gone.
-#[test]
-fn whoever_is_told_to_exit_units_is_told_to_turn_the_setup_off_first() {
-    let exit = exit();
-    let place = Place {
-        setup_id: "S1",
-        account: &exit.follower,
-        key: &exit.key,
-        is_sold: false,
-        is_copying: true,
-    };
-    let left = |cause| place.left(cause, ALL, None).text;
-    let rule = format!("But {}", off_first("the setup is"));
-    for cause in [
-        Cause::Failed("Why.".into()),
-        Cause::Stopped,
-        Cause::NoExit,
-        Cause::Late(75),
-    ] {
-        let text = left(cause);
-        assert!(text.contains("in your broker's app"), "{text}");
-        assert!(text.ends_with(&rule), "{text}");
-    }
-    let text = place.in_doubt("C1", 75).text;
-    assert!(text.ends_with(&rule), "{text}");
-    // Nothing is said to happen by itself once the account gets no exits.
-    let stopped = Place {
-        is_copying: false,
-        ..place
-    };
-    let failed = stopped.left(Cause::Failed("Why.".into()), ALL, None);
-    for told in [failed, stopped.in_doubt("C1", 75)] {
-        for part in [EXITED, CANCEL_AND_EXIT, "Mark this as done once"] {
-            assert!(told.text.contains(part), "{}", told.text);
-        }
-        assert!(told.text.ends_with(&rule), "{}", told.text);
-        assert!(!told.text.contains("by themselves"), "{}", told.text);
-    }
-    // These must not be exited by hand at all.
-    let text = left(Cause::HeldBack);
-    assert!(!text.contains("turned off"), "{text}");
-}
-
-/// Each of these can come after another one that has named fewer units.
-#[test]
-fn whoever_has_exited_some_of_the_units_is_told_to_exit_only_the_others() {
-    let (account, key) = (account(), key());
-    let place = place("S1", &account, &key, false);
-    let all = [
-        place.left(Cause::Failed("Why.".into()), ALL, None),
-        place.left(Cause::Stopped, ALL, None),
-        place.left(Cause::Late(75), ALL, None),
-        place.in_doubt("C1", 75),
-        place.behind(None, Some(75), 0),
-        place.behind(Some("C1"), None, 0),
-        place.behind_in_doubt("C1", 75),
-    ];
-    for told in all {
-        let both = format!("{EXITED} {EXITED_SOME}");
-        assert!(told.text.contains(&both), "{}", told.text);
-    }
-}
-
-/// The user may hold units of their own, and then the app shows a long position.
-#[test]
-fn whoever_is_told_of_sold_units_is_told_to_buy_them_back() {
-    let (account, key) = (account(), key());
-    let sold = place("S1", &account, &key, true);
-    let copying = Place {
-        is_copying: true,
-        ..sold
-    };
-    let failed = || Cause::Failed("Why.".into());
-    let all = [
-        sold.left(failed(), ALL, None),
-        sold.left(Cause::Stopped, ALL, None),
-        sold.left(Cause::Late(75), ALL, None),
-        sold.in_doubt("C1", 75),
-        sold.behind(None, Some(75), 0),
-        sold.behind_in_doubt("C1", 75),
-        copying.left(failed(), ALL, None),
-        copying.left(Cause::NoExit, ALL, None),
-        copying.left(Cause::HeldBack, ALL, None),
-    ];
-    for told in all {
-        let text = told.text;
-        let named = format!("75 units of I1 in account F{SOLD}");
-        assert!(text.contains(&named), "{text}");
-        assert!(text.contains("buy them back"), "{text}");
-        assert!(!text.contains("exit them"), "{text}");
-    }
-}
 
 /// Every way to an alert, from the save of a book to an order that shows up late.
 #[test]
@@ -804,7 +724,7 @@ fn the_side_of_the_units_is_known_wherever_an_alert_comes_from() {
         state: CopyState::Sent,
         ..buys.clone()
     };
-    is_told(&of_an_earlier_exit(&sent, &buys, &[]), 1);
+    is_told(&of_an_earlier_exit(&sent, &buys, Sale::Earlier, &[]), 1);
     let told = of_the_book_before(&owes(-75), &[]);
     let late = of_units_beyond(&buys, (25, 0), true, &told);
     assert!(late[0].text.contains(SOLD), "{}", late[0].text);
@@ -824,8 +744,8 @@ fn bought_and_sold_units_of_earlier_books_never_add_up() {
     };
     let both = [(Some(75), false), (Some(50), true)];
     assert_eq!(sides(&open), both);
-    // Neither is told to come in addition to the other.
-    assert_eq!(told_apart(&first, &open[1..]), (open[1..].to_vec(), vec![]));
+    // They are never named as one number.
+    assert_eq!(in_all(&open, &open), None);
 
     // A late order comes off its own side.
     let buys = Copy {
@@ -840,53 +760,4 @@ fn bought_and_sold_units_of_earlier_books_never_add_up() {
     let mut behind = sides(&behind.collect::<Vec<_>>());
     behind.sort();
     assert_eq!(behind, [(Some(50), false), (Some(50), true)]);
-}
-
-/// A user who has exited the 75 of one alert must not take those of the next for
-/// them.
-#[test]
-fn units_of_other_alerts_are_told_apart() {
-    let (account, key, other) = (account(), key(), AccountId("G".into()));
-    let place = place("S1", &account, &key, false);
-    let elsewhere = Place {
-        account: &other,
-        ..place
-    };
-    let left = place.left(Cause::Stopped, ALL, None);
-    let doubt = place.in_doubt("C1", 75);
-    let unknown = place.behind(Some("C2"), None, 0);
-    let is_not_counted = vec![
-        elsewhere.left(Cause::Stopped, ALL, None),
-        place.closed_late(&exit(), 75, Sale::Earlier),
-        place.in_doubt("C3", 0),
-    ];
-    let with = |start: &str, alert: &Alert| Alert {
-        text: format!("These units come in addition to {start}. {}", alert.text),
-        ..alert.clone()
-    };
-    let one = |alert: &Alert| with("the 75 that another alert names", alert);
-    let new = |alert: &Alert| [alert.clone()];
-    let same = |alert: &Alert| (vec![alert.clone()], vec![]);
-    assert_eq!(told_apart(&is_not_counted, &new(&left)), same(&left));
-
-    // Both say it as soon as there are two, and it is said once.
-    let open = after(&is_not_counted, &new(&left));
-    let both = (vec![one(&doubt)], vec![one(&left)]);
-    assert_eq!(told_apart(&open, &new(&doubt)), both);
-    let open = after(&open, &[one(&doubt), one(&left)]);
-    assert_eq!(told_apart(&open, &[]), (vec![], vec![]));
-    assert_eq!(told_apart(&open, &new(&left)).0, [one(&left)]);
-    assert!(bare(&open).contains(&left));
-    let more = with("those that other alerts name", &left);
-    assert!(told_apart(&open, &new(&unknown)).1.contains(&more));
-
-    // The other one is marked as done, and these are still not the same units.
-    let marked = [one(&left)];
-    assert_eq!(told_apart(&marked, &[]), (vec![], vec![]));
-    let changed = place.left(Cause::Failed("Why.".into()), ALL, None);
-    assert_eq!(told_apart(&marked, &new(&changed)).0, [one(&changed)]);
-    // They are among these now.
-    let all = Left { units: 150, ..ALL };
-    let all = place.left(Cause::Stopped, all, None);
-    assert_eq!(told_apart(&open, &[all.clone(), doubt.ended()]).0[0], all);
 }

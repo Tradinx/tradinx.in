@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 use tradinx_core::{AccountId, Copy, PositionKey};
 
 use crate::alerts::{Alert, AlertChanges, AlertKind, Cause, SavedAlert, Solved};
-use crate::open::{is_about_the_same, KINDS, SOLD};
+use crate::open::{bare, in_all, is_about_the_same, KINDS, SOLD};
 
 use super::error::DUPLICATE_KEY;
+use super::open::Writer;
 use super::rows::{bson_date, date};
 use super::transaction::{Failure, Work};
 use super::{error, limited, names, Store, StoreError};
@@ -26,6 +27,8 @@ struct Part {
     is_sold: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lead_holds: Option<i64>,
+    #[serde(default)]
+    uncounted: i64,
     cause: Option<Cause>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unsaved: Vec<(String, i64)>,
@@ -116,7 +119,13 @@ impl Store {
             let cursor = alerts.find(filter).sort(order).await?;
             self.found(("alerts", &["account"]), cursor).await
         });
-        Ok(found.await?.rows.into_iter().map(saved).collect())
+        let rows: Vec<SavedAlert> = found.await?.rows.into_iter().map(saved).collect();
+        let all: Vec<Alert> = rows.iter().flat_map(|row| row.parts.clone()).collect();
+        let rows = rows.into_iter().map(|row| {
+            let alert = with_all(row.alert, &row.parts, &all);
+            SavedAlert { alert, ..row }
+        });
+        Ok(rows.collect())
     }
 
     /// Closes first, so that a problem that is over and one that begins can be
@@ -158,15 +167,74 @@ impl Store {
         setup_id: &str,
         session: &mut ClientSession,
     ) -> Result<Vec<Alert>, Failure> {
+        let all = self.all_about_units(user, session).await?.into_iter();
+        let own = all.filter(|alert| alert.setup_id.as_deref() == Some(setup_id));
+        Ok(own.collect())
+    }
+
+    /// The same of every setup.
+    async fn all_about_units(
+        &self,
+        user: &str,
+        session: &mut ClientSession,
+    ) -> Result<Vec<Alert>, Failure> {
         let kinds = KINDS.iter().map(to_bson).collect::<Result<Vec<_>, _>>()?;
         let filter = doc! { "user": user, "is_open": true, "kind": { "$in": kinds } };
         let rows = self.alert_rows(filter, session).await?;
         let parts = rows
             .iter()
             .flat_map(|row| row.parts.iter().map(|part| part.alert(row)));
-        let own = parts.filter(|alert| alert.setup_id.as_deref() == Some(setup_id));
         // Those about lost entries have the same kind as those about lost exits.
-        Ok(own.filter(Alert::is_worked_out).collect())
+        Ok(parts.filter(Alert::is_worked_out).collect())
+    }
+
+    /// Alerts about units that were just saved, as the user is told them.
+    pub(super) async fn as_told(
+        &self,
+        user: &str,
+        saved: Vec<Alert>,
+        session: &mut ClientSession,
+    ) -> Result<Vec<Alert>, Failure> {
+        if saved.is_empty() {
+            return Ok(saved);
+        }
+        let all = self.all_about_units(user, session).await?;
+        let told = saved.into_iter().map(|alert| {
+            let own = [alert.clone()];
+            with_all(alert, &own, &all)
+        });
+        Ok(told.collect())
+    }
+
+    /// True when the call with this mark has changed an alert.
+    pub(super) async fn is_alert_of(
+        &self,
+        user: &str,
+        write: ObjectId,
+        session: &mut ClientSession,
+    ) -> Result<bool, Failure> {
+        // Whether it can be read makes no difference here.
+        let alerts = self.alerts().clone_with_type::<Document>();
+        let own = alerts.find_one(doc! { "user": user, "write": write });
+        Ok(own.session(session).await?.is_some())
+    }
+
+    /// Closes an alert that is still as it was read. Otherwise it is a `Conflict`: the
+    /// user has not seen what it says now.
+    pub(super) async fn close_as_read(
+        &self,
+        by: Writer<'_>,
+        seen: &SavedAlert,
+        session: &mut ClientSession,
+    ) -> Result<(), Failure> {
+        let same = is_open_about(by.user, &seen.alert)?;
+        let rows = self.alert_rows(same, session).await?;
+        let is_seen = |row: &&AlertRow| {
+            let parts = row.parts.iter().map(|part| part.alert(row));
+            date(row.at) == seen.at && parts.eq(seen.parts.iter().cloned())
+        };
+        let row = rows.iter().find(is_seen).ok_or(StoreError::Conflict)?;
+        self.keep(row, &[], by.write, by.now, session).await
     }
 
     /// The most units of its position that the user was asked to exit since this
@@ -209,7 +277,8 @@ impl Store {
             let own = row.parts.iter().filter(|part| part.write == write);
             own.map(|part| part.alert(row))
         });
-        Ok(own.collect())
+        let own = own.collect();
+        self.as_told(user, own, session).await
     }
 
     async fn alert_rows(
@@ -269,13 +338,7 @@ impl Store {
         now: DateTime<Utc>,
         session: &mut ClientSession,
     ) -> Result<(), Failure> {
-        let same = doc! {
-            "user": user,
-            "is_open": true,
-            "kind": to_bson(&alert.kind)?,
-            "account": to_bson(&alert.account)?,
-            "key": to_bson(&alert.key)?,
-        };
+        let same = is_open_about(user, alert)?;
         let alerts = self.alerts();
         let open = alerts.clone_with_type::<Document>();
         let open = open.find_one(same.clone()).session(&mut *session).await?;
@@ -331,10 +394,8 @@ impl Work for SaveAlerts<'_> {
         store: &Store,
         session: &mut ClientSession,
     ) -> Result<Option<()>, Failure> {
-        // Whether it can be read makes no difference here.
-        let alerts = store.alerts().clone_with_type::<Document>();
-        let own = alerts.find_one(doc! { "user": self.user, "write": self.write });
-        Ok(own.session(session).await?.map(|_| ()))
+        let is_saved = store.is_alert_of(self.user, self.write, session).await?;
+        Ok(is_saved.then_some(()))
     }
 
     async fn write(
@@ -399,6 +460,7 @@ impl Part {
             units: alert.units,
             is_sold: Some(alert.is_sold),
             lead_holds: alert.lead_holds,
+            uncounted: alert.uncounted,
             cause: alert.cause.clone(),
             unsaved: alert.unsaved.clone(),
             write,
@@ -416,14 +478,26 @@ impl Part {
             account: row.account.clone(),
             key: row.key.clone(),
             copy_id: self.copy_id.clone(),
-            text: self.text.clone(),
+            text: bare(&self.text).to_string(),
             units: self.units,
             is_sold: self.is_sold(),
             lead_holds: self.lead_holds,
+            uncounted: self.uncounted,
             cause: self.cause.clone(),
             unsaved: self.unsaved.clone(),
         }
     }
+}
+
+/// The one open row for all that is told with this kind, account and key.
+fn is_open_about(user: &str, alert: &Alert) -> Result<Document, StoreError> {
+    Ok(doc! {
+        "user": user,
+        "is_open": true,
+        "kind": to_bson(&alert.kind)?,
+        "account": to_bson(&alert.account)?,
+        "key": to_bson(&alert.key)?,
+    })
 }
 
 fn is_solved(part: &Part, solved: &Solved) -> bool {
@@ -450,9 +524,11 @@ fn solved_filter(user: &str, solved: &Solved) -> Result<Document, StoreError> {
 
 fn saved(row: AlertRow) -> SavedAlert {
     let newest = row.parts.last();
-    let texts: Vec<&str> = row.parts.iter().map(|part| part.text.as_str()).collect();
+    let texts: Vec<&str> = row.parts.iter().map(|part| bare(&part.text)).collect();
     let copy_ids = row.parts.iter().filter_map(|part| part.copy_id.clone());
+    let parts = row.parts.iter().map(|part| part.alert(&row)).collect();
     SavedAlert {
+        parts,
         copy_ids: copy_ids.collect(),
         count: row.count,
         first_at: date(row.first_at),
@@ -465,11 +541,24 @@ fn saved(row: AlertRow) -> SavedAlert {
             units: units_of(&row.parts),
             is_sold: newest.is_some_and(Part::is_sold),
             lead_holds: newest.and_then(|part| part.lead_holds),
+            uncounted: row.parts.iter().map(|part| part.uncounted).sum(),
             cause: newest.and_then(|part| part.cause.clone()),
             unsaved: newest.map_or_else(Vec::new, |part| part.unsaved.clone()),
             account: row.account,
             key: row.key,
         },
+    }
+}
+
+/// With the sentence about all units of the position. `own` are its texts, and `all`
+/// those of every open alert.
+fn with_all(alert: Alert, own: &[Alert], all: &[Alert]) -> Alert {
+    match in_all(own, all) {
+        Some(sentence) => Alert {
+            text: format!("{}\n{sentence}", alert.text),
+            ..alert
+        },
+        None => alert,
     }
 }
 

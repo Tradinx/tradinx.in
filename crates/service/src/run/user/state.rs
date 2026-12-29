@@ -19,6 +19,7 @@ use super::access_back::Removal;
 use super::accounts::Away;
 use super::begin::LeadRead;
 use super::daily::Daily;
+use super::done::{Position, Reading};
 use super::failing::Failing;
 use super::feed::Set;
 use super::moment::{Waiting, Wanted};
@@ -45,6 +46,8 @@ pub(super) enum Report {
     /// The order book of an account that was away.
     Back(AccountId, Vec<OrderData>),
     LeadRead(String, Box<LeadRead>),
+    /// For the request with this number. None when the work broke off.
+    PositionsRead(u64, Option<Vec<Position>>),
     /// None when they were not read.
     PricesRead(Option<Vec<KeptPrice>>),
     /// None when they were not saved.
@@ -126,6 +129,10 @@ pub struct UserLoop {
     pub(super) were_open: (bool, bool),
     /// What needs the lead of one moment.
     pub(super) waiting: Vec<Waiting>,
+    /// What waits for positions, by the number of its read.
+    pub(super) reading: BTreeMap<u64, Reading>,
+    /// How many reads have begun.
+    pub(super) readings: u64,
     pub(super) daily: Daily,
 }
 
@@ -171,6 +178,8 @@ impl UserLoop {
             not_asked: BTreeSet::new(),
             were_open: (false, false),
             waiting: Vec::new(),
+            reading: BTreeMap::new(),
+            readings: 0,
             daily: Daily::default(),
         }
     }
@@ -222,6 +231,7 @@ impl UserLoop {
             Report::Accounts(views) => self.on_accounts(views).await,
             Report::Back(account, orders) => self.on_back(&account, &orders).await,
             Report::LeadRead(setup_id, read) => self.on_lead_read(&setup_id, *read).await,
+            Report::PositionsRead(number, read) => self.on_positions_read(number, read).await,
             Report::PricesRead(saved) => {
                 self.on_prices_read(saved);
                 Ok(())
@@ -245,6 +255,7 @@ impl UserLoop {
             }
             Request::Delete(request) => self.on_deletion(request).await,
             Request::ExitNow(request) => self.on_exit_now(request).await,
+            Request::Done(request) => self.on_done(request).await,
         }
     }
 

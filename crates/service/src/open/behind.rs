@@ -102,6 +102,12 @@ fn earlier(place: &Place<'_>, open: &[Alert]) -> Behind {
     }
 }
 
+/// Units of the position of this exit that were to be exited when its setup was
+/// turned on again, and that an alert still names.
+pub fn due_behind(exit: &Copy, open: &[Alert]) -> i64 {
+    earlier(&place_of(exit), open).due
+}
+
 /// An exit that no book has has filled `units` that no exit had, see
 /// `super::late`. What was to be exited when the setup was turned on again has one
 /// alert for all. Beyond that it was too much, also while units are left that the
@@ -129,7 +135,6 @@ pub fn of_units_beyond(
     let too_many = TooMany {
         certain: exit.closed_too_many - units.min(told),
         maybe: exit.maybe_too_many,
-        are_uncounted: units > told,
         has_setup,
     };
     let is_over = units > told || unclear > 0;
@@ -140,7 +145,9 @@ pub fn of_units_beyond(
 
 /// An exit of an earlier book has changed. What it did not close is named by an
 /// alert of its own, once it is over.
-pub fn of_an_earlier_exit(before: &Copy, after: &Copy, open: &[Alert]) -> Vec<Alert> {
+///
+/// `sale` says why the book of now does not have its units.
+pub fn of_an_earlier_exit(before: &Copy, after: &Copy, sale: Sale, open: &[Alert]) -> Vec<Alert> {
     let place = place_of(after);
     let new = closed(after) - closed(before);
     let was = behind(before);
@@ -161,7 +168,7 @@ pub fn of_an_earlier_exit(before: &Copy, after: &Copy, open: &[Alert]) -> Vec<Al
         // account was seen empty.
         None => was.unwrap_or(new),
     };
-    let sold = closed_after_all(&place, after, (taken.min(new), Sale::Earlier), open);
+    let sold = closed_after_all(&place, after, (taken.min(new), sale), open);
     is_news.then_some(alert).into_iter().chain(sold).collect()
 }
 

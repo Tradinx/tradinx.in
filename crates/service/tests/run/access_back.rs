@@ -56,7 +56,7 @@ async fn units_that_are_still_open_stay_told_after_the_next_login() {
         let units = format!("75 units of I1 in account {follower}");
         assert!(text.contains(&units), "{text}");
     }
-    assert!(text.contains("first cancel every open order"), "{text}");
+    assert!(text.contains("cancel every open order for them"), "{text}");
     let raised = house.alert(AlertKind::AccessRemoved).await.unwrap().count;
     house.looked_at().await;
     house.pass(10).await;
@@ -72,7 +72,7 @@ async fn units_that_are_still_open_stay_told_after_the_next_login() {
     house.looked_at().await;
     assert_eq!(until_text(&house, BACK).await, text);
 
-    // The user does what it says, and only units of their own are left.
+    // The user exits them, and the setups are not told that they are gone.
     house.lead_of("F1", INSTRUMENT, Side::Sell, 75);
     is_marked_as_done(&house, AlertKind::AccessRemoved).await;
     house.looked_at().await;
@@ -83,7 +83,7 @@ async fn units_that_are_still_open_stay_told_after_the_next_login() {
     assert!(refused.contains("turn it on all the same"), "{refused}");
     house.answered(service.begin(true)).await.unwrap();
     let behind = house.until_alert(AlertKind::LeftBehind).await.alert.text;
-    let done = "If you have exited them yourself already, only mark this as done.";
+    let done = "If you have exited them yourself already, only choose \"Done\".";
     assert!(behind.contains(done), "{behind}");
     house.lead_of("L1", INSTRUMENT, Side::Buy, 75);
     copies(&house, 150, 75).await;
@@ -139,7 +139,7 @@ async fn a_book_that_cannot_be_read_counts_as_one_with_open_units() {
     rows.update_one(of(), broken).await.unwrap();
     remove(&house).await;
     let first = house.alert(AlertKind::AccessRemoved).await.unwrap().alert;
-    for part in ["first cancel every open order", "look first how many"] {
+    for part in ["cancel every open order for them", "look how many"] {
         assert!(first.text.contains(part), "{}", first.text);
     }
     let unread = "units of the setup S1, which cannot be read";

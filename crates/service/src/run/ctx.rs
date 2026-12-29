@@ -21,7 +21,7 @@ use super::unclear::Unclear;
 use crate::alerts::Alert;
 use crate::clock::Clock;
 use crate::days::Day;
-use crate::store::{CopyChange, LastDays, Lease, Saved, Store, StoreError};
+use crate::store::{CopyChange, DoneChange, LastDays, Lease, Saved, Store, StoreError};
 use crate::tokens::Tokens;
 
 /// The same for all users.
@@ -226,6 +226,15 @@ impl Ctx {
             .store
             .delete_setup(&self.lease, &self.user, setup, user_knows, last);
         delete.await?.iter().for_each(|alert| self.tell(alert));
+        Ok(())
+    }
+
+    /// Closes an alert of which the user says that it is done, and tells those that
+    /// change with it.
+    pub(super) async fn save_done(&self, change: &DoneChange<'_>) -> Result<(), StoreError> {
+        let _writing = self.gate.write().ok_or(StoreError::LeaseLost)?;
+        let save = self.store.save_done(&self.lease, &self.user, change);
+        save.await?.iter().for_each(|alert| self.tell(alert));
         Ok(())
     }
 

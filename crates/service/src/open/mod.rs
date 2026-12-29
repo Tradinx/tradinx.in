@@ -9,13 +9,15 @@
 //! An alert about 0 units ends what was told about them.
 
 mod behind;
-mod beside;
 mod cause;
 mod late;
 mod stop;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_tests;
 mod texts;
+mod total;
 mod words;
 
 use tradinx_core::{
@@ -24,17 +26,17 @@ use tradinx_core::{
 };
 
 pub use behind::{
-    closed_after_stop, closed_late, of_an_earlier_exit, of_named_units, of_the_book_before,
-    of_units_beyond,
+    closed_after_stop, closed_late, due_behind, of_an_earlier_exit, of_named_units,
+    of_the_book_before, of_units_beyond,
 };
-pub use beside::{bare, told_apart};
 use cause::cause_and_units;
 pub use cause::Cause;
 pub use late::{late, own_units, units_left, Late};
 pub use stop::{of_a_start, of_a_stop, started};
 pub use texts::{too_much, units_at, Sale, TooMany};
 use texts::{Left, Place};
-pub use words::{off_first, CANCEL_AND_EXIT, EXITED, EXITED_SOME, SOLD, UNSEEN};
+pub use total::{bare, in_all};
+pub use words::{off_first, SOLD, UNSEEN};
 
 use crate::alerts::{About, Alert, AlertKind};
 
