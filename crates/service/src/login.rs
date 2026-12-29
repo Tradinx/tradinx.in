@@ -15,6 +15,7 @@ use std::time::Duration;
 use axum::http::{HeaderMap, HeaderName};
 use axum::Router;
 use chrono::TimeDelta;
+use mongodb::bson::oid::ObjectId;
 use tradinx_cirrus::{Cirrus, CirrusError, LoginRequest, Need, OAuth, OAuthError, TokenPair};
 use tradinx_core::Secret;
 use url::{Host, Url};
@@ -35,6 +36,8 @@ const LOGIN_LASTS: TimeDelta = TimeDelta::minutes(10);
 const SESSION_LASTS: TimeDelta = TimeDelta::days(30);
 /// For each of the two questions to Cirrus at the end of a login.
 const ANSWER_LIMIT: Duration = Duration::from_secs(10);
+/// Whether an older access still works.
+const PROOF_LIMIT: Duration = Duration::from_secs(3);
 
 /// What the login needs.
 pub struct LoginParts {
@@ -136,6 +139,11 @@ impl Login {
         }
     }
 
+    /// Ends the sessions of a user in all browsers. The tokens stay.
+    pub async fn log_out_everywhere(&self, user: &str) -> Result<(), StoreError> {
+        self.shared.parts.store.end_sessions(user).await
+    }
+
     async fn start(&self, next: Option<&str>) -> Result<Started, LoginError> {
         let Shared {
             parts, callback, ..
@@ -176,11 +184,13 @@ impl Login {
         let login = login.ok_or(LoginError::Failed("no such login in this browser"))?;
         let code = answer.result?;
         let verifier = parts.sealer.open(&login.verifier, &state_hash)?;
-        let user = self.connect(&code, &verifier, address).await?;
+        let (user, access) = self.connect(&code, &verifier, address).await?;
         let session = new_secret();
         let session_hash = hash(session.expose());
         let until = parts.clock.now() + SESSION_LASTS;
-        let saved = parts.store.save_session(&session_hash, &user, until);
+        let saved = parts
+            .store
+            .save_session(&session_hash, &user, access, until);
         saved.await?;
         Ok(Finished {
             page: next::on_site(&parts.site_url, login.next.as_deref()),
@@ -188,13 +198,14 @@ impl Login {
         })
     }
 
-    /// Turns the code into saved tokens and says whose they are.
+    /// Turns the code into saved tokens. Says whose they are, and to which access
+    /// the session belongs.
     async fn connect(
         &self,
         code: &Secret,
         verifier: &Secret,
         address: IpAddr,
-    ) -> Result<String, LoginError> {
+    ) -> Result<(String, ObjectId), LoginError> {
         let parts = &self.shared.parts;
         // Until the tokens are saved nobody may repeat an old refresh token of
         // this user: that would end the new connection too.
@@ -213,8 +224,21 @@ impl Login {
             return Err(LoginError::Failed("a profile without a user"));
         }
         // A setting for who may log in belongs here, before anything is saved.
-        parts.tokens.save(&user, &pair, asked_at).await?;
-        Ok(user)
+        let kept = self.kept_access(&user).await?;
+        let access = parts.tokens.save(&user, &pair, asked_at, kept).await?;
+        Ok((user, access))
+    }
+
+    /// The access that the user has already, when Cirrus still takes it. The user
+    /// can have ended it and nobody has noticed. Then the sessions from before must
+    /// not open what comes now.
+    async fn kept_access(&self, user: &str) -> Result<Option<ObjectId>, LoginError> {
+        let parts = &self.shared.parts;
+        let Some((access, token)) = parts.tokens.saved(user).await? else {
+            return Ok(None);
+        };
+        let read = tokio::time::timeout(PROOF_LIMIT, parts.cirrus.accounts(&token));
+        Ok(matches!(read.await, Ok(Ok(_))).then_some(access))
     }
 }
 

@@ -292,6 +292,12 @@ impl Refresh<'_> {
             // The user has logged in again in the meantime.
             return Ok(None);
         }
+        if let Some(access) = marked.access {
+            let deleted = self.shared.store.delete_sessions(self.user, access);
+            if let Err(error) = deleted.await {
+                tracing::warn!(%error, "sessions that are over were not deleted");
+            }
+        }
         tracing::warn!(user = self.user, "the access to Cirrus was removed");
         Ok(Some(Err(TokenError::AccessRemoved)))
     }

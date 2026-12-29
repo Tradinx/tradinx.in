@@ -165,6 +165,9 @@ impl Store {
             let rows = self.db.collection::<Document>(name);
             rows.create_index(at_its_time.clone()).await?;
         }
+        let by_user = index(doc! { "user": 1 }, IndexOptions::default());
+        let sessions = self.db.collection::<Document>(logins::SESSIONS);
+        sessions.create_index(by_user).await?;
         Ok(())
     }
 

@@ -286,9 +286,9 @@ async fn invalid_grant_is_access_removed() {
     let row = world.db.raw.collection::<Document>("connections");
     let row = row.find_one(doc! {}).await.unwrap().unwrap();
     assert!(!row.to_string().contains("v1."), "{row}");
-    // The session is still good, so the site can ask for a new login.
+    // The site asks for a new login, because the session is over too.
     let user = world.login.user(&browser.cookie()).await.unwrap();
-    assert_eq!(user.as_deref(), Some(USER));
+    assert_eq!(user, None);
 
     world.logged_in(USER).await;
     assert_eq!(world.get(USER).await, world.newest_access());

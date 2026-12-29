@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
+use mongodb::bson::oid::ObjectId;
 use tokio::sync::watch;
 use tokio::time::{timeout_at, Instant};
 use tradinx_cirrus::{Budget, OAuth, TokenPair};
@@ -199,16 +200,31 @@ impl Tokens {
         self.shared.turns.login().await
     }
 
+    /// The access of a user as it is saved, with its token. It is not said that
+    /// Cirrus still takes it.
+    pub(crate) async fn saved(&self, user: &str) -> Result<Option<(ObjectId, Secret)>, StoreError> {
+        let connection = self.shared.store.connection(user).await?;
+        let saved = connection.and_then(|saved| saved.access.zip(saved.tokens));
+        let now = self.shared.clock.now();
+        let saved = saved.filter(|(_, tokens)| is_good(tokens.expires_at(), now));
+        Ok(saved.and_then(|(access, tokens)| {
+            let token = self.shared.open(user, &tokens.access).ok()?;
+            Some((access, token))
+        }))
+    }
+
     /// Saves the tokens of a login, in place of any the user had.
-    /// `asked_at` is the time before Cirrus was asked for them.
+    /// `asked_at` is the time before Cirrus was asked for them. `kept` is the access
+    /// that goes on with them, if one does. Returns the one of the new session.
     pub(crate) async fn save(
         &self,
         user: &str,
         pair: &TokenPair,
         asked_at: DateTime<Utc>,
-    ) -> Result<(), StoreError> {
+        kept: Option<ObjectId>,
+    ) -> Result<ObjectId, StoreError> {
         let connection = self.shared.seal(user, pair, asked_at, Marks::default());
-        self.shared.store.save_connection(&connection).await
+        self.shared.store.save_connection(&connection, kept).await
     }
 }
 

@@ -28,7 +28,7 @@ use crate::tokens::Tokens;
 const WEB: &str = "the web server";
 const COPYING: &str = "the copying";
 /// For the web requests that have begun. The end of a login asks Cirrus twice, for
-/// at most 10 seconds each.
+/// at most 10 seconds each, and once for 3.
 const WEB_STOP: Duration = Duration::from_secs(25);
 /// For the answers that there is no database yet.
 const AWAY_STOP: Duration = Duration::from_secs(1);

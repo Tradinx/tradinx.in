@@ -4,6 +4,7 @@
 mod browser;
 mod callback;
 mod crash;
+mod ended_sessions;
 mod keys;
 mod late;
 mod life;

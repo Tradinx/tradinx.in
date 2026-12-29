@@ -3,6 +3,7 @@
 use chrono::{DateTime, Utc};
 use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{doc, Bson, DateTime as BsonDateTime};
+use mongodb::options::ReturnDocument;
 use mongodb::Collection;
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +20,10 @@ pub(crate) struct Connection {
     /// New with every pair and when the tokens are removed, so a write can say
     /// which ones it is about.
     pub pair: ObjectId,
+    /// The access that the sessions of this user belong to. It lasts longer than a
+    /// pair, and ends when the tokens are removed.
+    #[serde(default)]
+    pub access: Option<ObjectId>,
     /// None once Cirrus has said that the access was removed.
     pub tokens: Option<SealedTokens>,
     pub marks: Marks,
@@ -94,6 +99,17 @@ impl From<Marks> for Bson {
     }
 }
 
+impl From<SealedTokens> for Bson {
+    fn from(tokens: SealedTokens) -> Self {
+        Bson::Document(doc! {
+            "access": tokens.access,
+            "refresh": tokens.refresh,
+            "expires_at": tokens.expires_at,
+            "refresh_at": tokens.refresh_at,
+        })
+    }
+}
+
 impl SealedTokens {
     pub fn new(
         access: String,
@@ -123,6 +139,7 @@ impl Connection {
         Connection {
             user: user.to_string(),
             pair: ObjectId::new(),
+            access: None,
             tokens: Some(tokens),
             marks,
         }
@@ -135,24 +152,47 @@ impl Store {
         limited(async { rows.find_one(doc! { "_id": user }).await }).await
     }
 
-    /// After a login: replaces whatever was there.
-    pub(crate) async fn save_connection(&self, new: &Connection) -> Result<(), StoreError> {
+    /// After a login: replaces whatever was there. When `kept` is still the access
+    /// of the user, it stays that. Otherwise there is a new one, and all older
+    /// sessions are over. Returns which it is.
+    pub(crate) async fn save_connection(
+        &self,
+        new: &Connection,
+        kept: Option<ObjectId>,
+    ) -> Result<ObjectId, StoreError> {
+        let another = ObjectId::new();
+        // Without a `kept` one nothing is equal to it.
+        let is_kept = doc! { "$eq": ["$access", kept.unwrap_or(another)] };
+        let set = doc! { "$set": {
+            "pair": new.pair,
+            "access": { "$cond": [is_kept, "$access", another] },
+            "tokens": { "$literal": new.tokens.clone() },
+            "marks": { "$literal": new.marks },
+        } };
         let rows = self.connections();
-        let replace = rows.replace_one(doc! { "_id": &new.user }, new);
-        let replace = replace.upsert(true);
-        limited(async { replace.await }).await?;
-        Ok(())
+        let update = rows.find_one_and_update(doc! { "_id": &new.user }, vec![set]);
+        let update = update.upsert(true).return_document(ReturnDocument::After);
+        let saved = limited(async { update.await }).await?;
+        // An upsert always gives the row.
+        saved
+            .and_then(|saved| saved.access)
+            .ok_or(StoreError::Unavailable)
     }
 
     /// After a refresh: false when the user no longer has the pair `old`, so
-    /// also when it was removed.
+    /// also when it was removed. The access stays the same one.
     pub(crate) async fn replace_connection(
         &self,
         old: ObjectId,
         new: &Connection,
     ) -> Result<bool, StoreError> {
         let rows = self.connections();
-        let replace = rows.replace_one(doc! { "_id": &new.user, "pair": old }, new);
+        let set = doc! { "$set": {
+            "pair": new.pair,
+            "tokens": new.tokens.clone(),
+            "marks": new.marks,
+        } };
+        let replace = rows.update_one(doc! { "_id": &new.user, "pair": old }, set);
         let done = limited(async { replace.await }).await?;
         Ok(done.matched_count == 1)
     }
@@ -171,13 +211,14 @@ impl Store {
         Ok(done.matched_count == 1)
     }
 
-    /// Deletes the tokens and remembers that the access was removed. False when
-    /// the user no longer has this pair.
+    /// Deletes the tokens and remembers that the access was removed, which ends the
+    /// sessions too. False when the user no longer has this pair.
     pub(crate) async fn remove_tokens(&self, seen: &Connection) -> Result<bool, StoreError> {
         let same_pair = doc! { "_id": &seen.user, "pair": seen.pair };
         // A new `pair`, or a refresh that ends late could write over this.
         let removed = doc! {
             "pair": ObjectId::new(),
+            "access": null,
             "tokens": null,
             "marks": Marks::default(),
         };
@@ -185,6 +226,15 @@ impl Store {
         let update = rows.update_one(same_pair, doc! { "$set": removed });
         let done = limited(async { update.await }).await?;
         Ok(done.matched_count == 1)
+    }
+
+    /// Ends all sessions of a user. The tokens stay.
+    pub(crate) async fn end_sessions(&self, user: &str) -> Result<(), StoreError> {
+        let another = ObjectId::new();
+        let rows = self.connections();
+        let set = doc! { "$set": { "access": another } };
+        limited(async { rows.update_one(doc! { "_id": user }, set).await }).await?;
+        self.delete_sessions(user, doc! { "$ne": another }).await
     }
 
     fn connections(&self) -> Collection<Connection> {
