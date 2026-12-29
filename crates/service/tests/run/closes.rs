@@ -316,6 +316,26 @@ async fn a_close_counts_although_it_came_first_before_the_opening() {
     assert!(lost.clone().into_iter().all(is_paused), "{lost:?}");
 }
 
+/// The new close is listed next to the price of Friday first, and the service looks at
+/// both before the first price of Monday comes.
+#[tokio::test]
+async fn a_close_counts_although_it_was_listed_before_its_price() {
+    let (house, _service) = on_friday("close_alone", dec!(115)).await;
+    house.until_tomorrow().await;
+    house.world.time.pass(2 * DAY + 10 * HOUR);
+    house.looked_at().await;
+    house
+        .fake()
+        .change_instrument(INSTRUMENT, |found| found.prev_close = dec!(116));
+    house.looked_at().await;
+    assert_eq!(state(&house).await, FollowerState::On);
+
+    house.price(dec!(101));
+
+    until_paused(&house, "S1", "F1").await;
+    assert_eq!(base(&house).await, dec!(116));
+}
+
 /// On Friday no close came. The one of Thursday comes for the first time with a price
 /// of Monday, 08:30, and nobody can say that it is an old one.
 #[tokio::test]

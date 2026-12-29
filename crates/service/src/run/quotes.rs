@@ -44,6 +44,15 @@ struct Close {
     price: Decimal,
 }
 
+impl Close {
+    /// Another close next to the same price of an earlier day can be the one for
+    /// today. Taken as one of that day, it would not be new any more when the first
+    /// price of today comes with it.
+    fn follows(&self, before: &Close, now: DateTime<Utc>) -> bool {
+        before.at < self.at || before.at == self.at && india::day(self.at) == india::day(now)
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     last: BTreeMap<InstrumentId, Last>,
@@ -72,9 +81,9 @@ impl Quotes {
                 inner.last.insert(instrument.clone(), last);
             }
             if let Some((at, price)) = at.zip(known(row.prev_close)) {
+                let close = Close { at, price };
                 let before = inner.closes.get(instrument);
-                if before.is_none_or(|before| before.at <= at) {
-                    let close = Close { at, price };
+                if before.is_none_or(|before| close.follows(before, now)) {
                     inner.closes.insert(instrument.clone(), close);
                 }
             }
@@ -470,6 +479,18 @@ mod tests {
         quotes.take(&[row("I1", (101.0, 115.0), Some(friday()))], monday());
 
         assert_eq!(quotes.close(&id("I1")), Some((monday(), dec!(101))));
+    }
+
+    /// Nobody can say of which day it is, and the first price of today brings it again.
+    /// Next to a price of today it is the right one at last.
+    #[test]
+    fn another_close_next_to_the_same_price_counts_only_today() {
+        for (at, wanted) in [(friday(), dec!(115)), (monday(), dec!(116))] {
+            let quotes = Quotes::default();
+            quotes.take(&[row("I1", (101.0, 115.0), Some(at))], monday());
+            quotes.take(&[row("I1", (101.0, 116.0), Some(at))], monday());
+            assert_eq!(quotes.close(&id("I1")), Some((at, wanted)));
+        }
     }
 
     /// Some feeds send the time of India as if it were UTC.

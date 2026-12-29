@@ -227,6 +227,16 @@ impl World {
         self.clock.as_ref().map_or_else(Utc::now, |clock| clock())
     }
 
+    /// An instrument whose price is of now. The time stays away when the feed has never
+    /// said it.
+    pub fn price_now(&mut self, instrument: &str) -> &mut FakeInstrument {
+        let now = self.time_of_day();
+        let found = self.instruments.get_mut(instrument);
+        let found = found.expect("a known instrument");
+        found.ltp_at = found.ltp_at.map(|_| now);
+        found
+    }
+
     /// The broker makes two orders out of this one. The first keeps the tag,
     /// and the ID of the placed order is gone. What has filled is in the first,
     /// as far as it fits. Returns the tag of the second.
