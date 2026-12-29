@@ -26,7 +26,9 @@ pub async fn old_and_new(name: &str) -> (House, Service) {
     // Monday, 10:00 in India.
     house.world.time.pass(2 * DAY + 10 * HOUR);
     let service = house.start().await;
-    house.looked_at().await;
+    in_charge(&service).await;
+    // Soon after that the lead is asked about, and then nothing of it is copied.
+    house.pass_with_looks(3).await;
     house.lead(Side::Buy, 75);
     // No time passes, because an entry that waits for too long is not sent.
     house

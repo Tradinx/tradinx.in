@@ -18,7 +18,6 @@ use super::state::UserLoop;
 use super::texts;
 use super::today::last_day_of;
 use crate::alerts::{Alert, AlertKind, SavedAlert, Solved};
-use crate::india;
 use crate::store::{Found, StoreError};
 
 /// A fill and the position that it leads to do not arrive together, so a
@@ -97,7 +96,7 @@ impl UserLoop {
         let is_settled = |key: &PositionKey| self.is_settled(&book, &key.instrument, today);
         let (settled, differs): (Vec<_>, Vec<_>) =
             differs.into_iter().partition(|row| is_settled(&row.key));
-        let due = self.remember(setup, differs, before, today);
+        let due = self.remember(setup, differs, before);
         for alert in told {
             let place = alert.key.clone().map(|key| (setup.id.clone(), key));
             let is_known = place.is_some_and(|place| self.daily.differs.contains_key(&place));
@@ -126,9 +125,8 @@ impl UserLoop {
         setup: &Setup,
         differs: Vec<LeadDiffers>,
         before: &Differs,
-        today: NaiveDate,
     ) -> Vec<(LeadDiffers, Differing)> {
-        let (trading, now) = (self.trades_in(&setup.lead, today), self.ctx.clock.steady());
+        let (trading, now) = (self.trades_in(&setup.lead), self.ctx.clock.steady());
         let own = before.iter().filter(|((id, _), _)| *id == setup.id);
         for (place, before) in own {
             let known = Differing::after(Some(before), 0, now);
@@ -193,12 +191,11 @@ impl UserLoop {
         Some(nets.into_iter().collect())
     }
 
-    /// The instruments of which the lead has an order that is not finished. One
-    /// of an earlier day is over as soon as the order book of today was heard.
-    fn trades_in(&self, lead: &AccountId, today: NaiveDate) -> BTreeSet<InstrumentId> {
-        let is_heard_today = self.daily.heard_on.get(lead) == Some(&today);
+    /// The instruments of which the lead has an order that is not finished. One from
+    /// the evening before fills in the morning. One of which nobody says how it ended
+    /// leaves with the next order book.
+    fn trades_in(&self, lead: &AccountId) -> BTreeSet<InstrumentId> {
         let open = self.rows.of(lead).filter(|row| !row.state.is_final());
-        let open = open.filter(|row| !is_heard_today || india::day(row.created_at) == today);
         open.map(|row| row.instrument_token.clone()).collect()
     }
 

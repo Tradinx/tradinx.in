@@ -1,6 +1,7 @@
 //! "Done" when the position of the lead has changed without an order. Nobody sells
 //! anything for it.
 
+use chrono::TimeDelta;
 use serde_json::json;
 use tradinx::alerts::AlertKind;
 use tradinx::run::{NotReady, TakeLeadError, TakenOver};
@@ -334,4 +335,53 @@ async fn nothing_is_taken_over_for_a_caller_that_has_gone() {
     assert!(changed(&house).await.is_some());
     let open: Vec<Copy> = house.open_copies().await;
     assert_eq!(open, []);
+}
+
+/// An order for after the market has closed is made in the evening and fills in the
+/// morning. The position has the fill at once, and the feed tells the order later.
+#[tokio::test]
+async fn a_fill_of_an_order_from_the_evening_before_is_waited_for() {
+    for (side, hours) in [(Side::Buy, 0), (Side::Buy, 14), (Side::Sell, 14)] {
+        let units = |units: i64| side.sign() * units;
+        let (house, service) = House::on(&format!("take_amo_{side:?}_{hours}"), &["F1"]).await;
+        house.lead(side, 150);
+        house.until_held("F1", units(150)).await;
+        let made = house.world.db.clock.now() - TimeDelta::hours(hours);
+        let closes = |filled: i64, state: &str| {
+            let mut row = resting(&house, state);
+            row["side"] = json!(if side == Side::Buy { "SELL" } else { "BUY" });
+            row["quantity"] = json!(75);
+            row["filled_qty"] = json!(filled);
+            row["created_at"] = json!(made);
+            let is_new = filled > 0;
+            let changed = if is_new {
+                house.world.db.clock.now()
+            } else {
+                made
+            };
+            row["broker_updated_at"] = json!(changed);
+            house.fake().push_order("L1", &row.to_string());
+        };
+        closes(0, "OPEN");
+        house.looked_at().await;
+        change_lead(&house, units(-75));
+        until_told(&house, true).await;
+
+        let answer = done(&house, &service, units(75)).await;
+
+        assert_eq!(
+            answer,
+            Err(TakeLeadError::NotReady(NotReady::LeadIsTrading)),
+            "{side:?} {hours}"
+        );
+        closes(75, "FILLED");
+        house.until_held("F1", units(75)).await;
+        house.pass(150).await;
+        house.looked_at().await;
+        let held = (house.held("F1").await, by_hand(&house).await);
+        assert_eq!(
+            (held, of_the_lead(&house).await),
+            ((units(75), 0), units(75))
+        );
+    }
 }

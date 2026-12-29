@@ -107,8 +107,7 @@ pub struct ReadPositions {
 pub(super) enum Meant {
     /// A new book counts from all of it.
     Everything,
-    /// Only this contract, and only orders of this day. An earlier one can have no
-    /// other fills any more.
+    /// Only this contract, and only orders that can have filled on this day.
     Contract(InstrumentId, NaiveDate),
 }
 
@@ -123,7 +122,7 @@ impl Meant {
     fn has_order(&self, row: &OrderData) -> bool {
         let is_of_the_day = match self {
             Meant::Everything => true,
-            Meant::Contract(_, day) => india::day(row.created_at) == *day,
+            Meant::Contract(_, day) => can_fill_on(row, *day),
         };
         is_of_the_day && self.has(&row.instrument_token)
     }
@@ -134,6 +133,15 @@ impl Meant {
         nets.filter(|(key, net)| *net != 0 && self.has(&key.instrument))
             .collect()
     }
+}
+
+/// An order from the evening before fills in the morning, and keeps the time at which
+/// it was made. One that ended before this day has no other fills any more.
+fn can_fill_on(row: &OrderData, day: NaiveDate) -> bool {
+    let has_changed = row
+        .broker_updated_at
+        .is_some_and(|at| india::day(at) == day);
+    india::day(row.created_at) == day || has_changed || !row.state.is_final()
 }
 
 impl UserLoop {

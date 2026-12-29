@@ -34,8 +34,6 @@ pub struct Daily {
     books: BTreeMap<String, UserBook>,
     /// What was kept on this day. None when it must be read.
     pub days: Option<(NaiveDate, Days)>,
-    /// On which day the whole order book of an account was heard last.
-    pub heard_on: BTreeMap<AccountId, NaiveDate>,
     pub differs: Differs,
     pub prices: Keeping,
     /// The user was told that their day cannot be read.
