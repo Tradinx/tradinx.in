@@ -120,6 +120,11 @@ fn only_units_that_were_said_to_be_closed_can_still_be_there() {
     for kind in [AlertKind::ExitNeeded, AlertKind::UnknownResult] {
         assert_eq!(asked(part(kind, Some(75))), Err(DoneError::StillOpen));
     }
+    let back = Alert {
+        text: "Cirrus accepts the login again, but".into(),
+        ..part(AlertKind::AccessRemoved, None)
+    };
+    assert_eq!(asked(back), Err(DoneError::StillOpen));
 }
 
 /// 150 are counted, and 75 of them are said to be gone.
@@ -164,6 +169,12 @@ fn everything_that_a_setup_counts_leaves_with_it() {
     let held = after.held_by(&account, &key()).map_or(0, |row| row.units);
     assert_eq!((held, units_by_hand(&after, &account, &key())), (0, 0));
     assert_eq!(after.in_doubt, []);
+
+    let only_lost = Book {
+        in_doubt: book.in_doubt.clone(),
+        ..Book::begin("S1", &[], &[])
+    };
+    assert_eq!(all_of(&only_lost), claims);
 }
 
 /// Nobody may take the same units off twice.

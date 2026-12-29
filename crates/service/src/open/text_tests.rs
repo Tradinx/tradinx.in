@@ -1,4 +1,4 @@
-use tradinx_core::AccountId;
+use tradinx_core::{AccountId, InstrumentId};
 
 use super::tests::{account, exit, key, ALL};
 use super::words::NOT_AMONG;
@@ -138,12 +138,20 @@ fn whoever_is_told_of_sold_units_is_told_to_buy_them_back() {
 #[test]
 fn units_of_a_position_are_counted_over_all_alerts() {
     let (account, key, other) = (account(), key(), AccountId("G".into()));
+    let other_key = PositionKey {
+        instrument: InstrumentId("I2".into()),
+        ..key.clone()
+    };
     let place = place("S1", &account, &key, false);
     let of = |place: Place<'_>| place.left(Cause::Stopped, ALL, None);
     let left = of(place);
     let not_among_them = [
         of(Place {
             account: &other,
+            ..place
+        }),
+        of(Place {
+            key: &other_key,
             ..place
         }),
         of(Place {
@@ -157,7 +165,7 @@ fn units_of_a_position_are_counted_over_all_alerts() {
     let one = |alert: &Alert| [alert.clone()];
     let with = |more: &[Alert]| [&not_among_them[..], &one(&left), more].concat();
     assert_eq!(in_all(&one(&left), &with(&[])), None);
-    for alert in &not_among_them[2..] {
+    for alert in &not_among_them[3..] {
         let two = with(&one(&place.in_doubt("C1", 75)));
         assert_eq!(in_all(&one(alert), &two), None, "{}", alert.text);
     }
