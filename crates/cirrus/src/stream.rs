@@ -113,6 +113,9 @@ pub struct FeedTimings {
     pub login_wait: Duration,
     /// Between two requests for another token.
     pub renew_every: Duration,
+    /// Between two looks whether there is a newer token. The old one lasts for
+    /// about an hour after that.
+    pub token_every: Duration,
 }
 
 impl Default for FeedTimings {
@@ -125,6 +128,7 @@ impl Default for FeedTimings {
             longest_wait: Duration::from_secs(30),
             login_wait: Duration::from_secs(3),
             renew_every: Duration::from_secs(60),
+            token_every: Duration::from_secs(5 * 60),
         }
     }
 }
@@ -311,7 +315,10 @@ impl<T: TokenSource> Feed<T> {
         }
         let mut reader = Reader::new();
         let listen = self.listen(&mut socket, &mut reader, token, &mut pass);
-        let is_refused = listen.await;
+        let is_refused = tokio::select! {
+            is_refused = listen => is_refused,
+            () = self.until_another_token(token) => false,
+        };
         if is_refused {
             pass.refused();
         }
@@ -319,6 +326,19 @@ impl<T: TokenSource> Feed<T> {
             is_refused,
             was_logged_in: reader.is_logged_in,
             was_ready: reader.was_ready,
+        }
+    }
+
+    /// Cirrus closes the stream when its token ends, and counts that against all
+    /// users of this computer. So it is opened again with the next one before.
+    async fn until_another_token(&self, token: &Secret) {
+        loop {
+            sleep(self.timings.token_every).await;
+            match self.tokens.token().await {
+                Ok(now) if now == *token => {}
+                Err(NoToken::Unavailable) => {}
+                Ok(_) | Err(NoToken::AccessRemoved) => return,
+            }
         }
     }
 

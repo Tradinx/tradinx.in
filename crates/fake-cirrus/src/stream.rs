@@ -199,6 +199,8 @@ impl World {
         if self.is_stopped() {
             return;
         }
+        // One that the other side has left is not looked at any more.
+        self.streams.open.retain(|open| !open.queue.is_closed());
         let tokens: Vec<_> = self.streams.open.iter().map(|open| &open.token).collect();
         let refused = tokens
             .into_iter()

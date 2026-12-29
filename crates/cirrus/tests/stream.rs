@@ -33,6 +33,7 @@ fn timings() -> FeedTimings {
         longest_wait: 30 * SECOND,
         login_wait: 3 * SECOND,
         renew_every: SECOND,
+        token_every: LONGEST,
     }
 }
 
@@ -616,6 +617,33 @@ async fn a_new_token_goes_on() {
     assert_eq!(tokens.renewed(), [TOKEN, TOKEN]);
     // Asked again at each connect, unless `renew` just gave one.
     assert_eq!(tokens.asked(), 3);
+}
+
+/// Cirrus closes a stream when its token ends, and counts that as a refused call.
+/// Each token ends after a day, so the feed changes to the next one before.
+#[tokio::test]
+async fn the_feed_does_not_wait_for_the_end_of_its_token() {
+    let fake = fake().await;
+    let tokens = Tokens::default();
+    let often = FeedTimings {
+        token_every: 5 * SECOND,
+        silence: 2 * LONGEST,
+        ..timings()
+    };
+    let mut feed = open(&fake, &tokens, often);
+    feed.ready().await;
+    sleep(20 * SECOND).await;
+    assert_eq!(fake.streams_opened_at().len(), 1, "the token is the same");
+
+    fake.add_token(USER, NEW_TOKEN);
+    *tokens.current.lock().unwrap() = Some(NEW_TOKEN);
+    assert_eq!(feed.next().await, lost(false));
+    feed.ready().await;
+    fake.revoke_token(TOKEN);
+    sleep(20 * SECOND).await;
+
+    assert_eq!(with_new_token(&fake), [false, true]);
+    assert_eq!(fake.refused_calls(), 0);
 }
 
 #[tokio::test]
