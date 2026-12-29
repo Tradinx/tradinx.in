@@ -1,6 +1,8 @@
 //! What a user is told of copied units before they exit any by hand. Whoever
 //! exits units that an exit has closed already trades units of their own.
 
+use std::time::Duration;
+
 use mongodb::bson::{doc, Document};
 use tradinx::alerts::AlertKind;
 use tradinx::control::print::answer;
@@ -14,9 +16,13 @@ use crate::{turn_off, turn_on, Office};
 
 const NOBODY: &str = "nobody exits them for you";
 const LEFT: &str = "may have closed them already, or may still do so";
-/// As long as the setup is on, no alert tells of an exit that has worked.
-const WAIT_ON: &str = "before this line is gone from `tradinx setups`";
-const WAIT_OFF: &str = "before an alert says what became of the exit";
+/// As long as the setup is on, TradinX exits the units itself, and tries again.
+const OFF_FIRST: &str = "urn the setup off first, and then do what that answer says";
+/// No new try leaves then. An exit that ends at the same moment makes no alert.
+const WAIT: &str =
+    "before an alert says what became of the exit or this line is gone from `tradinx setups`";
+
+const BEFORE_THE_SECOND_TRY: Duration = Duration::from_secs(2);
 
 async fn said(office: &Office, what: Ask) -> String {
     answer(&office.ask(what).await)
@@ -59,18 +65,19 @@ async fn units_whose_exit_has_left_are_never_to_be_exited_by_hand() {
     ] {
         let (house, _service, office) = exit_has_left(name, sides, (75, 75)).await;
         let units = format!("75 units of I1 in {of}");
-        for (what, wait) in [
-            (Ask::Setups, WAIT_ON),
-            (turn_off(false), WAIT_ON),
-            (turn_off(true), WAIT_OFF),
-            (turn_off(false), WAIT_OFF),
-            (Ask::Setups, WAIT_OFF),
+        for (what, [told, not_told]) in [
+            (Ask::Setups, [OFF_FIRST, WAIT]),
+            (turn_off(false), [OFF_FIRST, WAIT]),
+            (turn_off(true), [WAIT, OFF_FIRST]),
+            (turn_off(false), [WAIT, OFF_FIRST]),
+            (Ask::Setups, [WAIT, OFF_FIRST]),
         ] {
             let text = said(&office, what).await;
             let line = part(&text, LEFT);
             assert!(line.contains(&units), "{text}");
-            assert!(line.contains("Do not exit them by hand"), "{text}");
-            assert!(line.contains(wait), "{text}");
+            assert!(text.contains("by hand"), "{text}");
+            assert_eq!(text.matches(told).count(), 1, "{text}");
+            assert!(!text.contains(not_told), "{text}");
             assert_eq!(text.matches("75 units").count(), 1, "{text}");
             for wrong in [NOBODY, "do it yourself", "count as open"] {
                 assert!(!text.contains(wrong), "{text}");
@@ -80,48 +87,105 @@ async fn units_whose_exit_has_left_are_never_to_be_exited_by_hand() {
     }
 }
 
-/// The exit is still on its way, so the position shows all units, and it closes them
-/// after the user has looked. Whoever waits as told keeps their own.
+const BOTH_WAYS: [(&str, Side, Side); 2] = [
+    ("long", Side::Buy, Side::Sell),
+    ("short", Side::Sell, Side::Buy),
+];
+
+/// F1 has `units` copied ones and 75 of the user's own. The lead closes 75, and the
+/// exit is on its way to Cirrus until the gate is opened.
+async fn with_own_units(
+    name: &str,
+    units: i64,
+    (open, close): (Side, Side),
+) -> (House, Service, Gate) {
+    let (house, service) = House::on(name, &["F1"]).await;
+    house.lead(open, units);
+    house.until_held("F1", units * open.sign()).await;
+    house.lead_of("F1", INSTRUMENT, open, 75);
+    house.looked_at().await;
+    let gate = Gate::new();
+    house.fake().script(Behaviour::HoldRequest(gate.clone()));
+    house.lead(close, 75);
+    gate.reached().await;
+    (house, service, gate)
+}
+
+/// The position shows all units, and the exit closes them after the user has looked.
+/// Whoever waits as told keeps their own.
 #[tokio::test]
 async fn who_waits_as_told_keeps_their_own_units() {
-    for (name, is_off, (open, close)) in [
-        ("ctl_own_off_long", true, (Side::Buy, Side::Sell)),
-        ("ctl_own_off_short", true, (Side::Sell, Side::Buy)),
-        ("ctl_own_on_long", false, (Side::Buy, Side::Sell)),
-        ("ctl_own_on_short", false, (Side::Sell, Side::Buy)),
-    ] {
-        let (house, service) = House::on(name, &["F1"]).await;
-        house.lead(open, 75);
-        house.until_held("F1", 75 * open.sign()).await;
-        house.lead_of("F1", INSTRUMENT, open, 75);
-        house.looked_at().await;
-        let gate = Gate::new();
-        house.fake().script(Behaviour::HoldRequest(gate.clone()));
-        house.lead(close, 75);
-        gate.reached().await;
+    for (way, open, close) in BOTH_WAYS {
+        let name = format!("ctl_own_off_{way}");
+        let (house, service, gate) = with_own_units(&name, 75, (open, close)).await;
         let office = Office::open(&house, &service);
 
-        let (ask, wait) = match is_off {
-            true => (turn_off(true), WAIT_OFF),
-            false => (Ask::Setups, WAIT_ON),
-        };
-        let text = said(&office, ask).await;
-        assert!(part(&text, LEFT).contains(wait), "{text}");
+        let text = said(&office, turn_off(true)).await;
+        assert!(part(&text, LEFT).contains(WAIT), "{text}");
         assert_eq!(house.position("F1"), 150 * open.sign());
         assert!(house.alerts().await.is_empty());
 
         gate.open();
-        let is_told = || async {
-            match is_off {
-                true => house.alert(AlertKind::LeftBehindClosed).await.is_some(),
-                false => !said(&office, Ask::Setups).await.contains(LEFT),
-            }
-        };
+        let is_told = || async { house.alert(AlertKind::LeftBehindClosed).await.is_some() };
         house.pass_until("the user waits for ever", is_told).await;
         let shown = said(&office, Ask::Setups).await;
         assert!(!shown.contains("75 units"), "{shown}");
         assert_eq!(house.position("F1"), 75 * open.sign());
     }
+}
+
+/// Cirrus refuses the first try, and the next one comes some seconds later. Nothing
+/// is on its way between them, but it is TradinX that exits the units.
+#[tokio::test]
+async fn while_the_setup_is_on_nobody_is_sent_to_exit_by_hand() {
+    for (way, open, close) in BOTH_WAYS {
+        let name = format!("ctl_own_on_{way}");
+        let (house, service, gate) = with_own_units(&name, 75, (open, close)).await;
+        let office = Office::open(&house, &service);
+        house.world.time.hold_wait(Some(BEFORE_THE_SECOND_TRY));
+        let code = "stale_quote";
+        house
+            .fake()
+            .script(Behaviour::RefuseTimes { code, times: 1 });
+        let text = said(&office, Ask::Setups).await;
+        assert!(part(&text, LEFT).contains("75 units"), "{text}");
+        assert!(text.contains(OFF_FIRST) && !text.contains(WAIT), "{text}");
+
+        gate.open();
+        let is_refused = || async { !said(&office, Ask::Setups).await.contains(LEFT) };
+        house.until("the try is not refused", is_refused).await;
+        let text = said(&office, Ask::Setups).await;
+        assert!(part(&text, "count as open").contains("75 units"), "{text}");
+        assert!(text.contains(OFF_FIRST), "{text}");
+        assert_eq!(house.position("F1"), 150 * open.sign());
+
+        // The user does what it says.
+        let off = said(&office, turn_off(true)).await;
+        assert!(part(&off, NOBODY).contains("75 units"), "{off}");
+        assert!(!off.contains(LEFT) && !off.contains(OFF_FIRST), "{off}");
+        house.lead_of("F1", INSTRUMENT, close, 75);
+        house.world.time.hold_wait(None);
+        house.pass(60).await;
+        house.looked_at().await;
+        assert_eq!(house.position("F1"), 75 * open.sign());
+    }
+}
+
+/// Everything of the exit is counted, and it is still in the book for a moment.
+#[tokio::test]
+async fn an_exit_with_nothing_left_takes_no_other_units() {
+    let sides = (Side::Buy, Side::Sell);
+    let (house, service, _gate) = with_own_units("ctl_none_left", 150, sides).await;
+    let office = Office::open(&house, &service);
+    let books = house.world.db.raw.collection::<Document>("books");
+    let counted = doc! { "$set": { "book.held.0.units": 75_i64, "book.exiting.0.units": 0_i64 } };
+    let done = books.update_one(doc! { "setup_id": "S1" }, counted).await;
+    assert_eq!(done.unwrap().modified_count, 1);
+
+    let off = said(&office, turn_off(true)).await;
+
+    assert!(part(&off, NOBODY).contains("75 units of I1"), "{off}");
+    assert!(!off.contains(LEFT), "{off}");
 }
 
 #[tokio::test]

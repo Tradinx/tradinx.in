@@ -28,6 +28,7 @@ pub const CLIENT_SECRET: &str = "made-up-client-secret";
 const CLIENT: &str = "client-1";
 const KEY: [u8; 32] = [7; 32];
 
+const A_MOMENT: Duration = Duration::from_millis(5);
 pub const MINUTE: u64 = 60;
 pub const HOUR: u64 = 60 * MINUTE;
 pub const DAY: u64 = 24 * HOUR;
@@ -42,6 +43,7 @@ pub struct Time {
     /// Names of functions that break off when they ask for the time next, and
     /// whether they do so each time.
     traps: Arc<Mutex<Vec<(&'static str, bool)>>>,
+    held_wait: Arc<Mutex<Option<Duration>>>,
 }
 
 impl Time {
@@ -88,6 +90,13 @@ impl Time {
         panic!("a test breaks off {name}");
     }
 
+    /// Whoever waits for exactly this long goes on waiting until this is taken back.
+    /// Only for a clock that stands still, where such a wait is over at once.
+    #[allow(dead_code)]
+    pub fn hold_wait(&self, wait: Option<Duration>) {
+        *self.held_wait.lock().unwrap() = wait;
+    }
+
     /// Somebody sets the clock of this computer back. No time passes.
     pub fn set_back(&self, seconds: i64) {
         self.clock.advance(-seconds);
@@ -130,6 +139,7 @@ impl Time {
     pub fn still_and_behind(&self, seconds: i64) -> Clock {
         let (clock, steady) = (self.clock.clone(), self.steady());
         let (of_now, of_steady) = (self.traps.clone(), self.traps.clone());
+        let held_wait = self.held_wait.clone();
         Clock::new(
             move || {
                 Time::look_at_traps(&of_now);
@@ -139,7 +149,15 @@ impl Time {
                 Time::look_at_traps(&of_steady);
                 steady()
             },
-            |_| tokio::time::sleep(Duration::from_millis(5)),
+            move |wait| {
+                let held = held_wait.clone();
+                async move {
+                    tokio::time::sleep(A_MOMENT).await;
+                    while *held.lock().unwrap() == Some(wait) {
+                        tokio::time::sleep(A_MOMENT).await;
+                    }
+                }
+            },
         )
     }
 }
@@ -210,6 +228,7 @@ impl World {
             steady: Arc::default(),
             fake: fake.clone(),
             traps: Arc::default(),
+            held_wait: Arc::default(),
         };
         let clock = clock(&time);
         let tokens = tokens(db.store.clone(), fake.url(), clock.clone());

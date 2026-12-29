@@ -41,18 +41,22 @@ impl LeftOpen {
     /// What there is to say besides `open`, a sentence or more for each.
     ///
     /// A look at the position is not enough for units whose exit has left: it can
-    /// still close them after that. Once the setup is off, an alert always says how
-    /// the exit has ended. Before, one that has worked is only gone from the list.
+    /// still close them after that. Once the setup is off, no other one leaves, so
+    /// the user can wait for its end. It makes an alert, but not when it has ended at
+    /// the same moment. As long as the setup is on, a new try can leave at any time,
+    /// so waiting is not enough.
     pub fn notes(&self, is_on: bool) -> Vec<String> {
-        let end = "an alert says what became of the exit";
-        let end = match is_on {
-            true => format!("this line is gone from `tradinx setups` or {end}"),
-            false => end.to_string(),
+        let wait = match is_on {
+            true => "",
+            false => {
+                " Do not exit them by hand before an alert says what became of the exit or this \
+                 line is gone from `tradinx setups`."
+            }
         };
         let leaving = (!self.leaving.is_empty()).then(|| {
             format!(
                 "An exit for these units has left. It may have closed them already, or may still \
-                 do so: {}. Do not exit them by hand before {end}.",
+                 do so: {}.{wait}",
                 self.leaving.join(", ")
             )
         });
@@ -61,7 +65,14 @@ impl LeftOpen {
              the positions in your broker's app."
                 .to_string()
         });
-        leaving.into_iter().chain(unknown).collect()
+        let off_first = (is_on && !self.is_empty()).then(|| {
+            "Do not exit copied units by hand while the setup is on: TradinX may still exit them \
+             itself, and it tries again after an exit was refused. Turn the setup off first, and \
+             then do what that answer says."
+                .to_string()
+        });
+        let texts = leaving.into_iter().chain(unknown);
+        texts.chain(off_first).collect()
     }
 }
 
