@@ -375,6 +375,14 @@ impl House {
         assert!(timeout(LONGEST_WAIT, looks).await.is_ok(), "{what}");
     }
 
+    /// A request has come to this gate. Time passes meanwhile, because an exit can wait
+    /// for a position that is newer than the last fill.
+    pub async fn until_reached(&self, gate: &Gate) {
+        let gate = gate.clone();
+        let reached = tokio::spawn(async move { gate.reached().await });
+        self.answered(reached).await;
+    }
+
     /// The service has asked for the accounts two times, and between that it has
     /// looked at everything once.
     pub async fn looked_at(&self) {

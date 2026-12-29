@@ -142,7 +142,7 @@ async fn an_exit_of_the_lead_at_the_same_time_sells_only_the_others() {
     let gate = Gate::new();
     house.fake().script(Behaviour::HoldRequest(gate.clone()));
     assert_eq!(units(&pressed(&house, &service).await), Some(75));
-    gate.reached().await;
+    house.until_reached(&gate).await;
     house.lead(Side::Sell, 75);
     house
         .until("the exit of the lead is not saved", || async {
@@ -274,7 +274,7 @@ async fn it_ends_when_copying_is_stopped_after_it_was_asked_for() {
             let is_repeated = || async { house.sends() >= sent + 2 };
             house.pass_until(what, is_repeated).await;
         } else {
-            gate.reached().await;
+            house.until_reached(&gate).await;
         }
 
         turn_off(&house).await;

@@ -260,7 +260,7 @@ async fn nothing_is_done_while_an_order_is_on_its_way() {
     let gate = Gate::new();
     house.fake().script(Behaviour::HoldRequest(gate.clone()));
     house.lead(Side::Sell, 75);
-    gate.reached().await;
+    house.until_reached(&gate).await;
     let kind = AlertKind::UnknownResult;
 
     let answer = done(&house, &service, kind, Says::GoneForSure).await;
@@ -286,7 +286,7 @@ async fn a_restart_does_not_do_half_of_it() {
     let gate = Gate::new();
     house.fake().script(Behaviour::HoldRead(gate.clone()));
     let asked = click(&service, &told, Says::Gone);
-    gate.reached().await;
+    house.until_reached(&gate).await;
     service.kill();
     asked.abort();
     house.fake().clear_script();
@@ -385,4 +385,19 @@ async fn everything_is_named_that_leaves_the_book_when_the_position_has_turned()
     house.looked_at().await;
     assert_eq!((house.position("F1"), house.sends()), (300, sent));
     assert_eq!(house.alerts().await, []);
+}
+
+/// Such an alert names nothing that a book counts, so no position is needed.
+#[tokio::test]
+async fn an_alert_without_units_of_a_book_is_done_without_an_access() {
+    let (house, service) = House::holding("done_closes", &["F1"], 75).await;
+    turn_off(&house).await;
+    house.answered(service.begin(true)).await.unwrap();
+    until_open(&house, AlertKind::LeftBehind, true).await;
+    remove(&house).await;
+
+    let answer = done(&house, &service, AlertKind::LeftBehind, Says::Gone).await;
+
+    assert_eq!(answer, Ok(Done::default()));
+    assert!(house.alert(AlertKind::LeftBehind).await.is_none());
 }

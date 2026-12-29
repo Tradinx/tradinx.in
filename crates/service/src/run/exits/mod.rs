@@ -28,7 +28,7 @@ mod repeat;
 mod resting;
 mod run;
 #[cfg(test)]
-mod samples;
+pub(super) mod samples;
 mod save;
 mod search;
 mod send;

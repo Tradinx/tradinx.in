@@ -1,6 +1,7 @@
 use chrono::Utc;
 use tradinx_core::{units_by_hand, InstrumentId, Product, Side};
 
+use super::super::super::exits::samples::exit;
 use super::claims::{Claim, Units};
 use super::compare::is_too_much;
 use super::*;
@@ -199,4 +200,7 @@ fn units_that_are_answered_for_are_known() {
         after.held[0].units
     };
     assert_eq!((left(true), left(false)), (25, 100));
+    // The exit does not name them again, whatever the user has said.
+    let known = [true, false].map(|are_gone| after(&exit(), &claim(are_gone)).known_too_many);
+    assert_eq!(known, [exit().known_too_many + 75; 2]);
 }
