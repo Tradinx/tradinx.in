@@ -24,6 +24,8 @@ struct Part {
     units: Option<i64>,
     /// Missing in what an older version saved. Then only the text says it.
     is_sold: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lead_holds: Option<i64>,
     cause: Option<Cause>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unsaved: Vec<(String, i64)>,
@@ -396,6 +398,7 @@ impl Part {
             text: alert.text.clone(),
             units: alert.units,
             is_sold: Some(alert.is_sold),
+            lead_holds: alert.lead_holds,
             cause: alert.cause.clone(),
             unsaved: alert.unsaved.clone(),
             write,
@@ -416,6 +419,7 @@ impl Part {
             text: self.text.clone(),
             units: self.units,
             is_sold: self.is_sold(),
+            lead_holds: self.lead_holds,
             cause: self.cause.clone(),
             unsaved: self.unsaved.clone(),
         }
@@ -460,6 +464,7 @@ fn saved(row: AlertRow) -> SavedAlert {
             text: texts.join("\n"),
             units: units_of(&row.parts),
             is_sold: newest.is_some_and(Part::is_sold),
+            lead_holds: newest.and_then(|part| part.lead_holds),
             cause: newest.and_then(|part| part.cause.clone()),
             unsaved: newest.map_or_else(Vec::new, |part| part.unsaved.clone()),
             account: row.account,

@@ -15,7 +15,8 @@
 //! 6. A new day, the daily loss and the position of the lead do not need an
 //!    event either (`daily`, `lead_position`).
 //! 7. What the user asks for comes as a `Request`: `turning` turns a setup on,
-//!    and `deleting` deletes one. `access` ends copying when the user has taken
+//!    `taking_over` takes over the position of a lead, and `deleting` deletes a
+//!    setup. The first two need the lead of one moment (`moment`). `access` ends copying when the user has taken
 //!    the access back, and `access_back` tells what is open after the next login.
 
 mod access;
@@ -32,10 +33,12 @@ mod follow;
 mod kept_prices;
 mod lead;
 mod lead_position;
+mod moment;
 mod owed;
 mod rows;
 mod state;
 mod sweep;
+mod taking_over;
 mod texts;
 mod tick;
 mod today;
@@ -48,6 +51,7 @@ mod works;
 /// Goes to the task of the user, which is the only one that does these.
 pub(super) enum Request {
     TurnOn(TurnOn),
+    TakeLead(TakeLead),
     Delete(Deletion),
 }
 
@@ -55,6 +59,8 @@ pub use begin::NotReady;
 pub(super) use deleting::Deletion;
 pub use deleting::{DeleteError, Deleted};
 pub(super) use state::{Source, UserLoop};
+pub(super) use taking_over::TakeLead;
+pub use taking_over::{TakeLeadError, TakenOver};
 pub(super) use texts::copying_stopped;
 pub(super) use turning::TurnOn;
 pub use turning::{TurnOnError, TurnedOn};

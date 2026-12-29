@@ -12,7 +12,7 @@ use crate::world::{DAY, HOUR};
 /// The lead and F1 have bought 75 of the new contract. The broker has taken the
 /// 75 of the old one out, the book has not, and Cirrus still says the last day of
 /// the old one.
-async fn old_and_new(name: &str) -> (House, Service) {
+pub async fn old_and_new(name: &str) -> (House, Service) {
     let (house, service) = House::at_night(name, &["F1"]).await;
     house.lead(Side::Buy, 75);
     house.until_held("F1", 75).await;

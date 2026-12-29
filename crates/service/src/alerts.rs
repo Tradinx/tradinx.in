@@ -113,6 +113,10 @@ pub struct Alert {
     /// True when these units were sold, so the user has to buy them back.
     #[serde(default)]
     pub is_sold: bool,
+    /// What the lead holds at the broker, with its sign, for `PositionChanged`.
+    /// Whoever chooses "Done" has seen this number. None for all others.
+    #[serde(default)]
+    pub lead_holds: Option<i64>,
     /// Why nothing closes them.
     pub cause: Option<Cause>,
     /// Orders of the lead that could not be saved, by ID, with their filled

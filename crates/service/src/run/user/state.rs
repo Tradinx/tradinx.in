@@ -21,8 +21,8 @@ use super::begin::LeadRead;
 use super::daily::Daily;
 use super::failing::Failing;
 use super::feed::Set;
+use super::moment::{Waiting, Wanted};
 use super::rows::OrderRows;
-use super::turning::Turning;
 use super::Request;
 use crate::prices::KeptPrice;
 use crate::store::StoreError;
@@ -124,7 +124,8 @@ pub struct UserLoop {
     pub(super) not_asked: BTreeSet<(Option<String>, Option<AccountId>)>,
     /// Which kinds of markets were open at the last look.
     pub(super) were_open: (bool, bool),
-    pub(super) turning: Vec<Turning>,
+    /// What needs the lead of one moment.
+    pub(super) waiting: Vec<Waiting>,
     pub(super) daily: Daily,
 }
 
@@ -169,7 +170,7 @@ impl UserLoop {
             owed: BTreeSet::new(),
             not_asked: BTreeSet::new(),
             were_open: (false, false),
-            turning: Vec::new(),
+            waiting: Vec::new(),
             daily: Daily::default(),
         }
     }
@@ -235,7 +236,11 @@ impl UserLoop {
     async fn on_request(&mut self, request: Request) -> Result<(), StoreError> {
         match request {
             Request::TurnOn(request) => {
-                self.on_turn_on(request);
+                self.wait_for_a_moment(Wanted::TurnOn(request));
+                Ok(())
+            }
+            Request::TakeLead(request) => {
+                self.wait_for_a_moment(Wanted::TakeLead(request));
                 Ok(())
             }
             Request::Delete(request) => self.on_deletion(request).await,

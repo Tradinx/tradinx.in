@@ -359,6 +359,7 @@ async fn no_look_ends(house: &House) {
         text: "Paused until tomorrow.".into(),
         units: None,
         is_sold: false,
+        lead_holds: None,
         cause: None,
         unsaved: Vec::new(),
     };

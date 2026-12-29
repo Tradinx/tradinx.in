@@ -22,7 +22,10 @@ impl UserLoop {
             tracing::error!(%error, "the setups were not read");
             return match error {
                 // The next look comes soon. Who waits is answered all the same.
-                StoreError::Unavailable => self.go_on_turning().await,
+                StoreError::Unavailable => {
+                    self.go_on_waiting();
+                    Ok(())
+                }
                 error => Err(error),
             };
         }
@@ -39,7 +42,8 @@ impl UserLoop {
         self.look_at_the_day().await?;
         let is_needed = self.is_copying || !self.running.is_empty();
         self.look_at_the_feed(is_needed).await;
-        self.go_on_turning().await
+        self.go_on_waiting();
+        Ok(())
     }
 
     /// Who leads, and who is followed. An account of an open alert is followed too,

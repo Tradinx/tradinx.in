@@ -12,15 +12,16 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use tradinx_cirrus::{AccountPositions, AccountView, OrderData};
-use tradinx_core::{AccountId, LeadOrder};
+use tradinx_core::{AccountId, InstrumentId, LeadOrder};
 
 use super::super::known::{nets_of, Nets};
 use super::super::login::with_login;
 use super::super::orders::lead_order;
 use super::super::Ctx;
 use super::state::UserLoop;
+use crate::india;
 
 /// A fill can be missing in positions that Cirrus read this soon after it: the
 /// broker needs some time, and so does the read. For the same reason one can be
@@ -102,6 +103,39 @@ pub struct ReadPositions {
     nets: Nets,
 }
 
+/// What of the lead must be of one moment.
+pub(super) enum Meant {
+    /// A new book counts from all of it.
+    Everything,
+    /// Only this contract, and only orders of this day. An earlier one can have no
+    /// other fills any more.
+    Contract(InstrumentId, NaiveDate),
+}
+
+impl Meant {
+    fn has(&self, instrument: &InstrumentId) -> bool {
+        match self {
+            Meant::Everything => true,
+            Meant::Contract(own, _) => own == instrument,
+        }
+    }
+
+    fn has_order(&self, row: &OrderData) -> bool {
+        let is_of_the_day = match self {
+            Meant::Everything => true,
+            Meant::Contract(_, day) => india::day(row.created_at) == *day,
+        };
+        is_of_the_day && self.has(&row.instrument_token)
+    }
+
+    /// Those that are open.
+    fn nets(&self, nets: Nets) -> Nets {
+        let nets = nets.into_iter();
+        nets.filter(|(key, net)| *net != 0 && self.has(&key.instrument))
+            .collect()
+    }
+}
+
 impl UserLoop {
     /// An account that logs in or is linked while the feed is open may never get
     /// a set of its own. Then it is read, like one that comes back.
@@ -116,21 +150,27 @@ impl UserLoop {
         Ok(())
     }
 
-    /// All orders of the lead, when the feed and a read agree about them.
+    /// All orders of the lead, when the feed and a read agree about those that are
+    /// meant.
     pub(super) fn orders_to_begin(
         &self,
         lead: &AccountId,
         read: &LeadRead,
+        meant: &Meant,
     ) -> Result<Vec<LeadOrder>, NotReady> {
         let mut orders = Vec::new();
         for row in self.rows.of(lead) {
-            // It would look like a new one as soon as it gets its ID.
-            if row.filled_qty > 0 && id_of(row).is_none() {
-                return Err(NotReady::OrderNotUsable);
+            let (has_filled, is_meant) = (row.filled_qty > 0, meant.has_order(row));
+            if has_filled && id_of(row).is_none() {
+                if is_meant {
+                    // It would look like a new one as soon as it gets its ID.
+                    return Err(NotReady::OrderNotUsable);
+                }
+                continue;
             }
             match lead_order(row) {
                 Ok(order) => orders.push(order),
-                Err(error) if row.filled_qty > 0 => {
+                Err(error) if has_filled && is_meant => {
                     tracing::warn!(tag = row.order_tag, %error, "an order of a lead cannot be used");
                     return Err(NotReady::OrderNotUsable);
                 }
@@ -140,7 +180,9 @@ impl UserLoop {
             }
         }
         let read = read.orders.as_ref().ok_or(NotReady::OrdersNotRead)?;
-        match fills(read) == fills(self.rows.of(lead)) {
+        let is_meant = |row: &&OrderData| meant.has_order(row);
+        let known = self.rows.of(lead).filter(is_meant);
+        match fills(read.iter().filter(is_meant)) == fills(known) {
             true => Ok(orders),
             false => Err(NotReady::LeadIsTrading),
         }
@@ -148,9 +190,9 @@ impl UserLoop {
 
     /// Why the order book is not new enough yet. Each fill makes the wait for it
     /// begin anew.
-    pub(super) fn why_not_every_order(&self, lead: &AccountId) -> NotReady {
+    pub(super) fn why_not_every_order(&self, lead: &AccountId, meant: &Meant) -> NotReady {
         let now = self.ctx.clock.now();
-        let last = self.rows.last_fill(lead, now);
+        let last = self.last_fill(lead, meant);
         match last.is_some_and(|last| now - last < TRADING) {
             true => NotReady::LeadIsTrading,
             false => NotReady::OrdersNotRead,
@@ -164,6 +206,7 @@ impl UserLoop {
         lead: &AccountId,
         kept: Option<ReadPositions>,
         read: &LeadRead,
+        meant: &Meant,
     ) -> Result<ReadPositions, NotReady> {
         // The setup can have got another lead since the read began.
         let positions = read.positions.as_ref();
@@ -172,17 +215,22 @@ impl UserLoop {
         let newest = ReadPositions {
             lead: lead.clone(),
             at: positions.updated_at.ok_or(NotReady::OrdersNotRead)?,
-            nets: open_nets(nets_of(&positions.data)),
+            nets: meant.nets(nets_of(&positions.data)),
         };
-        let told = self.ctx.known.nets(lead).map(open_nets);
+        let told = self.ctx.known.nets(lead).map(|nets| meant.nets(nets));
         if told.is_some_and(|told| told != newest.nets) {
             return Err(NotReady::LeadIsTrading);
         }
-        let last = self.rows.last_fill(lead, self.ctx.clock.now());
+        let last = self.last_fill(lead, meant);
         let has_all = |row: &ReadPositions| last.is_none_or(|last| row.at >= last + LAG);
         let kept = kept.filter(|kept| kept.is_like(&newest) && has_all(kept));
         let best = kept.or_else(|| Some(newest).filter(has_all));
         best.ok_or(NotReady::LeadIsTrading)
+    }
+
+    fn last_fill(&self, lead: &AccountId, meant: &Meant) -> Option<DateTime<Utc>> {
+        let now = self.ctx.clock.now();
+        self.rows.last_fill(lead, now, |row| meant.has_order(row))
     }
 }
 
@@ -204,10 +252,6 @@ impl ReadPositions {
     pub(super) fn into_nets(self) -> Nets {
         self.nets
     }
-}
-
-fn open_nets(nets: Nets) -> Nets {
-    nets.into_iter().filter(|(_, net)| *net != 0).collect()
 }
 
 fn id_of(row: &OrderData) -> Option<&str> {

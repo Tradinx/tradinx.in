@@ -87,6 +87,7 @@ impl Place<'_> {
             },
             units,
             is_sold: self.is_sold,
+            lead_holds: None,
             cause: None,
             unsaved: Vec::new(),
         }
@@ -319,6 +320,7 @@ fn exited_too_much(exit: &Copy, text: String) -> Alert {
         text,
         units: None,
         is_sold: exit.side == Side::Buy,
+        lead_holds: None,
         cause: None,
         unsaved: Vec::new(),
     }

@@ -76,9 +76,16 @@ impl OrderRows {
 
     /// When the account last had a fill, by the clock of its broker. When the
     /// broker says no time that can be, the time at which we heard of it.
-    pub fn last_fill(&self, account: &AccountId, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    /// Only orders that are meant count.
+    pub fn last_fill(
+        &self,
+        account: &AccountId,
+        now: DateTime<Utc>,
+        is_meant: impl Fn(&OrderData) -> bool,
+    ) -> Option<DateTime<Utc>> {
         let heard = self.0.get(account).and_then(|book| book.filled_at);
         let filled = self.of(account).filter(|row| row.filled_qty > 0);
+        let filled = filled.filter(|row| is_meant(row));
         filled
             .filter_map(|row| broker_time(row.broker_updated_at, now).or(heard))
             .max()
@@ -116,7 +123,7 @@ mod tests {
             };
             let mut rows = OrderRows::default();
             rows.replace(&lead, &[row], now);
-            rows.last_fill(&lead, now)
+            rows.last_fill(&lead, now, |_| true)
         };
         let little = TimeDelta::seconds(60);
         assert_eq!(last_fill(little), Some(now + little));

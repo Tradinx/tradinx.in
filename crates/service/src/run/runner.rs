@@ -12,11 +12,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tradinx_cirrus::{Cirrus, FeedTimings};
+use tradinx_core::PositionKey;
 use url::Url;
 
 use super::term::Term;
 use super::user::{
-    DeleteError, Deleted, Deletion, NotReady, Request, Source, TurnOn, TurnOnError, TurnedOn,
+    DeleteError, Deleted, Deletion, NotReady, Request, Source, TakeLead, TakeLeadError, TakenOver,
+    TurnOn, TurnOnError, TurnedOn,
 };
 use super::{Gate, Notice, Parts, Timings};
 use crate::clock::Clock;
@@ -301,21 +303,58 @@ impl Runner {
                 answer,
             })
         };
+        match self.ask_in_time(user, request).await {
+            Ok(Some(answer)) => answer,
+            Ok(None) => Err(DeleteError::GoesOn),
+            Err(why) => Err(DeleteError::NotReady(why)),
+        }
+    }
+
+    /// "Done" when the position of the lead has changed without an order: copying
+    /// goes on from what the lead holds now. `seen` is what the user was told that
+    /// it holds (`Alert::lead_holds`). When it holds something else by now, nothing
+    /// changes and the answer has the new number.
+    pub async fn take_lead_position(
+        &self,
+        user: &str,
+        setup_id: &str,
+        key: &PositionKey,
+        seen: i64,
+    ) -> Result<TakenOver, TakeLeadError> {
+        let request = |answer| {
+            Request::TakeLead(TakeLead {
+                setup_id: setup_id.to_string(),
+                key: key.clone(),
+                seen,
+                answer,
+            })
+        };
+        match self.ask_in_time(user, request).await {
+            Ok(Some(answer)) => answer,
+            Ok(None) => Err(TakeLeadError::GoesOn),
+            Err(why) => Err(TakeLeadError::NotReady(why)),
+        }
+    }
+
+    /// Like `ask`, but no longer than a request may wait. None after that: then it
+    /// goes on without the caller.
+    async fn ask_in_time<T: Send + 'static>(
+        &self,
+        user: &str,
+        request: impl FnOnce(oneshot::Sender<T>) -> Request,
+    ) -> Result<Option<T>, NotReady> {
         let (answer, answered) = oneshot::channel();
-        let (task, request) = (self.task_of(user), request(answer));
-        let task = task.map_err(DeleteError::NotReady)?;
+        let (task, request) = (self.task_of(user)?, request(answer));
         // Until it takes too long, a caller that goes away takes its request along.
         let mut asked = Box::pin(async move {
             task.send(request).await.ok()?;
             answered.await.ok()
         });
         tokio::select! {
-            answer = &mut asked => {
-                answer.unwrap_or_else(|| Err(DeleteError::NotReady(self.not_in_charge())))
-            }
+            answer = &mut asked => answer.map(Some).ok_or_else(|| self.not_in_charge()),
             () = self.waited_long() => {
                 tokio::spawn(asked);
-                Err(DeleteError::GoesOn)
+                Ok(None)
             }
         }
     }

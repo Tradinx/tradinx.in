@@ -18,6 +18,7 @@ fn exit_needed(text: &str, setup_id: &str) -> Alert {
         text: text.into(),
         units: None,
         is_sold: false,
+        lead_holds: None,
         cause: None,
         unsaved: Vec::new(),
     }

@@ -333,6 +333,7 @@ async fn users_with_something_open_are_known_without_a_setup() {
         text: "x".to_string(),
         units: None,
         is_sold: false,
+        lead_holds: None,
         cause: None,
         unsaved: Vec::new(),
     };

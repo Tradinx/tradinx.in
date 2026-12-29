@@ -37,6 +37,7 @@ fn of_the_user(kind: AlertKind, text: String) -> Alert {
         text,
         units: None,
         is_sold: false,
+        lead_holds: None,
         cause: None,
         unsaved: Vec::new(),
     }
@@ -291,6 +292,7 @@ pub fn position_changed(setup: &Setup, book: &Book, differs: &LeadDiffers) -> Al
         setup_id: Some(setup.id.clone()),
         account: Some(lead.clone()),
         key: Some(key.clone()),
+        lead_holds: Some(differs.held),
         ..of_the_user(AlertKind::PositionChanged, text)
     }
 }

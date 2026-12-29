@@ -71,6 +71,9 @@ pub struct Timings {
     /// How long turning a setup on waits until the lead's orders and positions
     /// are of the same moment. Whoever deletes one waits no longer either.
     pub turn_on: Duration,
+    /// The same for "Done" when the lead's position has changed. Somebody waits
+    /// for that in front of a screen.
+    pub take_lead: Duration,
     /// How long a stop waits for requests that have begun.
     pub stop: Duration,
 }
@@ -93,6 +96,7 @@ impl Default for Timings {
             accounts_soon: Duration::from_secs(5),
             feed_lost: Duration::from_secs(120),
             turn_on: Duration::from_secs(120),
+            take_lead: Duration::from_secs(30),
             stop: Duration::from_secs(20),
         }
     }

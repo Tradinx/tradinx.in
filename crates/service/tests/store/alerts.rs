@@ -18,6 +18,7 @@ fn alert(kind: AlertKind) -> Alert {
         text: "The first text.".into(),
         units: None,
         is_sold: false,
+        lead_holds: None,
         cause: None,
         unsaved: Vec::new(),
     }
