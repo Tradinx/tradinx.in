@@ -238,3 +238,27 @@ async fn copies_can_be_followed() {
     let done = site.run(&["setup", "off", "S1"]).await;
     assert_eq!(done.code, Some(1));
 }
+
+/// The service looks for a new login once a second. Whoever is faster must not be
+/// told to log in again.
+#[tokio::test]
+async fn a_setup_can_be_turned_on_right_after_the_next_login() {
+    let site = Site::new("prog_again").await;
+    add_accounts(&site, Some("paper"));
+    let service = site.started().await;
+    turned_on(&site).await;
+    access_removed(&site, || service.log()).await;
+    let refused = site.run(&["setup", "on", "S1"]).await;
+    assert!(
+        refused.output.contains("Log in with Cirrus again"),
+        "{}",
+        refused.output
+    );
+
+    site.log_in().await;
+    worked(&site, &["setup", "on", "S1"]).await;
+
+    let shown = worked(&site, &["setups"]).await.output;
+    assert!(shown.contains("Setup S1: on"), "{shown}");
+    assert_eq!(service.stop().await, Some(0));
+}

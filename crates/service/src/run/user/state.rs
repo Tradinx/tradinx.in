@@ -239,7 +239,7 @@ impl UserLoop {
     async fn on_request(&mut self, request: Request) -> Result<(), StoreError> {
         match request {
             Request::TurnOn(request) => {
-                self.on_turn_on(request);
+                self.on_turn_on(request).await;
                 Ok(())
             }
             Request::Delete(request) => self.on_deletion(request).await,

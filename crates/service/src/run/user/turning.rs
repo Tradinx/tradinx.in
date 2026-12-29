@@ -122,7 +122,9 @@ impl From<StoreError> for Not {
 }
 
 impl UserLoop {
-    pub(super) fn on_turn_on(&mut self, request: TurnOn) {
+    pub(super) async fn on_turn_on(&mut self, request: TurnOn) {
+        // The user may have logged in since the last look.
+        self.look_for_a_login().await;
         if self.is_out {
             // Nobody waits for the answer any more when this fails.
             let _ = request.answer.send(Err(TurnOnError::AccessRemoved));
