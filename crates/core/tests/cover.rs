@@ -236,6 +236,18 @@ fn one_that_nobody_knows_is_waited_for() {
     }
 }
 
+/// The setup was turned off and on.
+#[test]
+fn a_new_book_knows_what_was_missed_in_the_old_one() {
+    let on_its_way = step(&lead_holds(0), &one_to_one(), &option("A", "HIGH", Buy, 10));
+    let sold = option("B", "CALL", Sell, 10);
+    for old in [refused(), on_its_way.book.clone()] {
+        assert_eq!(cover(&lead_holds(0).after(&old), &sold), Cover::Missing);
+    }
+    let nothing = lead_holds(0).after(&settle_all(&on_its_way));
+    assert_eq!(cover(&nothing, &sold), Cover::Enough);
+}
+
 /// All of it has filled, and only the order is not known to be over yet.
 #[test]
 fn nothing_waits_for_an_order_that_has_nothing_left_to_fill() {
@@ -244,4 +256,5 @@ fn nothing_waits_for_an_order_that_has_nothing_left_to_fill() {
     assert_eq!(filled.waiting.len(), 1);
     let sold = option("B", "CALL", Sell, 10);
     assert_eq!(cover(&filled, &sold), Cover::Enough);
+    assert_eq!(cover(&lead_holds(0).after(&filled), &sold), Cover::Enough);
 }

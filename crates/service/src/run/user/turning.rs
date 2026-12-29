@@ -122,7 +122,11 @@ impl UserLoop {
             return Err(Not::Yet(NotReady::OrdersNotRead));
         }
         let nets: Vec<_> = nets.into_iter().collect();
-        let book = Book::begin(&setup.id, &orders, &nets);
+        let begun = Book::begin(&setup.id, &orders, &nets);
+        let book = match &old {
+            Some(old) => begun.after(old),
+            None => begun,
+        };
         let version = old.map(|book| book.version);
         self.end_book(&setup).await?;
         self.ctx.create_book(&setup, version, &book).await?;

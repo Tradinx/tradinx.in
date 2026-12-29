@@ -205,6 +205,22 @@ impl Book {
         }
     }
 
+    /// The new book of a setup, with what its followers had missed in `old`. Units
+    /// that were still on their way then are in no book any more.
+    pub fn after(&self, old: &Book) -> Book {
+        let waiting = old.waiting.iter().filter(|row| row.units > 0);
+        let coming = waiting.filter_map(|row| Some((row, row.cover_day?)));
+        let missed = old.missed_cover.iter().cloned();
+        let all = missed.chain(coming.map(|(row, day)| MissedCover {
+            account: row.account.clone(),
+            instrument: row.key.instrument.clone(),
+            day,
+        }));
+        all.fold(self.clone(), |book, row| {
+            book.with_missed_cover(&row.account, &row.instrument, row.day)
+        })
+    }
+
     /// The same when this entry ends with units that have not filled.
     pub(crate) fn with_cover_ended(&self, copy_id: &str) -> Book {
         let mut waiting = self.waiting.iter();
