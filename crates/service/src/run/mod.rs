@@ -1,6 +1,7 @@
 //! Copying: what is done with the live feed.
 
 mod again;
+mod broken;
 mod changes;
 mod ctx;
 pub mod entries;

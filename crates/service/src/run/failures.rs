@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 
+use super::broken::why;
 use super::user::copying_stopped;
 use super::Ctx;
 
@@ -67,6 +68,9 @@ pub async fn has_failed(ctx: &Ctx) {
         }
     });
     if let Err(error) = tell.await {
-        tracing::error!(%error, "the user was not told that copying has stopped");
+        tracing::error!(
+            why = why(&error),
+            "the user was not told that copying has stopped"
+        );
     }
 }

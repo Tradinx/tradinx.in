@@ -12,6 +12,7 @@ use tradinx_cirrus::{open_feed_heard, AccountView, FeedEvent, FeedTimings, Order
 use tradinx_core::{AccountId, InstrumentId, PositionKey};
 use url::Url;
 
+use super::super::broken::why;
 use super::super::entries::forget_all_positions;
 use super::super::{Ctx, UserTokens};
 use super::accounts::Away;
@@ -241,7 +242,10 @@ impl UserLoop {
             let over = match tokio::spawn(work).await {
                 Ok(over) => over,
                 Err(error) => {
-                    tracing::error!(%error, "work beside the loop of a user broke off");
+                    tracing::error!(
+                        why = why(&error),
+                        "work beside the loop of a user broke off"
+                    );
                     clock.pause(BROKEN_WAIT).await;
                     broken
                 }

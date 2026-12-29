@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::again::Restarts;
+use super::broken::why;
 use super::failures::{has_failed, Failures};
 use super::user::{Request, Source, UserLoop};
 use super::{Ctx, Parts};
@@ -87,7 +88,9 @@ impl Term {
             match ended {
                 Ok(Ok(())) => tracing::error!("the task of a user has ended"),
                 Ok(Err(error)) => tracing::error!(%error, "the task of a user has failed"),
-                Err(error) => tracing::error!(%error, "the task of a user broke off"),
+                Err(error) => {
+                    tracing::error!(why = why(&error), "the task of a user broke off");
+                }
             }
             let (sender, next) = mpsc::channel(REQUESTS);
             self.users().insert(user.to_string(), sender);
