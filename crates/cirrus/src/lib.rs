@@ -3,6 +3,7 @@
 //! It never retries and never makes an idempotency key: the caller decides
 //! when an order may be sent again.
 
+mod budget;
 mod error;
 mod number;
 mod oauth;
@@ -12,6 +13,7 @@ mod stream;
 mod transport;
 pub mod wire;
 
+pub use budget::{Budget, Held, Need, Pass};
 pub use error::{CirrusError, LOGIN_NEEDED, NO_SESSION, RETRYABLE, RETRYABLE_SLICES};
 pub use oauth::{LoginRequest, OAuth, OAuthError, TokenPair, OUR_FAULT};
 pub use rest::Cirrus;

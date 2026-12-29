@@ -16,7 +16,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use tokio::sync::watch;
 use tokio::time::{timeout_at, Instant};
-use tradinx_cirrus::{OAuth, TokenPair};
+use tradinx_cirrus::{Budget, OAuth, TokenPair};
 use tradinx_core::Secret;
 
 use crate::clock::Clock;
@@ -187,6 +187,11 @@ impl Tokens {
         let (shared, user) = (self.shared.clone(), user.to_string());
         tokio::spawn(refresh::run(shared, user, refused.cloned(), tell));
         running
+    }
+
+    /// What all calls of this service to Cirrus have in common.
+    pub fn budget(&self) -> &Budget {
+        self.shared.oauth.budget()
     }
 
     /// To hold from before a code is exchanged until its tokens are saved.

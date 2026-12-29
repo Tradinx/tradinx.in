@@ -1,14 +1,16 @@
-//! How often one address may start a login. Each start writes a row before
-//! anybody is known.
+//! How often one address may start a login, and bring back a code that Cirrus
+//! refuses. Each start writes a row before anybody is known, and each refused code
+//! counts against all users of this service.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use axum::http::{HeaderMap, HeaderName};
 use chrono::{DateTime, Utc};
 
-const STARTS_A_MINUTE: u32 = 20;
+pub const STARTS_A_MINUTE: u32 = 20;
+pub const REFUSED_CODES_A_MINUTE: u32 = 3;
 /// Keeps the memory small when somebody has very many addresses. Until the next
 /// minute no more addresses are let in, but the known ones are.
 const MOST_ADDRESSES: usize = 10_000;
@@ -19,34 +21,55 @@ pub const WAIT_SECONDS: &str = "60";
 #[derive(Default)]
 struct Counts {
     minute: i64,
-    starts: HashMap<IpAddr, u32>,
+    of: HashMap<IpAddr, u32>,
 }
 
 /// Counts in memory, minute by minute, so it never grows for long.
-#[derive(Default)]
-pub struct StartLimit {
+pub struct Limit {
+    a_minute: u32,
     counts: Mutex<Counts>,
 }
 
-impl StartLimit {
-    /// Counts a start and says whether it is allowed.
-    pub fn allows(&self, address: IpAddr, now: DateTime<Utc>) -> bool {
+impl Limit {
+    pub fn new(a_minute: u32) -> Self {
+        Limit {
+            a_minute,
+            counts: Mutex::default(),
+        }
+    }
+
+    /// Those of this minute.
+    fn counts(&self, now: DateTime<Utc>) -> MutexGuard<'_, Counts> {
         let minute = now.timestamp().div_euclid(MINUTE);
         let counts = self.counts.lock();
         let mut counts = counts.unwrap_or_else(PoisonError::into_inner);
         if counts.minute != minute {
             *counts = Counts {
                 minute,
-                starts: HashMap::new(),
+                of: HashMap::new(),
             };
         }
-        let is_known = counts.starts.contains_key(&address);
-        if !is_known && counts.starts.len() >= MOST_ADDRESSES {
+        counts
+    }
+
+    /// Says whether one more is allowed, and counts it if so.
+    pub fn allows(&self, address: IpAddr, now: DateTime<Utc>) -> bool {
+        let mut counts = self.counts(now);
+        let is_known = counts.of.contains_key(&address);
+        if !is_known && counts.of.len() >= MOST_ADDRESSES {
             return false;
         }
-        let starts = counts.starts.entry(address).or_insert(0);
-        *starts = starts.saturating_add(1);
-        *starts <= STARTS_A_MINUTE
+        let count = counts.of.entry(address).or_insert(0);
+        let is_allowed = *count < self.a_minute;
+        *count += u32::from(is_allowed);
+        is_allowed
+    }
+
+    /// One that was allowed does not count after all.
+    pub fn take_back(&self, address: IpAddr, now: DateTime<Utc>) {
+        if let Some(count) = self.counts(now).of.get_mut(&address) {
+            *count = count.saturating_sub(1);
+        }
     }
 }
 
@@ -156,7 +179,7 @@ mod tests {
 
     #[test]
     fn very_many_addresses_do_not_fill_the_memory() {
-        let limit = StartLimit::default();
+        let limit = Limit::new(STARTS_A_MINUTE);
         let now = DateTime::UNIX_EPOCH;
         let address = |n: usize| IpAddr::V4(u32::try_from(n).unwrap().into());
         for n in 0..MOST_ADDRESSES {
@@ -165,7 +188,7 @@ mod tests {
 
         assert!(!limit.allows(address(MOST_ADDRESSES), now));
         assert!(limit.allows(address(0), now), "a known one goes on");
-        assert_eq!(limit.counts.lock().unwrap().starts.len(), MOST_ADDRESSES);
+        assert_eq!(limit.counts.lock().unwrap().of.len(), MOST_ADDRESSES);
 
         let next = now + chrono::TimeDelta::minutes(1);
         assert!(limit.allows(address(MOST_ADDRESSES), next));

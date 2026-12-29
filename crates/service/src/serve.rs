@@ -12,7 +12,7 @@ use std::{fmt, io};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
-use tradinx_cirrus::{http_client, Cirrus, FeedTimings, OAuth, Timeouts};
+use tradinx_cirrus::{http_client, Budget, Cirrus, FeedTimings, OAuth, Timeouts};
 
 use crate::clock::Clock;
 use crate::config::Config;
@@ -145,7 +145,9 @@ impl Service {
         let sealer = Sealer::from_hex(config.token_key.expose()).map_err(|_| ServeError::Key)?;
         let sealer = Arc::new(sealer);
         let http = http_client(timeouts).map_err(|_| ServeError::Https)?;
-        let cirrus = Cirrus::new(config.cirrus_api.clone(), http);
+        let (timings, feed_timings) = (Timings::default(), FeedTimings::default());
+        let budget = Budget::new(timings.login_wait.min(feed_timings.login_wait));
+        let cirrus = Cirrus::new(config.cirrus_api.clone(), http).with_budget(budget.clone());
         let (id, secret) = (&config.cirrus_client_id, &config.cirrus_client_secret);
         let oauth = OAuth::new(
             config.cirrus_api.clone(),
@@ -153,7 +155,8 @@ impl Service {
             secret.clone(),
             timeouts,
         );
-        let oauth = Arc::new(oauth.map_err(|_| ServeError::Https)?);
+        let oauth = oauth.map_err(|_| ServeError::Https)?.with_budget(budget);
+        let oauth = Arc::new(oauth);
         let tokens = Tokens::new(store.clone(), sealer.clone(), oauth.clone(), clock.clone());
         let login = Login::new(LoginParts {
             public_url: config.public_url.clone(),
@@ -173,11 +176,11 @@ impl Service {
             store,
             cirrus,
             feed_url: config.cirrus_api.clone(),
-            feed_timings: FeedTimings::default(),
+            feed_timings,
             tokens,
             clock,
             own_app: id.clone(),
-            timings: Timings::default(),
+            timings,
             paper_only: config.paper_only,
             recorder,
             notices,

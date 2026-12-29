@@ -17,6 +17,8 @@ use crate::stream::Streams;
 
 /// How long an answer is remembered under its key.
 const KEY_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// So many refused calls of one address in a minute, and Cirrus takes none any more.
+const MOST_REFUSED: usize = 30;
 
 pub struct Key {
     pub fingerprint: String,
@@ -69,6 +71,11 @@ pub struct World {
     /// The time of day, when the test has its own.
     pub clock: Option<Box<dyn Fn() -> DateTime<Utc> + Send>>,
     pub streams: Streams,
+    /// How many calls were refused because of their login.
+    pub refused_calls: usize,
+    /// True when Cirrus stops after too many of them. For a test the minute never
+    /// ends.
+    pub counts_refused_calls: bool,
     sequence: u64,
 }
 
@@ -115,6 +122,10 @@ impl World {
             ..instrument
         };
         self.instruments.insert(instrument.id.clone(), instrument);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.counts_refused_calls && self.refused_calls >= MOST_REFUSED
     }
 
     pub fn user_of(&self, token: &str) -> Option<&String> {

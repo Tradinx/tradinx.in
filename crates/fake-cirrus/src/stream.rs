@@ -193,8 +193,12 @@ impl World {
         self.streams.told.insert(name.into(), now.into()).as_deref() != Some(now)
     }
 
-    /// Ends the streams whose token does not work any more.
+    /// Ends the streams whose token does not work any more. Cirrus looks at each
+    /// from time to time, unless it takes no calls.
     pub fn end_refused_streams(&mut self) {
+        if self.is_stopped() {
+            return;
+        }
         let tokens: Vec<_> = self.streams.open.iter().map(|open| &open.token).collect();
         let refused = tokens
             .into_iter()
@@ -204,6 +208,9 @@ impl World {
             |open| refused.contains(&open.token),
             || Out::Close(CLOSE_NO_ACCESS),
         );
+        self.refused_calls += refused.len();
+        let open = &mut self.streams.open;
+        open.retain(|open| !refused.contains(&open.token));
     }
 
     /// Everything that a new stream, or a `resync`, gets. What is between the

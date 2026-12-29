@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use tokio::sync::watch;
-use tradinx_cirrus::{OAuthError, TokenPair};
+use tradinx_cirrus::{Need, OAuthError, Pass, TokenPair};
 use tradinx_core::Secret;
 
 use super::memory::{Claim, Verdict};
@@ -52,6 +52,12 @@ struct Progress {
     series: Option<DateTime<Utc>>,
     /// While it is held, no login can get new tokens.
     turn: Option<Turn>,
+}
+
+/// What a try needs besides the refresh token.
+struct Leave {
+    claim: Claim,
+    pass: Pass,
 }
 
 /// An answer, and what was saved when it was asked for.
@@ -159,18 +165,28 @@ impl Refresh<'_> {
                 progress.turn = Some(self.shared.turns.late_try().await);
                 Ok(None)
             }
-            Step::Try(this) => {
-                let steady = self.shared.clock.steady();
-                match self.shared.keys.may_try(steady, !this.is_first) {
-                    Some(claim) => {
-                        self.try_once(progress, connection, &refresh, &this, claim)
-                            .await
-                    }
-                    None if this.is_urgent => Ok(Some(Err(TokenError::Unavailable))),
-                    None => Ok(Some(Ok(access))),
+            Step::Try(this) => match self.leave(&this).await {
+                Some(leave) => {
+                    let tried = self.try_once(progress, connection, &refresh, &this, leave);
+                    tried.await
                 }
-            }
+                None if this.is_urgent => Ok(Some(Err(TokenError::Unavailable))),
+                None => Ok(Some(Ok(access))),
+            },
         }
+    }
+
+    /// None when Cirrus may not be asked now. A second try always may be: when it
+    /// comes too late, the access is lost.
+    async fn leave(&self, this: &Try) -> Option<Leave> {
+        let need = match this.is_first {
+            true => Need::Renewal,
+            false => Need::Exit,
+        };
+        let pass = self.shared.oauth.budget().begin(need, None).await.ok()?;
+        let steady = self.shared.clock.steady();
+        let claim = self.shared.keys.may_try(steady, !this.is_first)?;
+        Some(Leave { claim, pass })
     }
 
     async fn try_once(
@@ -179,12 +195,18 @@ impl Refresh<'_> {
         connection: &Connection,
         refresh: &Secret,
         this: &Try,
-        claim: Claim,
+        leave: Leave,
     ) -> Result<Option<Outcome>, StoreError> {
         let before = progress.series.replace(this.first_try_at);
         let answer = self.ask(connection, refresh, this).await;
         progress.turn = None;
         let (keys, steady) = (&self.shared.keys, self.shared.clock.steady());
+        let Leave { claim, mut pass } = leave;
+        let result = answer.as_ref().ok().and_then(Option::as_ref);
+        let error = result.and_then(|answer| answer.result.as_ref().err());
+        if error.is_some_and(OAuthError::is_counted) {
+            pass.refused();
+        }
         match &answer {
             Ok(Some(answer)) => keys.tried(steady, verdict(&answer.result)),
             Ok(None) | Err(_) => keys.not_tried(steady, claim),

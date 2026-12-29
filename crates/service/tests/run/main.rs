@@ -27,6 +27,7 @@ mod last_day;
 mod lead_position;
 mod lease;
 mod logs;
+mod many_ended;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;

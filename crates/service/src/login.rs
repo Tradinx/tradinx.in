@@ -8,13 +8,14 @@ mod limit;
 mod next;
 mod routes;
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderName};
 use axum::Router;
 use chrono::TimeDelta;
-use tradinx_cirrus::{Cirrus, CirrusError, LoginRequest, OAuth, OAuthError, TokenPair};
+use tradinx_cirrus::{Cirrus, CirrusError, LoginRequest, Need, OAuth, OAuthError, TokenPair};
 use tradinx_core::Secret;
 use url::{Host, Url};
 
@@ -24,7 +25,7 @@ use crate::random::{hash, new_secret};
 use crate::store::{LoginRow, Store, StoreError};
 use crate::tokens::Tokens;
 use cookies::Cookie;
-use limit::StartLimit;
+use limit::{Limit, REFUSED_CODES_A_MINUTE, STARTS_A_MINUTE};
 
 /// `offline_access` is not needed: every login gets a refresh token.
 const SCOPES: &str = "read orders triggers";
@@ -57,7 +58,8 @@ struct Shared {
     callback: Url,
     login_cookie: Cookie,
     session_cookie: Cookie,
-    starts: StartLimit,
+    starts: Limit,
+    refused_codes: Limit,
 }
 
 /// All copies share their state.
@@ -103,7 +105,8 @@ impl Login {
                 callback,
                 login_cookie: Cookie::new("tradinx_login", LOGIN_LASTS, is_secure),
                 session_cookie: Cookie::new("tradinx_session", SESSION_LASTS, is_secure),
-                starts: StartLimit::default(),
+                starts: Limit::new(STARTS_A_MINUTE),
+                refused_codes: Limit::new(REFUSED_CODES_A_MINUTE),
                 parts,
             }),
         }
@@ -159,7 +162,12 @@ impl Login {
         Ok(Started { page, browser })
     }
 
-    async fn finish(&self, answer: Answer, browser: &str) -> Result<Finished, LoginError> {
+    async fn finish(
+        &self,
+        answer: Answer,
+        browser: &str,
+        address: IpAddr,
+    ) -> Result<Finished, LoginError> {
         let parts = &self.shared.parts;
         let (state_hash, browser_hash) = (hash(answer.state.expose()), hash(browser));
         let now = parts.clock.now();
@@ -168,7 +176,7 @@ impl Login {
         let login = login.ok_or(LoginError::Failed("no such login in this browser"))?;
         let code = answer.result?;
         let verifier = parts.sealer.open(&login.verifier, &state_hash)?;
-        let user = self.connect(&code, &verifier).await?;
+        let user = self.connect(&code, &verifier, address).await?;
         let session = new_secret();
         let session_hash = hash(session.expose());
         let until = parts.clock.now() + SESSION_LASTS;
@@ -181,15 +189,18 @@ impl Login {
     }
 
     /// Turns the code into saved tokens and says whose they are.
-    async fn connect(&self, code: &Secret, verifier: &Secret) -> Result<String, LoginError> {
+    async fn connect(
+        &self,
+        code: &Secret,
+        verifier: &Secret,
+        address: IpAddr,
+    ) -> Result<String, LoginError> {
         let parts = &self.shared.parts;
         // Until the tokens are saved nobody may repeat an old refresh token of
         // this user: that would end the new connection too.
         let _turn = parts.tokens.login_turn().await;
         let asked_at = parts.clock.now();
-        let callback = &self.shared.callback;
-        let pair = parts.oauth.exchange(code, callback, verifier, ANSWER_LIMIT);
-        let pair = pair.await?;
+        let pair = self.exchange(code, verifier, address).await?;
         if !has_needed_scopes(&pair) {
             return Err(LoginError::Refused("a needed scope is missing"));
         }
@@ -204,6 +215,39 @@ impl Login {
         // A setting for who may log in belongs here, before anything is saved.
         parts.tokens.save(&user, &pair, asked_at).await?;
         Ok(user)
+    }
+}
+
+impl Login {
+    /// Anybody can come back with a made-up code. Cirrus counts those that it
+    /// refuses, and after too many it answers nobody here any more, so only few of
+    /// them are sent.
+    async fn exchange(
+        &self,
+        code: &Secret,
+        verifier: &Secret,
+        address: IpAddr,
+    ) -> Result<TokenPair, LoginError> {
+        const TOO_MANY: LoginError = LoginError::Failed("too many refused codes");
+        let Shared {
+            parts,
+            callback,
+            refused_codes,
+            ..
+        } = &*self.shared;
+        // One under way counts as refused, or many at once would all be sent.
+        if !refused_codes.allows(address, parts.clock.now()) {
+            return Err(TOO_MANY);
+        }
+        let pass = parts.oauth.budget().begin(Need::Login, None).await;
+        let mut pass = pass.map_err(|_| TOO_MANY)?;
+        let pair = parts.oauth.exchange(code, callback, verifier, ANSWER_LIMIT);
+        let pair = pair.await;
+        match &pair {
+            Err(error) if error.is_counted() => pass.refused(),
+            _ => refused_codes.take_back(address, parts.clock.now()),
+        }
+        Ok(pair?)
     }
 }
 

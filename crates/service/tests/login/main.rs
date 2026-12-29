@@ -8,6 +8,8 @@ mod keys;
 mod late;
 mod life;
 mod logs;
+mod made_up;
+mod many_ended;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]
 mod mongo;

@@ -20,6 +20,7 @@ use tradinx_fake_cirrus::{Behaviour, FakeAccount, FakeCirrus};
 /// Far longer than anything here takes.
 const LONGEST: Duration = Duration::from_secs(10);
 const NEW_TOKEN: &str = "token-a2";
+const THIRD_TOKEN: &str = "token-a3";
 const SECOND: Duration = Duration::from_millis(20);
 
 /// One second is 20 ms here, and the silence is short in its own way.
@@ -546,38 +547,33 @@ async fn a_new_token_that_is_refused_does_not_end_the_feed() {
     assert!(opened[3] - opened[2] >= 3 * SECOND);
 }
 
+/// A token that was refused two times is not sent any more, so until then there is
+/// nothing to log in with.
 #[tokio::test]
 async fn another_token_is_asked_for_once_a_minute_at_most() {
     let fake = fake().await;
-    refuse_logins(&fake, 7);
-    let tokens = Tokens::that_renew_with(&[Ok(NEW_TOKEN)]);
+    refuse_logins(&fake, 4);
+    fake.add_token(USER, THIRD_TOKEN);
+    let tokens = Tokens::that_renew_with(&[Ok(NEW_TOKEN), Ok(THIRD_TOKEN)]);
     let seldom = FeedTimings {
-        renew_every: LONGEST,
+        renew_every: 30 * SECOND,
         ..timings()
     };
+
     let mut feed = open(&fake, &tokens, seldom);
     feed.ready().await;
-    assert_eq!(tokens.renewed(), [TOKEN]);
-    let opened = fake.streams_opened_at();
-    let waits: Vec<_> = opened.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    // After the new one: once more, and then the usual waits.
-    for (wait, seconds) in waits[2..].iter().zip([3, 1, 2, 4, 8]) {
-        assert!(*wait >= seconds * SECOND, "{waits:?}");
-    }
 
-    let fake = common::fake().await;
-    refuse_logins(&fake, 5);
-    let tokens = Tokens::that_renew_with(&[Ok(NEW_TOKEN), Ok(TOKEN)]);
-    let mut feed = open(&fake, &tokens, timings());
-    feed.ready().await;
     assert_eq!(tokens.renewed(), [TOKEN, NEW_TOKEN]);
+    assert_eq!(with_new_token(&fake), [false, false, true, true, false]);
+    let opened = fake.streams_opened_at();
+    assert!(opened[4] - opened[2] >= 30 * SECOND);
 }
 
 /// The service could not reach Cirrus, so nothing was renewed.
 #[tokio::test]
 async fn a_renewal_that_failed_is_tried_again_after_the_usual_wait() {
     let fake = fake().await;
-    refuse_logins(&fake, 3);
+    refuse_logins(&fake, 2);
     let failed = Err(NoToken::Unavailable);
     let tokens = Tokens::that_renew_with(&[failed, Ok(NEW_TOKEN)]);
     let seldom = FeedTimings {
@@ -587,7 +583,7 @@ async fn a_renewal_that_failed_is_tried_again_after_the_usual_wait() {
     let mut feed = open(&fake, &tokens, seldom);
     feed.ready().await;
     assert_eq!(tokens.renewed(), [TOKEN, TOKEN]);
-    assert_eq!(with_new_token(&fake), [false, false, false, true]);
+    assert_eq!(with_new_token(&fake), [false, false, true]);
 }
 
 #[tokio::test]

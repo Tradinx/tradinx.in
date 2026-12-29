@@ -1,8 +1,8 @@
 //! The three routes: what they read from a request and what they answer.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
-use axum::extract::{ConnectInfo, RawQuery, Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -58,12 +58,16 @@ fn field(query: Option<&str>, name: &str) -> Option<String> {
     found.map(|(_, value)| value.into_owned())
 }
 
-async fn start(State(login): State<Login>, request: Request) -> Response {
+/// Whom a request counts for.
+fn address(login: &Login, request: &Request) -> IpAddr {
     let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
-    let parts = &login.shared.parts;
-    let header = parts.client_ip_header.as_ref();
-    let address = address_of(peer.map(|peer| peer.0), request.headers(), header);
-    let now = parts.clock.now();
+    let header = login.shared.parts.client_ip_header.as_ref();
+    address_of(peer.map(|peer| peer.0), request.headers(), header)
+}
+
+async fn start(State(login): State<Login>, request: Request) -> Response {
+    let address = address(&login, &request);
+    let now = login.shared.parts.clock.now();
     if !login.shared.starts.allows(address, now) {
         let wait = (header::RETRY_AFTER, WAIT_SECONDS.to_string());
         return answer(StatusCode::TOO_MANY_REQUESTS, vec![wait]);
@@ -94,19 +98,16 @@ fn read_answer(query: Option<&str>) -> Option<Answer> {
     })
 }
 
-async fn callback(
-    State(login): State<Login>,
-    headers: HeaderMap,
-    RawQuery(query): RawQuery,
-) -> Response {
-    let browser = login.shared.login_cookie.read(&headers);
-    let (Some(answer), Some(browser)) = (read_answer(query.as_deref()), browser) else {
+async fn callback(State(login): State<Login>, request: Request) -> Response {
+    let address = address(&login, &request);
+    let browser = login.shared.login_cookie.read(request.headers());
+    let (Some(answer), Some(browser)) = (read_answer(request.uri().query()), browser) else {
         return go_back(&login, &LoginError::Failed("no state or no cookie"));
     };
     // A task of its own: a browser that goes away must not stop it between the
     // code and the saved tokens.
     let (own, browser) = (login.clone(), browser.to_string());
-    let finish = tokio::spawn(async move { own.finish(answer, &browser).await });
+    let finish = tokio::spawn(async move { own.finish(answer, &browser, address).await });
     let finished = finish.await;
     match finished.unwrap_or(Err(LoginError::Failed("it was cut off"))) {
         Ok(finished) => {

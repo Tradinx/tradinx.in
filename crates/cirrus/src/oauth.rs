@@ -13,6 +13,7 @@ use tokio::sync::OnceCell;
 use tradinx_core::Secret;
 use url::{form_urlencoded, Url};
 
+use crate::budget::Budget;
 use crate::error::CirrusError;
 use crate::transport::{
     client_builder, is_safe, read_body, transport_error, wait_seconds, Timeouts,
@@ -52,6 +53,16 @@ pub enum OAuthError {
     /// No usable answer: the code or the refresh token may be used up.
     #[error("no answer: {0}")]
     NoAnswer(String),
+}
+
+impl OAuthError {
+    /// Cirrus counts this as a refused call, see `Budget`.
+    pub fn is_counted(&self) -> bool {
+        matches!(
+            self,
+            OAuthError::Ended | OAuthError::OurFault("invalid_client")
+        )
+    }
 }
 
 impl From<CirrusError> for OAuthError {
@@ -96,6 +107,7 @@ pub struct OAuth {
     client_secret: Secret,
     http: reqwest::Client,
     addresses: OnceCell<Addresses>,
+    budget: Budget,
 }
 
 impl OAuth {
@@ -115,7 +127,18 @@ impl OAuth {
             client_secret,
             http,
             addresses: OnceCell::new(),
+            budget: Budget::default(),
         })
+    }
+
+    pub fn with_budget(self, budget: Budget) -> Self {
+        OAuth { budget, ..self }
+    }
+
+    /// To be asked before `exchange` and `refresh`. They do not ask themselves:
+    /// the second try of a refresh must always go, or the access is lost.
+    pub fn budget(&self) -> &Budget {
+        &self.budget
     }
 
     /// Asks for the login and token addresses, once. Every error is `NotSent`,

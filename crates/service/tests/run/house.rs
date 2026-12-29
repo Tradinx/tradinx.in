@@ -260,9 +260,11 @@ impl House {
             let clock = db.clock.clone();
             let store = db.connect_again().await.with_clock(move || clock.now());
             let clock = time.still();
+            let tokens = tokens(store.clone(), url.clone(), clock.clone());
+            let cirrus = Cirrus::new(url.clone(), http_client(timeouts()).unwrap());
             Runner::new(RunnerParts {
-                tokens: tokens(store.clone(), url.clone(), clock.clone()),
-                cirrus: Cirrus::new(url.clone(), http_client(timeouts()).unwrap()),
+                cirrus: cirrus.with_budget(tokens.budget().clone()),
+                tokens,
                 feed_url: url,
                 feed_timings: feed_timings(),
                 store,
