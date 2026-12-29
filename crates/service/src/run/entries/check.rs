@@ -12,7 +12,7 @@ use tradinx_core::{
 
 use super::super::calendar::known;
 use super::super::hours::{is_open, Market, Purpose};
-use super::super::market::contracts_of;
+use super::super::market::{contracts_now, contracts_of};
 use super::super::special::{Contract, Known};
 use super::super::Ctx;
 use super::save::{is_waiting, Tries};
@@ -129,14 +129,29 @@ impl Checked {
             return Err(SkipReason::MaxLots);
         }
         // One that nobody knows is not sold either.
-        if cover_of(book, copy, &self.contracts, india::day(at)) != Cover::Enough {
-            return Err(SkipReason::CoverMissed);
+        match cover_of(book, copy, &self.contracts, india::day(at)) {
+            Cover::Missing | Cover::Unknown => return Err(SkipReason::CoverMissed),
+            // Whoever sends it has waited for the one that was on its way then.
+            Cover::Enough | Cover::OnItsWay => {}
         }
         check_delay(follower, filled_at, at)
+    }
+
+    /// Whether it is a sold option, and a bought one that belongs to it has not
+    /// ended yet.
+    pub fn waits_for_cover(&self, now: DateTime<Utc>) -> bool {
+        let book = self.book.as_ref();
+        let cover = book.map(|book| cover_of(book, &self.copy, &self.contracts, india::day(now)));
+        cover == Some(Cover::OnItsWay)
     }
 }
 
 async fn contracts_for(ctx: &Ctx, book: &Book, copy: &Copy) -> Contracts {
+    let own = contracts_now(ctx, std::slice::from_ref(&copy.key.instrument));
+    if own.values().any(Option::is_none) {
+        // It is no option, and waits for nothing.
+        return own;
+    }
     let today = india::day(ctx.clock.now());
     let asked = contracts_to_cover(book, &copy.follower, today);
     match copy.side {

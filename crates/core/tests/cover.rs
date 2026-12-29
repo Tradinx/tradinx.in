@@ -103,11 +103,8 @@ fn nothing_changes_when_no_bought_option_was_missed() {
     assert_eq!(found, Cover::Enough);
 
     let bought = step(&lead_holds(0), &setup, &option("A", "HIGH", Buy, 10));
-    // It is on its way, or all of it has filled.
-    for book in [bought.book.clone(), settle_all(&bought)] {
-        let sold = option("B", "CALL", Sell, 20);
-        assert_eq!(cover(&book, &sold), Cover::Enough);
-    }
+    let sold = option("B", "CALL", Sell, 20);
+    assert_eq!(cover(&settle_all(&bought), &sold), Cover::Enough);
     // Nothing is missed when the lead only buys back, or buys something else.
     let short = settle_all(&naked);
     let future = LeadOrder {
@@ -177,8 +174,7 @@ fn it_counts_as_soon_as_the_bought_one_has_ended() {
     let setup = one_to_one();
     let bought = step(&lead_holds(0), &setup, &option("A", "HIGH", Buy, 10));
     let (sold, found) = given(&bought.book, &setup, &option("B", "CALL", Sell, 10));
-    assert_eq!(found, Cover::Enough);
-    assert_eq!(contracts_to_cover(&sold.book, &account("F"), today()), []);
+    assert_eq!(found, Cover::OnItsWay);
 
     let after = on_copy_ended(&sold.book, &bought.copies[0].id);
 
@@ -192,4 +188,60 @@ fn it_counts_as_soon_as_the_bought_one_has_ended() {
         known.remove(&InstrumentId(unknown.into()));
         assert_eq!(look(&known), Cover::Unknown, "{unknown}");
     }
+}
+
+#[test]
+fn a_sold_option_waits_for_a_bought_one_that_is_on_its_way() {
+    let bought = step(&lead_holds(0), &one_to_one(), &option("A", "HIGH", Buy, 10));
+    let sold = |name| cover(&bought.book, &option("B", name, Sell, 10));
+
+    assert_eq!([sold("CALL"), sold("PUT")], [Cover::OnItsWay; 2]);
+    let others = [sold("LATER"), sold("OTHER"), sold("FUTURE")];
+    assert_eq!(others, [Cover::Enough; 3]);
+    // Nor does another follower wait, or one that buys.
+    let setup = setup(&[follower("F", times(dec!(1))), follower("G", times(dec!(1)))]);
+    let both = step(&lead_holds(0), &setup, &option("A", "HIGH", Buy, 10));
+    let filled = settle_part(&both.book, &both.copies[1], 10).0;
+    let next = step(&filled, &setup, &option("B", "CALL", Sell, 10));
+    let looks = next.copies.iter();
+    let looks = looks.map(|copy| cover_of(&next.book, copy, &contracts(), today()));
+    assert_eq!(looks.collect::<Vec<_>>(), [Cover::OnItsWay, Cover::Enough]);
+    let buys = option("B", "CALL", Buy, 10);
+    assert_eq!(cover(&bought.book, &buys), Cover::Enough);
+}
+
+/// It makes no difference then whether the other one fills.
+#[test]
+fn nothing_waits_that_is_covered_already() {
+    let setup = one_to_one();
+    let held = settle_all(&step(&lead_holds(0), &setup, &option("A", "HIGH", Buy, 10)));
+    let more = step(&held, &setup, &option("B", "LOW", Buy, 10)).book;
+    let sold = |units| cover(&more, &option("C", "CALL", Sell, units));
+    assert_eq!([sold(10), sold(11)], [Cover::Enough, Cover::OnItsWay]);
+}
+
+#[test]
+fn one_that_nobody_knows_is_waited_for() {
+    let setup = one_to_one();
+    let bought = step(&lead_holds(0), &setup, &option("A", "HIGH", Buy, 10));
+    let sold = step(&bought.book, &setup, &option("B", "CALL", Sell, 10));
+    let asked = contracts_to_cover(&sold.book, &account("F"), today());
+    let names: Vec<_> = asked.iter().map(|id| id.0.as_str()).collect();
+    assert_eq!(names, ["HIGH", "CALL"]);
+    for unknown in names {
+        let mut known = contracts();
+        known.remove(&InstrumentId(unknown.into()));
+        let look = cover_of(&sold.book, &sold.copies[0], &known, today());
+        assert_eq!(look, Cover::OnItsWay, "{unknown}");
+    }
+}
+
+/// All of it has filled, and only the order is not known to be over yet.
+#[test]
+fn nothing_waits_for_an_order_that_has_nothing_left_to_fill() {
+    let bought = step(&lead_holds(0), &one_to_one(), &option("A", "PUT", Buy, 10));
+    let filled = fill(&bought.book, &bought.copies[0], 10);
+    assert_eq!(filled.waiting.len(), 1);
+    let sold = option("B", "CALL", Sell, 10);
+    assert_eq!(cover(&filled, &sold), Cover::Enough);
 }

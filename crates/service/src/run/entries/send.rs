@@ -11,7 +11,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use futures_util::future::join_all;
+use futures_util::future::{join, join_all};
 use tradinx_core::{Copy, CopyKind, CopyState, Secret};
 
 use super::super::hours::Market;
@@ -72,7 +72,7 @@ async fn send_fill(ctx: &Ctx, fill_id: &str, copies: Vec<&Copy>) -> Vec<Copy> {
 pub(super) struct Sending<'a> {
     pub(super) ctx: &'a Ctx,
     pub(super) fill_id: &'a str,
-    filled_at: Option<DateTime<Utc>>,
+    pub(super) filled_at: Option<DateTime<Utc>>,
     /// The IDs of all entries of the fill, in their fixed order.
     all: Vec<String>,
 }
@@ -99,16 +99,35 @@ impl<'a> Sending<'a> {
         let (prepared, ended) = self
             .prepare(&mut Login::default(), ready, Duration::ZERO)
             .await;
-        let (requests, unsaved) = match prepared {
-            Some(prepared) => self.requests(prepared).await,
-            None => (Vec::new(), Vec::new()),
+        let Some(Prepared { token, ready }) = prepared else {
+            return [others, ended].concat();
+        };
+        let now = self.ctx.clock.now();
+        let (waiting, ready): (Vec<_>, Vec<_>) =
+            ready.into_iter().partition(|one| one.waits_for_cover(now));
+        // The others of the fill do not wait for these.
+        let waiting = self.send_each(copies_of(&waiting));
+        let ready = self.send_ready(Prepared { token, ready });
+        let (sent, waited) = join(ready, waiting).await;
+        [sent, others, ended, waited].concat()
+    }
+
+    async fn send_ready(&self, prepared: Prepared) -> Vec<Copy> {
+        let (requests, unsaved) = match prepared.ready.is_empty() {
+            true => return Vec::new(),
+            false => self.requests(prepared).await,
         };
         let sent = join_all(requests.into_iter().map(|request| self.run(request))).await;
         let alone = sent.iter().flat_map(|outcome| outcome.alone.clone());
-        let alone = join_all(alone.map(|copy| self.send_alone(copy))).await;
+        let alone = self.send_each(alone.collect()).await;
         let done = sent.into_iter().flat_map(|outcome| outcome.done);
-        let rest = [others, ended, unsaved, alone.concat()];
-        done.chain(rest.into_iter().flatten()).collect()
+        done.chain(unsaved).chain(alone).collect()
+    }
+
+    /// Each with a request of its own.
+    async fn send_each(&self, copies: Vec<Copy>) -> Vec<Copy> {
+        let sent = copies.into_iter().map(|copy| self.send_alone(copy));
+        join_all(sent).await.concat()
     }
 
     /// Waits, gets what a request needs, and then checks the entries. None when
@@ -286,6 +305,10 @@ impl<'a> Sending<'a> {
 
     async fn send_alone(&self, copy: Copy) -> Vec<Copy> {
         let attempt = self.place(&copy);
+        let copy = match self.wait_for_cover(copy).await {
+            Ok(copy) => copy,
+            Err(ended) => return vec![*ended],
+        };
         let mut login = Login::default();
         let (prepared, ended) = self.prepare(&mut login, vec![copy], Duration::ZERO).await;
         let Some(Prepared { token, ready }) = prepared else {
@@ -306,7 +329,7 @@ impl<'a> Sending<'a> {
 }
 
 /// An entry that may not be sent, as it is saved.
-type Ended = Box<Copy>;
+pub(super) type Ended = Box<Copy>;
 
 /// Entries that may be sent now, with the token for it.
 pub(super) struct Prepared {

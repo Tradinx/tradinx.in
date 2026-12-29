@@ -3,6 +3,9 @@
 //! When a follower did not get those, it does not get the sold ones either. A
 //! trade that is skipped costs nothing that the follower holds.
 //!
+//! While a bought one is on its way nobody knows whether the follower gets it, so the
+//! sold one waits for it.
+//!
 //! A lead that sells without cover is copied as it trades: no bought option was
 //! missed then.
 
@@ -11,7 +14,7 @@ use std::collections::BTreeMap;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
-use crate::book::{Book, Held};
+use crate::book::{Book, Held, Waiting};
 use crate::copy::Copy;
 use crate::types::{AccountId, InstrumentId, PositionKey, Side};
 
@@ -44,29 +47,40 @@ pub enum Cover {
     Missing,
     /// It is missing if the contracts belong together, and nobody knows that yet.
     Unknown,
+    /// A bought option that belongs to it, or may do so, is still on its way. Look
+    /// again when that has ended.
+    OnItsWay,
 }
 
 /// Whether this entry may be sent. Call it just before that, like
 /// `is_within_maximum`: a bought option can have been refused since it was given.
-/// The entries that were given later do not count.
+/// Sold ones that were given later do not count.
 pub fn cover_of(book: &Book, entry: &Copy, contracts: &Contracts, today: NaiveDate) -> Cover {
     let mut missed = missed_by(book, &entry.follower, today).peekable();
-    if entry.side == Side::Buy || missed.peek().is_none() {
+    let mut coming = coming_to(book, &entry.follower, today).peekable();
+    let is_none_coming = coming.peek().is_none();
+    if entry.side == Side::Buy || missed.peek().is_none() && is_none_coming {
         return Cover::Enough;
     }
     let sold = match contracts.get(&entry.key.instrument) {
-        None => return Cover::Unknown,
+        None if is_none_coming => return Cover::Unknown,
+        None => return Cover::OnItsWay,
         Some(None) => return Cover::Enough,
         Some(Some(sold)) => sold,
     };
-    let belongs = missed.map(|row| match contracts.get(&row.instrument) {
+    let without = |instrument: &InstrumentId| match contracts.get(instrument) {
         Some(Some(bought)) if is_same_series(bought, sold) => Cover::Missing,
         Some(_) => Cover::Enough,
         None => Cover::Unknown,
-    });
-    let belongs: Vec<Cover> = belongs.collect();
-    if belongs.iter().all(|one| *one == Cover::Enough) || is_covered(book, entry, contracts, sold) {
+    };
+    let is_coming = coming.any(|row| without(&row.key.instrument) != Cover::Enough);
+    let belongs: Vec<Cover> = missed.map(|row| without(&row.instrument)).collect();
+    let is_none_missed = belongs.iter().all(|one| *one == Cover::Enough);
+    if is_none_missed && !is_coming || is_covered(book, entry, contracts, sold) {
         return Cover::Enough;
+    }
+    if is_coming {
+        return Cover::OnItsWay;
     }
     match belongs.contains(&Cover::Missing) {
         true => Cover::Missing,
@@ -75,11 +89,11 @@ pub fn cover_of(book: &Book, entry: &Copy, contracts: &Contracts, today: NaiveDa
 }
 
 /// The contracts that must be known for `cover_of`. None at all as long as the
-/// follower has missed nothing today.
+/// follower has missed nothing today and nothing is on its way.
 pub fn contracts_to_cover(book: &Book, account: &AccountId, today: NaiveDate) -> Vec<InstrumentId> {
     let missed = missed_by(book, account, today).map(|row| &row.instrument);
     let missed: Vec<_> = missed.collect();
-    if missed.is_empty() {
+    if missed.is_empty() && coming_to(book, account, today).next().is_none() {
         return Vec::new();
     }
     let held = book.held.iter().chain(&book.by_hand);
@@ -97,6 +111,16 @@ fn missed_by<'a>(
 ) -> impl Iterator<Item = &'a MissedCover> {
     let missed = book.missed_cover.iter();
     missed.filter(move |row| row.account == *account && row.day == today)
+}
+
+/// The entries of options that the lead has bought and that have not filled yet.
+fn coming_to<'a>(
+    book: &'a Book,
+    account: &'a AccountId,
+    today: NaiveDate,
+) -> impl Iterator<Item = &'a Waiting> {
+    let waiting = book.waiting.iter().filter(|row| row.units > 0);
+    waiting.filter(move |row| row.account == *account && row.cover_day == Some(today))
 }
 
 /// A call covers calls, and a put covers puts. Each unit covers one, and one that

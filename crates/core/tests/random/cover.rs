@@ -93,6 +93,8 @@ struct World {
     book: Book,
     now: DateTime<Utc>,
     queue: Vec<Copy>,
+    /// The IDs of all entries, in the order in which they were given.
+    given: Vec<String>,
     lead: BTreeMap<&'static str, i64>,
     /// What has filled, with its sign.
     held: BTreeMap<(AccountId, String), i64>,
@@ -111,6 +113,7 @@ impl World {
             book: lead_holds(0),
             now: now(),
             queue: Vec::new(),
+            given: Vec::new(),
             lead: BTreeMap::new(),
             held: BTreeMap::new(),
             missed: BTreeSet::new(),
@@ -168,6 +171,8 @@ impl World {
         }
         self.book = step.book;
         let pending = |copy: &Copy| copy.state == CopyState::Pending;
+        let ids = step.copies.iter().map(|copy| copy.id.clone());
+        self.given.extend(ids);
         self.queue.extend(step.copies.into_iter().filter(pending));
     }
 
@@ -181,11 +186,28 @@ impl World {
         on_lead_order(book, setup, order, tick, OWN_APP, seen, &conditions)
     }
 
+    /// Whether the lead has bought an option of this series today that this follower
+    /// neither has nor has missed yet.
+    fn is_one_coming(&self, copy: &Copy) -> bool {
+        let is_it = |row: &&Copy| {
+            is_entry(row)
+                && row.side == Buy
+                && row.follower == copy.follower
+                && row.created_at.date_naive() == self.now.date_naive()
+                && series(&row.key.instrument.0).0 == series(&copy.key.instrument.0).0
+        };
+        self.queue.iter().find(is_it).is_some()
+    }
+
+    fn place(&self, copy: &Copy) -> usize {
+        self.given.iter().position(|id| *id == copy.id).unwrap()
+    }
+
     /// Whether the units of this copy would be without cover beside those of these
     /// other copies.
     fn is_uncovered(&self, copy: &Copy, others: &[Copy]) -> bool {
         let (on, is_call) = series(&copy.key.instrument.0);
-        if !self.missed.contains(&(copy.follower.clone(), on)) {
+        if !self.missed.contains(&(copy.follower.clone(), on)) && !self.is_one_coming(copy) {
             return false;
         }
         let is_like = |name: &str| series(name) == (on, is_call);
@@ -209,20 +231,47 @@ impl World {
         units - sells.map(|row| row.units).sum::<i64>() < copy.units
     }
 
+    /// Before an exit runs, the entries of its position are ended.
+    fn end_entries_before(&mut self, exit: &Copy) {
+        let is_its = |row: &Copy| {
+            is_entry(row)
+                && row.follower == exit.follower
+                && row.key == exit.key
+                && self.place(row) < self.place(exit)
+        };
+        let (ended, left): (Vec<Copy>, Vec<Copy>) = self.queue.iter().cloned().partition(is_its);
+        self.queue = left;
+        for copy in ended {
+            self.book = settle_part(&self.book, &copy, 0).0;
+        }
+    }
+
     /// Settles the oldest copy that waits.
     fn settle(&mut self, tenths: i64, hidden: Option<usize>) -> Checked {
         let copy = self.queue.remove(0);
+        if !is_entry(&copy) {
+            self.end_entries_before(&copy);
+        }
         // What the lead closed since then takes its cover away all the same.
-        let later = self.queue.iter().filter(|row| !is_entry(row));
-        let later_exits: Vec<Copy> = later.cloned().collect();
+        // Sold ones that were given before it and still wait need theirs first.
+        let is_before = |row: &Copy| self.place(row) < self.place(&copy);
+        let others = self.queue.iter();
+        let others = others.filter(|row| !is_entry(row) || is_before(row));
+        let others: Vec<Copy> = others.cloned().collect();
         let today = self.now.date_naive();
         let is_uncovered =
-            copy.side == Sell && is_entry(&copy) && self.is_uncovered(&copy, &later_exits);
+            copy.side == Sell && is_entry(&copy) && self.is_uncovered(&copy, &others);
         let found = match is_entry(&copy) {
             true => cover_of(&self.book, &copy, &known(None), today),
             false => Cover::Enough,
         };
+        if is_uncovered && self.is_one_coming(&copy) {
+            prop_assert_eq!(found, Cover::OnItsWay, "{}", copy.id);
+            self.queue.push(copy);
+            return Ok(());
+        }
         prop_assert_eq!(found == Cover::Missing, is_uncovered, "{}", copy.id);
+        prop_assert!(found != Cover::OnItsWay);
         prop_assert!(found != Cover::Unknown);
         if is_entry(&copy) {
             let half_known = cover_of(&self.book, &copy, &known(hidden), today);
