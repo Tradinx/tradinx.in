@@ -291,7 +291,12 @@ async fn a_task_that_fails_again_and_again_is_told() {
     house.lead(Side::Sell, 75);
     holds(&house, "F1", 0).await;
     until_open(&house, AlertKind::CopyingStopped, false).await;
-    assert_eq!(service.runner.health().failing_users, 0);
+    // The alert is closed first.
+    house
+        .pass_until("it still counts as failing", || async {
+            service.runner.health().failing_users == 0
+        })
+        .await;
 }
 
 /// It starts well each time, and breaks off a few seconds later.
