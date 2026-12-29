@@ -15,6 +15,8 @@ TradinX is in early development. Do not use it with real money yet.
   docker compose version
   ```
 
+  It must say 2.30 or higher.
+
 - **The code of TradinX** in a folder on your computer. Go into that folder in the terminal, for example with `cd tradinx`. All commands of this guide are for this folder.
 
 The computer must be on, awake and connected to the internet as long as you want trades to be copied. Its clock must be right.
@@ -47,7 +49,7 @@ Then make a key. TradinX encrypts its access to Cirrus with it:
 openssl rand -hex 32
 ```
 
-Open the file `.env` in a text editor and fill in these three lines. Write the values right behind the `=`, without spaces or quotes.
+Open the file `.env` in a text editor and fill in these three lines. Write the values right behind the `=`, without spaces or quotes. They reach TradinX exactly as they are written there.
 
 ```
 TRADINX_CIRRUS_CLIENT_ID=
@@ -55,7 +57,9 @@ TRADINX_CIRRUS_CLIENT_SECRET=
 TRADINX_TOKEN_KEY=
 ```
 
-The other lines are right as they are. Never send `.env` to anybody. Whoever has it and your database can trade in your accounts.
+The other lines are right as they are. **After every change in `.env`, give the start command of step 4 again.** `docker compose stop` and `start` keep the old settings.
+
+Never send `.env` to anybody. Whoever has it and your database can trade in your accounts.
 
 ### What "paper only" means
 
@@ -68,6 +72,12 @@ The line `TRADINX_PAPER_ONLY=true` protects you from mistakes. As long as it is 
 
 The lead may be a real account, because TradinX only reads what you do there. The protection ends only when the line says exactly `false`. Leave it as it is.
 
+Before you turn a setup on, make sure that TradinX runs with it. This must show a line with `paper only` as the last one:
+
+```sh
+docker compose logs tradinx | grep -E "paper only|REAL ACCOUNTS"
+```
+
 ## 4. Start it
 
 ```sh
@@ -79,6 +89,8 @@ The first time this takes several minutes, because the program is built on your 
 ```sh
 curl -fsS http://localhost:8080/health && echo works
 ```
+
+`works` means that the program and its database run. It does not mean that trades are copied. When Cirrus cannot be reached for a few minutes, for example, `docker compose exec tradinx tradinx alerts` tells you, see step 9.
 
 If it does not, look at the log:
 
@@ -173,7 +185,7 @@ Leave this running in a second terminal, and trade in the lead:
 docker compose exec tradinx tradinx copies --follow
 ```
 
-Each line is one order for one follower: when, which setup, which account, what, and what became of it. `copied` is good. `skipped` and `refused` come with the reason. Ctrl-C ends the watching and nothing else. When TradinX itself is stopped, the watching ends too. Without `--follow` it shows the newest copies and ends.
+Each line is one order for one follower: when, which setup, which account, what, and what became of it. `copied` is good. `skipped` and `refused` come with the reason. Entries are only copied while the market is open, so in the evening each one is `skipped`. Ctrl-C ends the watching and nothing else. When TradinX itself is stopped, the watching ends too. Without `--follow` it shows the newest copies and ends.
 
 ## 9. Alerts
 
@@ -199,7 +211,7 @@ docker compose exec tradinx tradinx setup off first
 
 When copied units are still open, it refuses and says which. You can close the position in the lead, and the exit is copied. Or you turn the setup off all the same and exit these units yourself. For that, add `--leave-open` to the command.
 
-- **Units whose exit has left are named apart.** That exit may have closed them already, so look at the position in your broker's app before you exit any of them. An alert says what became of it.
+- **Units whose exit has left are named apart. Do not exit them by hand yet.** That exit may have closed them already, or may still do so, also after you have looked at the position. If you exit them too, you trade units of your own. Wait for the alert that says what became of the exit: `tradinx alerts` shows it. While the setup is still on, look at `tradinx setups` again until the exit is no longer named there. An exit that has worked makes no alert then.
 - TradinX does not see what you exit by hand. Such units go on to count as open in `tradinx setups` until the setup is turned on again.
 - If you press Ctrl-C, only the command ends. The setup is still turned off. In the same way `setup apply` still saves the setup. `tradinx setups` shows how it stands.
 
@@ -209,6 +221,8 @@ Stop everything, and start it again:
 docker compose stop
 docker compose start
 ```
+
+They keep the settings from the last start command. After a change in `.env`, give the start command of step 4 instead.
 
 A stop can take up to a minute, because orders that are on their way come to their end first. After a start, setups that were on are on again. TradinX then looks up what the lead did meanwhile. Exits are still made. Entries that are too old by then are skipped.
 
@@ -261,7 +275,8 @@ docker compose cp tradinx:/recordings recordings
 ## When something does not work
 
 - `docker compose exec tradinx tradinx help` shows all commands.
-- `docker compose logs --tail 50 tradinx` shows the log. There are no passwords and no tokens in it.
+- `docker compose logs --tail 50 tradinx` shows the log. There are no passwords and no tokens in it, but there are your account IDs and how many units are open. Think of that before you show it to somebody.
 - **"There is more than one user."** Somebody else has logged in too. Add `--user` and one of the IDs that it names to the command.
+- **Docker says "variable is not set", "Invalid template" or "unterminated quoted value" and shows a part of a value.** Docker also reads `.env` itself. Only the first one does no harm. For the others, make a new client secret in Cirrus.
 - **The address cannot be used, or "port is already allocated".** Another program uses port 8080. Choose another number in `.env` for `TRADINX_PORT`, and put the same number into `TRADINX_PUBLIC_URL`, `TRADINX_SITE_URL` and the redirect address of the app in Cirrus.
 - **The browser says that the login did not work.** Compare the redirect address, the client ID and the client secret with those in Cirrus. Open `http://localhost:8080/auth/start` and not an address with numbers.
