@@ -172,17 +172,22 @@ async fn another_position_than_the_user_has_seen_changes_nothing() {
 }
 
 /// The position has the fill already. When the order gets its ID later, it must not
-/// count as a new one.
+/// count as a new one. It can also be one from the evening before, which has filled in
+/// the morning and is over.
 #[tokio::test]
 async fn an_order_of_the_lead_without_an_id_holds_it_up_until_the_next_day() {
-    for side in [Side::Sell, Side::Buy] {
-        let name = format!("take_unnamed_{side:?}").to_lowercase();
+    let both = |hours: i64| [(Side::Sell, hours), (Side::Buy, hours)];
+    for (side, hours) in [both(0), both(24)].concat() {
+        let name = format!("take_unnamed_{side:?}_{hours}").to_lowercase();
         let (house, service) = House::at_night(&name, &["F1"]).await;
         house.lead(Side::Buy, 75);
         house.until_held("F1", 75).await;
         let mut row = resting(&house, "FILLED");
         row["order_id"] = json!(null);
         row["filled_qty"] = json!(25);
+        let now = house.world.db.clock.now();
+        row["created_at"] = json!(now - TimeDelta::hours(hours));
+        row["broker_updated_at"] = json!(now);
         row["side"] = json!(match side {
             Side::Buy => "BUY",
             Side::Sell => "SELL",
