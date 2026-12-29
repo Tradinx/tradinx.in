@@ -1,0 +1,262 @@
+# Run your own TradinX
+
+This guide brings TradinX onto your own computer and copies your first trade between two paper accounts. Paper accounts trade with play money. You need about half an hour.
+
+You type commands into a terminal. On a Mac that is the program Terminal, and on Linux it has the same or a similar name. On Windows, use the Ubuntu terminal of WSL. Type or paste one command at a time and press Enter. Wait until it is done before you type the next one.
+
+TradinX is in early development. Do not use it with real money yet.
+
+## 1. What you need
+
+- **A Cirrus account** with two broker accounts linked in it. One is the *lead*, where you trade. The other is a *follower*, which gets the copies. The follower must be a paper account.
+- **Docker** with Docker Compose. Docker Desktop has both. This command shows that they work:
+
+  ```sh
+  docker compose version
+  ```
+
+- **The code of TradinX** in a folder on your computer. Go into that folder in the terminal, for example with `cd tradinx`. All commands of this guide are for this folder.
+
+The computer must be on, awake and connected to the internet as long as you want trades to be copied. Its clock must be right.
+
+## 2. Make an app in Cirrus
+
+TradinX talks to Cirrus as an app of your own.
+
+1. Open Cirrus, go to **Settings** and then to **API and MCP**.
+2. Make an app there. As its redirect address give exactly this:
+
+   ```
+   http://localhost:8080/auth/callback
+   ```
+
+3. Keep the client ID and the client secret for the next step. The secret is like a password.
+
+## 3. Fill in the settings
+
+Make your own copy of the example:
+
+```sh
+cp .env.example .env
+chmod 600 .env
+```
+
+Then make a key. TradinX encrypts its access to Cirrus with it:
+
+```sh
+openssl rand -hex 32
+```
+
+Open the file `.env` in a text editor and fill in these three lines. Write the values right behind the `=`, without spaces or quotes.
+
+```
+TRADINX_CIRRUS_CLIENT_ID=
+TRADINX_CIRRUS_CLIENT_SECRET=
+TRADINX_TOKEN_KEY=
+```
+
+The other lines are right as they are. Never send `.env` to anybody. Whoever has it and your database can trade in your accounts.
+
+### What "paper only" means
+
+The line `TRADINX_PAPER_ONLY=true` protects you from mistakes. As long as it is there, TradinX opens positions in paper accounts and in no others:
+
+- A setup with a real account as a follower cannot be turned on.
+- Even when a setup was on before, no new position is opened in a real account. The list of copies then says why.
+- Exits are not held back. A position that was copied into a real account before can still be closed.
+
+The lead may be a real account, because TradinX only reads what you do there. The protection ends only when the line says exactly `false`. Leave it as it is.
+
+## 4. Start it
+
+```sh
+docker compose up --build --wait
+```
+
+The first time this takes several minutes, because the program is built on your computer. At the end it says that both parts, `tradinx` and `mongodb`, are healthy. You can ask again at any time whether it works. Then this says `works`:
+
+```sh
+curl -fsS http://localhost:8080/health && echo works
+```
+
+If it does not, look at the log:
+
+```sh
+docker compose logs --tail 50 tradinx
+```
+
+A missing or wrong setting is named there. Correct it in `.env` and give the start command again.
+
+From now on TradinX also starts again by itself after a crash or when Docker starts.
+
+## 5. Log in
+
+Open this address in the browser of the same computer:
+
+```
+http://localhost:8080/auth/start
+```
+
+Cirrus asks whether the app may use your account. Allow it. After that the browser shows "You are logged in."
+
+Now look at your accounts:
+
+```sh
+docker compose exec tradinx tradinx accounts
+```
+
+Each line is one account. `ACCOUNT` is its ID, which you need in the next step. `CAN LEAD` and `CAN FOLLOW` say what it can be used for, and why not. If an account is not logged in to its broker, log in to it in Cirrus.
+
+## 6. Write a setup
+
+A setup says which account is copied and into which ones. Make a file `setup.json` in the same folder with this text, and put your own account IDs in place of `LEAD-ID` and `FOLLOWER-ID`:
+
+```json
+{
+  "id": "first",
+  "lead": "LEAD-ID",
+  "followers": [
+    {
+      "account": "FOLLOWER-ID",
+      "multiplier": 1,
+      "max_lots": 5,
+      "daily_loss": 2000
+    }
+  ]
+}
+```
+
+- `id` is a name that you choose. Use letters, digits, `-` and `_`.
+- `multiplier` is the size. With 1 the follower trades as many lots as the lead, with 0.5 half as many, with 2 twice as many. In its place you can write `"fixed_lots": 1`. Then each entry has that many lots, whatever the lead does.
+
+Everything else about a follower can be left out. Then it has these values:
+
+| Field | Meaning | Left out |
+|---|---|---|
+| `max_lots` | More lots are never open from copying | 20 |
+| `daily_loss` | After this loss in rupees on one day there are no new entries. What is open stays open, and exits are still copied | 10000 |
+| `max_delay_secs` | An entry that is later than this is not copied | 10 |
+| `max_gap_pct` | An entry is not copied when the price moved further than this, in percent | 1 |
+| `segments` | A list of `"intraday_stocks"`, `"futures"`, `"options"` | all three |
+| `products` | A list of `"mis"`, `"carryforward"`, `"delivery"`, `"mtf"` | the first two |
+
+Give the file to TradinX:
+
+```sh
+docker compose exec -T tradinx tradinx setup apply - < setup.json
+```
+
+It answers that the setup was created and is off. When something in the file is wrong, it names the field. Correct the file and give the command again. The same command changes the setup later. The file always describes the whole setup: what you leave out gets the value from the table again.
+
+You can change sizes and limits at any time. Followers can only be added or removed while the setup is off. The lead can never be changed: make a new setup with another `id` for that.
+
+## 7. Turn it on
+
+```sh
+docker compose exec tradinx tradinx setup on first
+```
+
+This takes about 20 seconds, because TradinX first makes sure that it knows all orders and positions of the lead. Do not trade in the lead meanwhile. What the lead holds already is not copied. Only new trades are.
+
+If you press Ctrl-C, only the command ends. The setup is still turned on. This shows how it stands:
+
+```sh
+docker compose exec tradinx tradinx setups
+```
+
+## 8. Watch it
+
+Leave this running in a second terminal, and trade in the lead:
+
+```sh
+docker compose exec tradinx tradinx copies --follow
+```
+
+Each line is one order for one follower: when, which setup, which account, what, and what became of it. `copied` is good. `skipped` and `refused` come with the reason. Ctrl-C ends the watching and nothing else. When TradinX itself is stopped, the watching ends too. Without `--follow` it shows the newest copies and ends.
+
+## 9. Alerts
+
+Sometimes TradinX cannot do something alone, for example when an exit was refused by the broker. Then it makes an alert that says what happened, what is still open and what you can do:
+
+```sh
+docker compose exec tradinx tradinx alerts
+```
+
+**Look at this every day before you stop trading.** With `--follow` it stays open and shows new ones as they come.
+
+Most alerts close by themselves when the matter is settled. Some texts say that you can mark an alert as done. There is no command for that yet. Such an alert stays in the list, and it does no harm there.
+
+## 10. Stop
+
+**While a setup is off or TradinX is stopped, nothing is copied, exits included.** Close the positions in the followers first, or be ready to close them yourself.
+
+Turn off one setup:
+
+```sh
+docker compose exec tradinx tradinx setup off first
+```
+
+When copied units are still open, it refuses and says which. You can close the position in the lead, and the exit is copied. Or you turn the setup off all the same and exit these units yourself. For that, add `--leave-open` to the command.
+
+Stop everything, and start it again:
+
+```sh
+docker compose stop
+docker compose start
+```
+
+A stop can take up to a minute, because orders that are on their way come to their end first. After a start, setups that were on are on again. TradinX then looks up what the lead did meanwhile. Exits are still made. Entries that are too old by then are skipped.
+
+If you want to take TradinX off your computer but keep its data, use `docker compose down`. **Never add `--volumes` to it while anything is open: that deletes the database, and TradinX then knows nothing of the copied positions.**
+
+## 11. Update
+
+Do this when the market is closed. Get the new code into the same folder, and keep your `.env`. Then give the start command again:
+
+```sh
+docker compose up --build --wait
+```
+
+Your setups and logins stay.
+
+## 12. Backup
+
+Two things belong together: the database and the file `.env`. Without the key in `.env`, everybody has to log in again. Keep both in a safe place.
+
+```sh
+docker compose stop tradinx
+docker compose exec -T mongodb mongodump --quiet --archive --gzip --db tradinx > tradinx-backup.gz
+docker compose start tradinx
+```
+
+To go back to a backup, first close every position that was copied. TradinX does not know what happened after the backup was made.
+
+```sh
+docker compose stop tradinx
+docker compose exec -T mongodb mongorestore --quiet --archive --gzip --drop < tradinx-backup.gz
+docker compose start tradinx
+```
+
+Setups that were on when the backup was made are on again after that. Log in again, as in step 5.
+
+## 13. Recording what Cirrus sends
+
+This is off, and you do not need it. It helps to try new versions of TradinX with real days. To turn it on, write this line into `.env` and give the start command again:
+
+```
+TRADINX_RECORD_DIR=/recordings
+```
+
+There is one file for each day. **These files hold your account numbers and all your trades.** They never hold a password or a token, but do not give them to anybody. TradinX never deletes them. This copies them into the folder `recordings` on your computer:
+
+```sh
+docker compose cp tradinx:/recordings recordings
+```
+
+## When something does not work
+
+- `docker compose exec tradinx tradinx help` shows all commands.
+- `docker compose logs --tail 50 tradinx` shows the log. There are no passwords and no tokens in it.
+- **"There is more than one user."** Somebody else has logged in too. Add `--user` and one of the IDs that it names to the command.
+- **The address cannot be used, or "port is already allocated".** Another program uses port 8080. Choose another number in `.env` for `TRADINX_PORT`, and put the same number into `TRADINX_PUBLIC_URL`, `TRADINX_SITE_URL` and the redirect address of the app in Cirrus.
+- **The browser says that the login did not work.** Compare the redirect address, the client ID and the client secret with those in Cirrus. Open `http://localhost:8080/auth/start` and not an address with numbers.

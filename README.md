@@ -4,6 +4,10 @@ TradinX copies trades between one person's own broker accounts, using a broker's
 
 It is in early development. Do not use it with real money yet.
 
+## Run it
+
+[Run your own TradinX](docs/run-your-own.md) goes through every step, from the first command to the first copied trade between two paper accounts. As long as nothing else is set, TradinX copies to paper accounts only.
+
 ## Run the tests
 
 You need a recent stable Rust and a running Docker. The database tests start MongoDB 7 in a container and remove it at the end.
