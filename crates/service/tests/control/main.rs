@@ -1,6 +1,7 @@
 //! The commands against the whole service, over the real socket. They need
 //! Docker.
 
+mod backup;
 #[allow(dead_code)]
 #[path = "../login/browser.rs"]
 mod browser;

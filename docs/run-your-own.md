@@ -245,21 +245,30 @@ Your setups and logins stay.
 
 Two things belong together: the database and the file `.env`. Without the key in `.env`, everybody has to log in again. Keep both in a safe place.
 
+**Make a backup only while no copied units are open: `tradinx setups` names none then.** A backup keeps what was open at that time. After you go back to it, TradinX still counts these units as open, also when they were closed long ago. With the setup on, it would exit them again, and could trade units of your own.
+
 ```sh
 docker compose stop tradinx
 docker compose exec -T mongodb mongodump --quiet --archive --gzip --db tradinx > tradinx-backup.gz
 docker compose start tradinx
 ```
 
-To go back to a backup, first close every position that was copied. TradinX does not know what happened after the backup was made.
+To go back to a backup, first close every position that was copied, and turn all setups off, as step 10 says. TradinX does not know what happened after the backup was made.
+
+Then give these commands. The third one turns off all setups in the backup before TradinX starts, so that nothing is copied or exited at once:
 
 ```sh
-docker compose stop tradinx
-docker compose exec -T mongodb mongorestore --quiet --archive --gzip --drop < tradinx-backup.gz
+docker compose stop tradinx &&
+docker compose exec -T mongodb mongorestore --quiet --archive --gzip --drop < tradinx-backup.gz &&
+docker compose exec -T mongodb mongosh --quiet tradinx --eval 'db.setups.updateMany({}, {"$set": {"state": "Off", "setup.state": "Off"}})' &&
 docker compose start tradinx
 ```
 
-Setups that were on when the backup was made are on again after that. Log in again, as in step 5.
+**When one of them ends with an error, TradinX stays stopped. Do not start it by hand then:** the setups in the backup may still be on. Give all four commands again.
+
+Log in again, as in step 5, and look at `tradinx setups`. All setups are off. If it names units, they were open when the backup was made. **Do not exit them only because they are named:** they may have been closed since. Look at the positions in your broker's app, and at which of them are your own.
+
+Then turn the setups on again, as in step 7. If units are named, that needs `--leave-open`. TradinX does not know these units any more after that, and never exits them.
 
 ## 13. Recording what Cirrus sends
 
