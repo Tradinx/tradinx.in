@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::future::Future;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::Duration;
@@ -14,6 +15,8 @@ use crate::args::What;
 
 /// Between two questions while something is watched.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
+/// Whoever waits for so long may press Ctrl-C.
+const LONG: Duration = Duration::from_secs(1);
 
 /// Ends with an error text when it did not work.
 pub async fn run(socket: &Path, user: Option<String>, what: What) -> Result<(), String> {
@@ -29,6 +32,7 @@ pub async fn run(socket: &Path, user: Option<String>, what: What) -> Result<(), 
         ),
         _ => String::new(),
     };
+    let slow = what.goes_on();
     let question = Question {
         user,
         ask: what.ask()?,
@@ -36,7 +40,8 @@ pub async fn run(socket: &Path, user: Option<String>, what: What) -> Result<(), 
     if is_watched {
         return watch(socket, &question).await;
     }
-    let answer = ask(socket, &question, || say(&about)).await;
+    let asked = ask(socket, &question, || say(&about));
+    let answer = told_when_slow(asked, LONG, || slow.iter().for_each(|text| say(text))).await;
     let answer = answer.map_err(|error| error.to_string())?;
     let text = print::answer(&answer);
     match answer {
@@ -51,7 +56,35 @@ pub async fn run(socket: &Path, user: Option<String>, what: What) -> Result<(), 
     }
 }
 
+/// Calls `tell` when the answer takes longer than this.
+async fn told_when_slow<T>(
+    asked: impl Future<Output = T>,
+    long: Duration,
+    tell: impl FnOnce(),
+) -> T {
+    let mut asked = std::pin::pin!(asked);
+    if let Ok(answer) = tokio::time::timeout(long, &mut asked).await {
+        return answer;
+    }
+    tell();
+    asked.await
+}
+
 impl What {
+    /// For what the service does all the same once it was asked. Turning on says so
+    /// when it begins.
+    fn goes_on(&self) -> Option<String> {
+        match self {
+            What::Off { setup_id, .. } => Some(format!(
+                "Turning off {setup_id}. Ctrl-C ends only this command, not the turning off."
+            )),
+            What::Apply(_) => {
+                Some("Ctrl-C ends only this command, not the saving of the setup.".to_string())
+            }
+            _ => None,
+        }
+    }
+
     /// What to do when copied units are open.
     fn hint(&self) -> String {
         let (word, setup_id) = match self {
@@ -59,10 +92,7 @@ impl What {
             What::Off { setup_id, .. } => ("off", setup_id),
             _ => return String::new(),
         };
-        format!(
-            "To do it all the same, and exit these units yourself: tradinx setup {word} \
-             {setup_id} --leave-open"
-        )
+        format!("To turn it {word} all the same: tradinx setup {word} {setup_id} --leave-open")
     }
 
     fn ask(self) -> Result<Ask, String> {
@@ -143,5 +173,39 @@ fn lines_of(answer: Result<Answer, ClientError>) -> Result<Vec<Line>, String> {
         Ok(Answer::Alerts(rows)) => Ok(print::alerts(&rows)),
         Ok(answer) => Err(print::answer(&answer)),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn only_who_waits_long_is_told_what_ctrl_c_does() {
+        for (takes, is_told) in [(0, false), (60, true)] {
+            let was_told = Cell::new(false);
+            let asked = async {
+                tokio::time::sleep(Duration::from_millis(takes)).await;
+                was_told.get()
+            };
+            let long = Duration::from_millis(20);
+            let told = told_when_slow(asked, long, || was_told.set(true)).await;
+            assert_eq!(told, is_told);
+        }
+    }
+
+    #[test]
+    fn what_goes_on_after_ctrl_c_is_said_to_go_on() {
+        let off = What::Off {
+            setup_id: "first".into(),
+            leave_open: false,
+        };
+        let text = off.goes_on().unwrap();
+        assert!(text.contains("not the turning off"), "{text}");
+        let apply = What::Apply("-".into()).goes_on().unwrap();
+        assert!(apply.contains("not the saving"), "{apply}");
+        assert_eq!(What::Setups.goes_on(), None);
     }
 }
