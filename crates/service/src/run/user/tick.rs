@@ -38,6 +38,7 @@ impl UserLoop {
             self.ask_again().await;
             self.look_at_the_markets().await;
             self.give_what_is_owed().await?;
+            self.go_on_leaving().await?;
         }
         self.look_at_the_day().await?;
         let is_needed = self.is_copying || !self.running.is_empty();

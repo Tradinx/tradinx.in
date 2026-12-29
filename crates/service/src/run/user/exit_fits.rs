@@ -36,6 +36,24 @@ impl UserLoop {
         self.unfit_since(position, &exits, since).await
     }
 
+    /// The same for all that is copied there. These units were not to be exited yet, so
+    /// what counts are the orders since the last one was copied.
+    pub(super) async fn unfit_of_all(
+        &self,
+        position: &Position,
+    ) -> Result<Option<Unfit>, StoreError> {
+        let (account, key) = (&position.account, &position.key);
+        let (counted, on_the_way) = self.counted_there(position).await?;
+        let side = match counted > 0 {
+            true => Side::Sell,
+            false => Side::Buy,
+        };
+        let since = (self.ctx.known).copied_since(account, (key, side), self.ctx.clock.now());
+        // Those on their way are exited already, and their orders are our own.
+        let exits = [(side, (counted.abs() - on_the_way).max(0))];
+        self.unfit_since(position, &exits, since).await
+    }
+
     /// `exits` are the units to exit of each side.
     async fn unfit_since(
         &self,

@@ -17,6 +17,7 @@ use tradinx_core::{open_units, AccountId, Book, Copy, NotYet, PositionKey, Setup
 use super::begin::NotReady;
 use super::conflicts::Conflicts;
 use super::exit_now::ExitNow;
+use super::leaving::ExitAll;
 use super::numbers::{in_words, list, Unfit};
 use super::state::{Report, UserLoop};
 use crate::alerts::{AlertKind, SavedAlert};
@@ -182,6 +183,7 @@ pub struct Finish {
 pub(super) enum Asked {
     Done(Finish),
     ExitNow(ExitNow),
+    ExitAll(ExitAll),
 }
 
 pub(super) struct Reading {
@@ -231,6 +233,7 @@ impl UserLoop {
         match request {
             Asked::Done(request) => self.go_on_with_done((request, count), read).await,
             Asked::ExitNow(request) => self.go_on_with_exit((request, count), read).await,
+            Asked::ExitAll(request) => self.go_on_with_all((request, count), read).await,
         }
     }
 

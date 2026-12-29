@@ -24,8 +24,8 @@ use tradinx::run::{Deleted, Notice, Runner, RunnerParts, Timings, TurnOnError, T
 use tradinx::store::Store;
 use tradinx_cirrus::{http_client, Cirrus, FeedTimings, Timeouts};
 use tradinx_core::{
-    AccountId, Book, Copy, CopyKind, CopyState, Follower, FollowerState, InstrumentId, PositionKey,
-    Product, Secret, Setup, SetupState, Side, Size,
+    AccountId, Book, Copy, CopyKind, CopyState, Follower, FollowerState, Held, InstrumentId,
+    PositionKey, Product, Secret, Setup, SetupState, Side, Size,
 };
 use tradinx_fake_cirrus::{
     Behaviour, FakeAccount, FakeCirrus, FakeInstrument, FakeOrder, Gate, Recorded,
@@ -524,6 +524,17 @@ impl House {
         })
         .await;
         assert_eq!(self.position(follower), units, "{follower}");
+    }
+
+    /// The same for one instrument of several. Own units do not matter.
+    pub async fn until_held_of(&self, follower: &str, instrument: &str, units: i64) {
+        let what = format!("{follower} does not hold {units} of {instrument}");
+        self.pass_until(&what, || async {
+            let held = self.book().await.map_or(Vec::new(), |book| book.held);
+            let is_it = |row: &&Held| row.account.0 == follower && row.key == key(instrument);
+            held.iter().filter(is_it).map(|row| row.units).sum::<i64>() == units
+        })
+        .await;
     }
 
     pub fn position(&self, account: &str) -> i64 {

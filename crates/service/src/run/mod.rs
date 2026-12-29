@@ -27,6 +27,6 @@ pub use gate::{Gate, Permit};
 pub use login::UserTokens;
 pub use runner::{Health, Runner, RunnerParts};
 pub use user::{
-    DeleteError, Deleted, Done, DoneError, ExitAsked, ExitNowError, InDoubt, NotReady, Resumed,
-    Says, Seen, StateError, TakeLeadError, TakenOver, TurnOnError, TurnedOn, Unfit,
+    AllAsked, DeleteError, Deleted, Done, DoneError, ExitAsked, ExitNowError, InDoubt, NotReady,
+    Resumed, Says, Seen, StateError, TakeLeadError, TakenOver, TurnOnError, TurnedOn, Unfit,
 };

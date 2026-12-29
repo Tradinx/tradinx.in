@@ -29,6 +29,7 @@ mod kept_prices;
 mod last_day;
 mod lead_position;
 mod lease;
+mod leaving;
 mod logs;
 #[allow(dead_code)]
 #[path = "../store/mongo.rs"]

@@ -60,7 +60,7 @@ pub struct Health {
 }
 
 pub struct Runner {
-    parts: RunnerParts,
+    pub(super) parts: RunnerParts,
     /// New for each start, so that two copies never share a lease.
     holder: String,
     term: Mutex<Option<Arc<Term>>>,

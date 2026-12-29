@@ -32,7 +32,8 @@ pub struct ExitAsked {
     pub setup_id: String,
     pub copy_id: String,
     pub side: Side,
-    /// What is sent, by what the account held a moment ago.
+    /// What is sent, by what the account held a moment ago. For "Exit all" at most so
+    /// many: the position is read again first.
     pub units: i64,
     /// Units that the alert names too and that are not sent: an exit without a known
     /// result may have closed them already. An alert goes on naming them.

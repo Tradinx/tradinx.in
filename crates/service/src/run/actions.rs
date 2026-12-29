@@ -4,7 +4,7 @@
 use tradinx_core::AccountId;
 
 use super::runner::Runner;
-use super::user::{Action, ChangeState, Request, Resumed, StateError};
+use super::user::{Action, AllAsked, ChangeState, ExitAll, Request, Resumed, StateError, Unfit};
 
 impl Runner {
     /// No new entries, for no follower. What is on its way is cancelled. Exits go on.
@@ -64,6 +64,35 @@ impl Runner {
             user_knows,
         };
         self.change_state(user, setup_id, action).await.map(|_| ())
+    }
+
+    /// Exits everything that is copied for the follower, also what the lead still holds.
+    /// The follower gets no entries from now on and stops when the exits have ended. When
+    /// one fails it is paused, and an alert names what is left.
+    ///
+    /// `numbers_seen` are those of `DoesNotFit` when the user says yes to them.
+    pub async fn exit_all(
+        &self,
+        user: &str,
+        setup_id: &str,
+        account: &AccountId,
+        numbers_seen: Vec<Unfit>,
+    ) -> Result<AllAsked, StateError> {
+        let asked_at = self.parts.clock.now();
+        let request = |answer| {
+            Request::ExitAll(ExitAll {
+                setup_id: setup_id.to_string(),
+                account: account.clone(),
+                numbers_seen,
+                asked_at,
+                answer,
+            })
+        };
+        match self.ask_in_time(user, request).await {
+            Ok(Some(answer)) => answer,
+            Ok(None) => Err(StateError::GoesOn),
+            Err(why) => Err(StateError::NotReady(why)),
+        }
     }
 
     async fn change_state(

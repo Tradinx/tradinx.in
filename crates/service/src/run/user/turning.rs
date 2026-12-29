@@ -47,7 +47,7 @@ impl fmt::Display for TurnOnError {
             TurnOnError::NotReady(why) => why.fmt(f),
             TurnOnError::AccessRemoved => write!(f, "Log in with Cirrus again."),
             TurnOnError::NotFound => write!(f, "The setup does not exist."),
-            TurnOnError::NotOff => write!(f, "The setup is on already."),
+            TurnOnError::NotOff => write!(f, "The setup is on already, or paused. Resume it when it is paused."),
             TurnOnError::CannotLead => write!(f, "This account cannot be a lead."),
             TurnOnError::UnknownFollower(account) => {
                 write!(f, "Account {} is not linked in Cirrus.", account.0)

@@ -14,6 +14,8 @@ use tradinx_core::{
 use super::begin::NotReady;
 use super::conflicts::Conflicts;
 use super::daily::with_stops;
+use super::exit_now::ExitNowError;
+use super::numbers::{in_words, list, Unfit};
 use super::state::UserLoop;
 use crate::store::StoreError;
 
@@ -36,6 +38,12 @@ pub enum StateError {
     IsOff,
     /// Of a pause. After it, exits would go on for units that nobody has looked at.
     HasStopped,
+    /// Everything of the follower is being exited, and then it stops.
+    IsLeaving,
+    /// Of "Exit all": the same as for "Exit now". Ask again with these numbers.
+    DoesNotFit(Vec<Unfit>),
+    /// Of "Exit all": not one of the positions could be exited now.
+    CannotExit(ExitNowError),
     /// Copied units are still open, and no rule would exit them any more. The user must
     /// know that first.
     HoldsCopied,
@@ -47,7 +55,7 @@ pub enum StateError {
 
 impl fmt::Display for StateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+        let text = match self {
             StateError::NotReady(why) => return why.fmt(f),
             StateError::NotYet(why) => return why.fmt(f),
             StateError::Store(error) => return error.fmt(f),
@@ -55,13 +63,28 @@ impl fmt::Display for StateError {
             StateError::NoFollower => "This account is not a follower of the setup.",
             StateError::IsOff => "The setup is off. Turn it on to copy.",
             StateError::HasStopped => "This follower has stopped, so there is nothing to pause.",
+            StateError::IsLeaving => {
+                "Everything of this follower is being exited, and then it stops. Wait for that, or \
+                 stop it now."
+            }
+            StateError::CannotExit(why) => return why.fmt(f),
+            StateError::DoesNotFit(places) => {
+                let counted = |place: &Unfit| {
+                    format!("the setups count {} there", in_words(place.would_count))
+                };
+                list(f, places, counted)?;
+                "If you have exited these units already, stop this follower instead. If you \
+                 confirm this, all that the setup counts is exited as far as the account holds it, \
+                 also units of your own."
+            }
             StateError::HoldsCopied => {
                 "This follower still has copied units that count as open. They are not exited with \
                  the lead any more after this. Exit them yourself, or with \"Exit now\" once an \
                  alert names them. If you know that, do it all the same."
             }
             StateError::GoesOn => "This takes longer. Ask again in a minute.",
-        })
+        };
+        f.write_str(text)
     }
 }
 
@@ -146,8 +169,10 @@ impl UserLoop {
             Action::PauseSetup => with_setup_state(setup, SetupState::Paused)?,
             Action::ResumeSetup => with_setup_state(setup, SetupState::On)?,
             Action::Pause(account) => {
-                if *state_of(setup, account)? == FollowerState::Stopped {
-                    return Err(StateError::HasStopped);
+                match state_of(setup, account)? {
+                    FollowerState::Stopped => return Err(StateError::HasStopped),
+                    FollowerState::Leaving { .. } => return Err(StateError::IsLeaving),
+                    FollowerState::On | FollowerState::Paused { .. } => {}
                 }
                 with_state(setup, account, FollowerState::Paused { until: None })
             }
@@ -178,6 +203,7 @@ impl UserLoop {
         let today = self.today();
         match state_of(setup, account)? {
             FollowerState::Paused { until: Some(day) } if *day > today => return Ok(setup.clone()),
+            FollowerState::Leaving { .. } => return Err(StateError::IsLeaving),
             FollowerState::Stopped
                 if !user_knows && self.copied_of(setup, account).await?.is_some() =>
             {
@@ -253,13 +279,16 @@ fn with_setup_state(setup: &Setup, state: SetupState) -> Result<Setup, StateErro
     }
 }
 
-fn state_of<'a>(setup: &'a Setup, account: &AccountId) -> Result<&'a FollowerState, StateError> {
+pub(super) fn state_of<'a>(
+    setup: &'a Setup,
+    account: &AccountId,
+) -> Result<&'a FollowerState, StateError> {
     let mut followers = setup.followers.iter();
     let found = followers.find(|row| row.account == *account);
     found.map(|row| &row.state).ok_or(StateError::NoFollower)
 }
 
-fn with_state(setup: &Setup, account: &AccountId, state: FollowerState) -> Setup {
+pub(super) fn with_state(setup: &Setup, account: &AccountId, state: FollowerState) -> Setup {
     let followers = setup.followers.iter().map(|row| Follower {
         state: match row.account == *account {
             true => state.clone(),
@@ -284,12 +313,14 @@ fn has_copied(book: &Book, account: &AccountId) -> bool {
         || in_doubt.any(|row| row.account == *account && !row.is_by_hand)
 }
 
-fn keys_of(book: &Book, account: &AccountId) -> Vec<PositionKey> {
-    let rows = book.held.iter().filter(|row| row.account == *account);
-    let exiting = book.exiting.iter().filter(|row| row.account == *account);
-    let waiting = book.waiting.iter().filter(|row| row.account == *account);
-    let keys = rows.map(|row| &row.key);
-    let keys = keys.chain(exiting.map(|row| &row.key));
-    let keys = keys.chain(waiting.map(|row| &row.key));
+/// Every position of the account that this book knows something of.
+pub(super) fn keys_of(book: &Book, account: &AccountId) -> Vec<PositionKey> {
+    let held = book.held.iter().chain(&book.by_hand);
+    let held = held.map(|row| (&row.account, &row.key));
+    let exiting = book.exiting.iter().map(|row| (&row.account, &row.key));
+    let waiting = book.waiting.iter().map(|row| (&row.account, &row.key));
+    let in_doubt = book.in_doubt.iter().map(|row| (&row.account, &row.key));
+    let all = held.chain(exiting).chain(waiting).chain(in_doubt);
+    let keys = all.filter(|(of, _)| *of == account).map(|(_, key)| key);
     keys.cloned().collect::<BTreeSet<_>>().into_iter().collect()
 }

@@ -39,6 +39,7 @@ mod follow;
 mod kept_prices;
 mod lead;
 mod lead_position;
+mod leaving;
 mod moment;
 mod numbers;
 mod owed;
@@ -64,6 +65,7 @@ pub(super) enum Request {
     ExitNow(ExitNow),
     Done(Finish),
     ChangeState(ChangeState),
+    ExitAll(ExitAll),
 }
 
 pub use begin::NotReady;
@@ -73,6 +75,8 @@ pub(super) use done::Finish;
 pub use done::{Done, DoneError, InDoubt, Says, Seen};
 pub(super) use exit_now::ExitNow;
 pub use exit_now::{ExitAsked, ExitNowError};
+pub use leaving::AllAsked;
+pub(super) use leaving::ExitAll;
 pub use numbers::Unfit;
 pub(super) use pausing::{Action, ChangeState};
 pub use pausing::{Resumed, StateError};

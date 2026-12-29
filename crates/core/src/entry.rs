@@ -150,7 +150,7 @@ pub fn check_state(
         FollowerState::On => Ok(()),
         FollowerState::Paused { until: Some(day) } if india_date(now) >= day => Ok(()),
         FollowerState::Paused { .. } => Err(SkipReason::FollowerPaused),
-        FollowerState::Stopped => Err(SkipReason::FollowerStopped),
+        FollowerState::Stopped | FollowerState::Leaving { .. } => Err(SkipReason::FollowerStopped),
     }
 }
 

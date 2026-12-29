@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -24,8 +24,15 @@ pub enum Size {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FollowerState {
     On,
-    Paused { until: Option<NaiveDate> },
+    Paused {
+        until: Option<NaiveDate>,
+    },
     Stopped,
+    /// The user has asked at this time to exit everything. It gets no entries any more,
+    /// and stops when the exits have ended.
+    Leaving {
+        since: DateTime<Utc>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
