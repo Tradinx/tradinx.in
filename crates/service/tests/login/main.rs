@@ -18,6 +18,7 @@ mod outage;
 mod process;
 mod refresh;
 mod renew;
+mod sealed;
 mod secrets;
 mod session;
 mod start;

@@ -88,6 +88,22 @@ impl Running {
     }
 }
 
+/// Part of the seal, so that neither opens in the place of the other.
+#[derive(Clone, Copy)]
+enum Kind {
+    Access,
+    Refresh,
+}
+
+impl Kind {
+    fn of(self, user: &str) -> String {
+        match self {
+            Kind::Access => format!("access token of {user}"),
+            Kind::Refresh => format!("refresh token of {user}"),
+        }
+    }
+}
+
 struct Shared {
     store: Store,
     sealer: Arc<Sealer>,
@@ -132,7 +148,7 @@ impl Tokens {
         let tokens = connection.tokens.as_ref();
         let tokens = tokens.ok_or(TokenError::AccessRemoved)?;
         let now = shared.clock.now();
-        let access = shared.open(user, &tokens.access);
+        let access = shared.open(user, &tokens.access, Kind::Access);
         if now <= tokens.refresh_at() {
             return access;
         }
@@ -154,7 +170,7 @@ impl Tokens {
             let connection = self.shared.connection(user).await?;
             let tokens = connection.tokens.as_ref();
             let tokens = tokens.ok_or(TokenError::AccessRemoved)?;
-            if self.shared.open(user, &tokens.access)? != *refused {
+            if self.shared.open(user, &tokens.access, Kind::Access)? != *refused {
                 return self.get(user).await;
             }
             let running = self.running(user, Some(refused));
@@ -208,7 +224,7 @@ impl Tokens {
         let now = self.shared.clock.now();
         let saved = saved.filter(|(_, tokens)| is_good(tokens.expires_at(), now));
         Ok(saved.and_then(|(access, tokens)| {
-            let token = self.shared.open(user, &tokens.access).ok()?;
+            let token = self.shared.open(user, &tokens.access, Kind::Access).ok()?;
             Some((access, token))
         }))
     }
@@ -239,8 +255,11 @@ impl Shared {
         }
     }
 
-    fn open(&self, user: &str, sealed: &str) -> Outcome {
-        self.sealer.open(sealed, user).map_err(|error| {
+    fn open(&self, user: &str, sealed: &str, kind: Kind) -> Outcome {
+        let opened = self.sealer.open(sealed, &kind.of(user));
+        // Older versions sealed both kinds with the user alone.
+        let opened = opened.or_else(|_| self.sealer.open(sealed, user));
+        opened.map_err(|error| {
             tracing::error!(user, %error, "saved tokens do not open, was TRADINX_TOKEN_KEY changed?");
             TokenError::Unavailable
         })
@@ -262,8 +281,10 @@ impl Shared {
             UNKNOWN_LIFE
         });
         let tokens = SealedTokens::new(
-            self.sealer.seal(pair.access.expose(), user),
-            self.sealer.seal(pair.refresh.expose(), user),
+            self.sealer
+                .seal(pair.access.expose(), &Kind::Access.of(user)),
+            self.sealer
+                .seal(pair.refresh.expose(), &Kind::Refresh.of(user)),
             asked_at + lasts,
             refresh_at(asked_at, lasts),
         );

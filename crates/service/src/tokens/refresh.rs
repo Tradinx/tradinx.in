@@ -11,7 +11,7 @@ use tradinx_core::Secret;
 use super::memory::{Claim, Verdict};
 use super::plan::{age, is_good, may_repeat, next_step, Seen, Step, Try};
 use super::turns::Turn;
-use super::{Outcome, Shared, TokenError};
+use super::{Kind, Outcome, Shared, TokenError};
 use crate::store::{Connection, Marks, SealedTokens, StoreError};
 
 /// How often to look whether another process has the new pair.
@@ -132,7 +132,7 @@ impl Refresh<'_> {
     async fn what_there_is(&self) -> Outcome {
         let connection = self.shared.connection(self.user).await?;
         let tokens = connection.tokens.ok_or(TokenError::AccessRemoved)?;
-        let access = self.shared.open(self.user, &tokens.access)?;
+        let access = self.shared.open(self.user, &tokens.access, Kind::Access)?;
         let is_good = is_good(tokens.expires_at(), self.now()) && self.refused != Some(&access);
         is_good.then_some(access).ok_or(TokenError::Unavailable)
     }
@@ -144,8 +144,10 @@ impl Refresh<'_> {
         let (Some(connection), Some(tokens)) = (&connection, tokens) else {
             return Ok(Some(Err(TokenError::AccessRemoved)));
         };
-        let opened = |sealed| self.shared.open(self.user, sealed);
-        let (Ok(access), Ok(refresh)) = (opened(&tokens.access), opened(&tokens.refresh)) else {
+        let opened = |sealed, kind| self.shared.open(self.user, sealed, kind);
+        let access = opened(&tokens.access, Kind::Access);
+        let refresh = opened(&tokens.refresh, Kind::Refresh);
+        let (Ok(access), Ok(refresh)) = (access, refresh) else {
             return Ok(Some(Err(TokenError::Unavailable)));
         };
         match next_step(&self.seen(tokens, connection.marks, &access)) {

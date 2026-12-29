@@ -54,9 +54,10 @@ impl Config {
         let public_url = "TRADINX_PUBLIC_URL";
         let site_url = "TRADINX_SITE_URL";
         let token_key = "TRADINX_TOKEN_KEY";
+        let mongodb_uri = checked(mongodb_uri, required(mongodb_uri)?, is_mongodb_uri)?;
         let public_url = web_address(public_url, &required(public_url)?)?;
         Ok(Config {
-            mongodb_uri: checked(mongodb_uri, required(mongodb_uri)?, is_mongodb_uri)?,
+            mongodb_uri,
             mongodb_db: or_default("TRADINX_MONGODB_DB", DEFAULT_MONGODB_DB),
             cirrus_api: web_address(cirrus_api, &or_default(cirrus_api, DEFAULT_CIRRUS_API))?,
             cirrus_client_id: required("TRADINX_CIRRUS_CLIENT_ID")?,
