@@ -4,7 +4,7 @@
 
 use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
-use tradinx::run::{NotReady, TurnOnError};
+use tradinx::run::{Applied, ChangeError, NotReady, TurnOnError};
 use tradinx_core::{Setup, SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
@@ -108,6 +108,33 @@ async fn an_exit_does_not_leave_for_a_setup_that_could_not_be_turned_off() {
         until_all_are_off(&house).await;
         assert_eq!((house.position("F1"), house.sends()), (75, sends), "{name}");
     }
+}
+
+/// It counts as off and is saved as on, so an answer to either would be wrong.
+#[tokio::test]
+async fn no_command_changes_a_setup_that_is_still_being_turned_off() {
+    let (house, service) = House::holding("off_commands", &["F1"], 75).await;
+    cannot_be_saved(&house, true).await;
+    remove(&house).await;
+    until_text(&house, NOT_OFF).await;
+    let mut other = house.setup().await;
+    other.followers[0].max_lots = 3;
+
+    let away = ChangeError::NotReady(NotReady::DatabaseAway);
+    let off = in_time(service.runner.turn_off(USER, "S1", true)).await;
+    assert_eq!(off, Err(away.clone()));
+    let changed = in_time(service.runner.apply(USER, &other)).await;
+    assert_eq!(changed, Err(away));
+
+    cannot_be_saved(&house, false).await;
+    until_off(&house, "S1").await;
+    let is_changed = || async {
+        let done = service.runner.apply(USER, &other).await;
+        matches!(done, Ok(Applied::Changed | Applied::Same))
+    };
+    house.pass_until("it cannot be changed", is_changed).await;
+    let off = in_time(service.runner.turn_off(USER, "S1", true)).await;
+    assert!(!off.unwrap().was_on);
 }
 
 /// The book begins a new day. S1 is still saved as on, but nothing exits its units.

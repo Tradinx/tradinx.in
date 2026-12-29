@@ -149,6 +149,7 @@ impl UserLoop {
     async fn turn_off(&mut self, request: &TurnOff) -> Result<TurnedOff, ChangeError> {
         let (store, user) = (self.ctx.store.clone(), self.ctx.user.clone());
         let id = &request.setup_id;
+        self.is_saved_as_it_counts(id)?;
         let setup = store.setup(&user, id).await?.ok_or(StoreError::NotFound)?;
         let mut done = TurnedOff {
             was_on: setup.state != SetupState::Off,
@@ -181,6 +182,16 @@ impl UserLoop {
         Ok(done)
     }
 
+    /// A setup that could not be saved as off when the access was removed counts
+    /// as off, and that is tried again all the time. Nothing else changes it
+    /// before that.
+    fn is_saved_as_it_counts(&self, setup_id: &str) -> Result<(), ChangeError> {
+        match self.ctx.removed.is_not_off(setup_id) {
+            true => Err(ChangeError::NotReady(NotReady::DatabaseAway)),
+            false => Ok(()),
+        }
+    }
+
     pub(super) async fn on_apply(&mut self, request: Apply) -> Result<(), StoreError> {
         if request.answer.is_closed() {
             // Whoever asked has gone, and would not know that it is saved.
@@ -200,6 +211,7 @@ impl UserLoop {
 
     async fn apply(&self, wanted: &Setup) -> Result<Applied, ChangeError> {
         let (store, user) = (&self.ctx.store, &self.ctx.user);
+        self.is_saved_as_it_counts(&wanted.id)?;
         let Some(saved) = store.setup(user, &wanted.id).await? else {
             store.create_setup(user, &like(None, wanted)).await?;
             return Ok(Applied::Created);
