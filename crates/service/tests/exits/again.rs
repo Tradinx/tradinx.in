@@ -38,7 +38,11 @@ async fn it_is_told_at_once_and_sold_five_seconds_later() {
     assert_eq!(end(&first), (CopyState::Rejected, 75, 0));
     until_flat(&room, "F1").await;
 
-    assert_eq!(told(&mut room), [AlertKind::ExitNeeded]);
+    let news = room.desk.notices.try_recv().unwrap().alert;
+    assert_eq!(news.kind, AlertKind::ExitNeeded);
+    let text = news.text;
+    assert!(text.contains("One more try follows by itself"), "{text}");
+    assert!(told(&mut room).is_empty());
     assert!(room.alerts().await.is_empty());
     let sells = room.sells("F1");
     assert_eq!((sells.len(), room.sold("F1")), (1, 75));
@@ -65,6 +69,9 @@ async fn there_is_no_third_try() {
 
     assert_eq!((room.exits().len(), room.sold("F1")), (2, 0));
     assert_eq!(room.alert_kinds().await, [AlertKind::ExitNeeded]);
+    // Nobody is told to wait for another one.
+    let text = room.text_of(AlertKind::ExitNeeded).await;
+    assert!(text.contains("The exit did not go through"), "{text}");
     assert_eq!(room.desk.held("F1").await, 75);
     // The next exit of the lead has a second one of its own.
     assert!(room.open_exits().await.is_empty());

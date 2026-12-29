@@ -23,8 +23,12 @@ fn whoever_may_exit_units_is_told_what_to_choose_here() {
     let by_hand = Left { by_hand: 75, ..ALL };
     let failed = || Cause::Failed("Why.".into());
     let done_first = "then choose \"Done\" instead: nothing here exits them any more after that";
+    let rejected = || Cause::Rejected("Why.".into());
     for told in [
         copying.left(failed(), ALL, None),
+        copying.left(rejected(), ALL, None),
+        copying.left(rejected(), by_hand, None),
+        stopped.left(rejected(), ALL, None),
         copying.left(Cause::NoExit, ALL, None),
         copying.left(failed(), by_hand, None),
         copying.left(Cause::NoExit, by_hand, None),
@@ -80,6 +84,11 @@ fn nothing_is_said_to_happen_by_itself_that_does_not() {
         text.contains("by itself")
     };
     assert!(does(copying.left(failed(), ALL, None)));
+    let rejected = || Cause::Rejected("Why.".into());
+    let text = copying.left(rejected(), ALL, None).text;
+    assert!(text.contains("One more try follows by itself within seconds. Do nothing by hand before it has ended."), "{text}");
+    assert!(!does(copying.left(rejected(), by_hand(75), None)));
+    assert!(!does(stopped.left(rejected(), ALL, None)));
     assert!(does(copying.left(Cause::HeldBack, ALL, None)));
     assert!(does(copying.in_doubt("C1", 75)));
     assert!(!does(copying.left(failed(), by_hand(75), None)));

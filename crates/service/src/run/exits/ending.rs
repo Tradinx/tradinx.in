@@ -2,6 +2,7 @@
 
 use tradinx_core::{Book, Copy, CopyState, ExitTry, Halt, Setup, SkipReason};
 
+use super::again::is_second;
 use super::answer::{then, Then};
 use super::progress::Progress;
 use crate::alerts::{AlertKind, Cause};
@@ -22,7 +23,7 @@ pub enum Ending {
     Dropped(SkipReason),
     /// Nothing of it is on its way, and it is not tried again.
     Failed { kind: AlertKind, why: String },
-    /// The same after the broker has rejected it. A little later it may take it.
+    /// The same after the broker has rejected it. One more try follows.
     Rejected(String),
     /// An order of an exit before it could still close the units for too long.
     HeldBack,
@@ -42,7 +43,8 @@ impl Ending {
     /// Why units of the position are open from now on, if nothing closes them.
     pub fn cause(&self) -> Option<Cause> {
         match self {
-            Ending::Failed { why, .. } | Ending::Rejected(why) => Some(Cause::Failed(why.clone())),
+            Ending::Failed { why, .. } => Some(Cause::Failed(why.clone())),
+            Ending::Rejected(why) => Some(Cause::Rejected(why.clone())),
             Ending::HeldBack => Some(Cause::HeldBack),
             Ending::Dropped(_) => Some(Cause::Stopped),
             // Its own units are in doubt, which is told apart from the others.
@@ -92,6 +94,14 @@ pub fn why_dropped(copy: &Copy, setup: Option<&Setup>) -> Option<SkipReason> {
     }
 }
 
+/// There is no third one.
+fn rejected(copy: &Copy, why: String) -> Ending {
+    match is_second(copy) {
+        true => Ending::failed(why),
+        false => Ending::Rejected(why),
+    }
+}
+
 /// What the last try leads to, once its orders are over. None when there is
 /// something left to try. `is_last` says that there is no other try after it,
 /// and `is_seen_as_now` see there.
@@ -108,14 +118,14 @@ pub fn after_try(
         return Some(Ending::Unknown);
     }
     if let Some(why) = &progress.rejected {
-        return Some(Ending::Rejected(why.clone()));
+        return Some(rejected(copy, why.clone()));
     }
     let why = || copy.message.clone().unwrap_or_default();
     let failed = |kind| Some(Ending::Failed { kind, why: why() });
     let last = copy.tries.last()?;
     let refused = match last.refusal.as_deref().map(then) {
         None | Some(Then::TryAgain) => None,
-        Some(Then::Rejected) => Some(Ending::Rejected(why())),
+        Some(Then::Rejected) => Some(rejected(copy, why())),
         Some(Then::GiveUp | Then::Closed) => failed(AlertKind::ExitNeeded),
         Some(Then::LogIn) => failed(AlertKind::LoginNeeded),
         Some(Then::AskForAccess) => failed(AlertKind::AccessRemoved),

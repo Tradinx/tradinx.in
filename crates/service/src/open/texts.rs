@@ -100,6 +100,7 @@ impl Place<'_> {
         let kind = match &cause {
             Cause::Late(_) => AlertKind::LateFillNotExited,
             Cause::Failed(_)
+            | Cause::Rejected(_)
             | Cause::HeldBack
             | Cause::Stopped
             | Cause::NoExit
@@ -108,12 +109,17 @@ impl Place<'_> {
         };
         let text = match &cause {
             Cause::HeldBack => held_back(&open, left.by_hand, words, is_all),
-            Cause::Failed(why) if is_all => failed_by_hand(&open, why, words),
+            Cause::Failed(why) | Cause::Rejected(why) if is_all => {
+                failed_by_hand(&open, why, words)
+            }
             // Nothing exits the others either.
-            Cause::Failed(why) if !self.is_copying => failed_at_last(&open, why, words),
+            Cause::Failed(why) | Cause::Rejected(why) if !self.is_copying => {
+                failed_at_last(&open, why, words)
+            }
             Cause::NoExit | Cause::Asked | Cause::StillHeld(_) if is_all => {
                 only_by_hand(&open, words)
             }
+            Cause::Rejected(why) => rejected(&open, why, words) + &some_by_hand(left.by_hand),
             Cause::Failed(why) => failed(&open, why, words) + &some_by_hand(left.by_hand),
             Cause::NoExit | Cause::Asked | Cause::StillHeld(_) => {
                 no_exit(&open, words) + &some_by_hand(left.by_hand)
@@ -362,6 +368,18 @@ fn failed(open: &str, why: &str, words: &Words) -> String {
         "The exit did not go through: {} {open} are still to be exited. It is tried again by \
          itself: with the next exit of the lead, when the market opens next, or after a new \
          connection to Cirrus. You do not have to wait for that. {}",
+        sentence(why),
+        words.choose()
+    )
+}
+
+/// While one more try follows. The user must not be faster, or it could take units
+/// of their own. When nothing came of it, this is still true.
+fn rejected(open: &str, why: &str, words: &Words) -> String {
+    format!(
+        "The broker has rejected the exit: {} {open} are still to be exited. One more try follows \
+         by itself within seconds. Do nothing by hand before it has ended. If this alert is still \
+         open after two minutes: {}",
         sentence(why),
         words.choose()
     )

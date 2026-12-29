@@ -25,9 +25,6 @@ const AGAIN: &str = "again";
 /// Goes on beside everything else. After a restart all that is owed is asked for
 /// anyway.
 pub fn try_again(ctx: &Ctx, rejected: &Copy) {
-    if is_second(rejected) {
-        return;
-    }
     let (ctx, rejected) = (ctx.clone(), rejected.clone());
     tokio::spawn(async move {
         tokio::select! {
@@ -41,7 +38,7 @@ pub fn try_again(ctx: &Ctx, rejected: &Copy) {
 }
 
 /// `give` ends its IDs with this word, the version of the book and the time.
-fn is_second(copy: &Copy) -> bool {
+pub fn is_second(copy: &Copy) -> bool {
     copy.id.rsplit(':').nth(2) == Some(AGAIN)
 }
 
