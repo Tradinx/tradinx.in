@@ -7,8 +7,8 @@
 use proptest::prelude::*;
 use tradinx_core::{
     done_by_hand, exit_by_hand, on_copy_ended, on_exit_dropped, on_exit_failed, on_exit_unknown,
-    on_units_gone, open_units, plan_exit, take_lead_position, units_by_hand, units_due,
-    units_too_many, Book, Copy, CopyKind, FollowerState, LeadOrder, NotYet, OpenUnits, Side,
+    on_units_gone, open_units, plan_exit, put_aside, take_lead_position, units_by_hand, units_due,
+    units_too_many, Book, Copy, CopyKind, FollowerState, LeadOrder, NotYet, OpenUnits, Side, Whose,
 };
 
 use crate::common::*;
@@ -28,6 +28,11 @@ pub enum Hand {
         lots: i64,
     },
     Press(usize),
+    /// The same for units that the rules may exit too, or for all.
+    Aside {
+        at: usize,
+        is_all: bool,
+    },
     Done(usize),
     /// The user sells some of them in the app of the broker.
     Sells {
@@ -43,6 +48,7 @@ pub fn hands() -> impl Strategy<Value = Hand> {
     prop_oneof![
         4 => (0..2usize, -4..8i64).prop_map(|(key, lots)| Hand::Take { key, lots }),
         4 => at().prop_map(Hand::Press),
+        2 => (at(), any::<bool>()).prop_map(|(at, is_all)| Hand::Aside { at, is_all }),
         1 => at().prop_map(Hand::Done),
         1 => (at(), 1..4i64).prop_map(|(at, lots)| Hand::Sells { at, lots }),
         2 => at().prop_map(Hand::Login),
@@ -140,6 +146,7 @@ impl World {
         match hand {
             Hand::Take { key, lots } => self.take_over(KEYS[key], lots * LOT),
             Hand::Press(place) => self.press(at(place)),
+            Hand::Aside { at: place, is_all } => self.put_aside(at(place), is_all),
             Hand::Done(place) => {
                 self.done(at(place));
                 Ok(())
@@ -220,6 +227,23 @@ impl World {
             aside.exit = Some(None);
             self.book = book;
             self.line.push(copy);
+        }
+        Ok(())
+    }
+
+    fn put_aside(&mut self, at: Place, is_all: bool) -> Checked {
+        let whose = match is_all {
+            true => Whose::All,
+            false => Whose::NotOfTheLead,
+        };
+        let is_on_its_way = self.line.iter().any(|copy| place(copy) == at);
+        let put = put_aside(&self.book, &account(at.0), &key(at.1), whose);
+        prop_assert_eq!(put.is_err(), is_on_its_way, "at {:?}", at);
+        if let Ok(book) = put {
+            self.book = book;
+            let position = self.positions.get_mut(&at).unwrap();
+            let units = position.gives(&self.leads[at.1], is_all);
+            self.asides.get_mut(&at).unwrap().units += units;
         }
         Ok(())
     }

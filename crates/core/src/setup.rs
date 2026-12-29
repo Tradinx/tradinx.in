@@ -48,13 +48,34 @@ pub struct Follower {
     pub state: FollowerState,
 }
 
+/// How far copying is stopped for an account. Each stops more than the one before
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Halt {
+    /// It gets exits. It may be paused.
+    No,
+    Stopped,
+    /// It is not a follower of the setup any more.
+    Removed,
+    Off,
+}
+
 impl Setup {
+    pub fn halt_of(&self, account: &AccountId) -> Halt {
+        if self.state == SetupState::Off {
+            return Halt::Off;
+        }
+        let mut followers = self.followers.iter();
+        match followers.find(|row| row.account == *account) {
+            None => Halt::Removed,
+            Some(row) if row.state == FollowerState::Stopped => Halt::Stopped,
+            Some(_) => Halt::No,
+        }
+    }
+
     /// True when this account still gets exits. A pause only stops entries.
     pub fn is_copying(&self, account: &AccountId) -> bool {
-        let mut followers = self.followers.iter();
-        let found = followers.find(|row| row.account == *account);
-        self.state != SetupState::Off
-            && found.is_some_and(|follower| follower.state != FollowerState::Stopped)
+        self.halt_of(account) == Halt::No
     }
 }
 

@@ -268,6 +268,44 @@ impl Position {
         units
     }
 
+    /// The user takes the units that the lead does not hold, or all. Those that may be
+    /// sold stay. Gives them with their sign. Nothing is on its way.
+    pub fn gives(&mut self, lead: &Lead, is_all: bool) -> i64 {
+        if self.net == 0 {
+            return 0;
+        }
+        let side = if self.net > 0 { Side::Sell } else { Side::Buy };
+        let sum = |units: fn(&Lost) -> i64| self.lost_of(side).map(units).sum::<i64>();
+        let (all, doubted) = match is_all {
+            true => (self.net.abs(), sum(|lost| lost.units)),
+            false => (self.not_of_the_lead(lead), sum(|lost| lost.due)),
+        };
+        let units = self.net.signum() * (all - doubted).max(0);
+        if is_all || self.net * lead.net <= 0 {
+            self.asked.clear();
+            self.filled.clear();
+        }
+        let of_the_lead = |id: &String| {
+            let mut orders = lead.orders.iter();
+            let order = orders.find(|order| order.id == *id && order.left > 0)?;
+            let filled = Decimal::from(*self.filled.get(id)?);
+            Some(filled * Decimal::from(order.left) / Decimal::from(order.units))
+        };
+        let asked = self.asked.keys();
+        let asked = asked.filter_map(|id| Some((id.clone(), of_the_lead(id)?)));
+        self.asked = asked.collect();
+        for lost in self
+            .lost
+            .iter_mut()
+            .filter(|lost| is_all && lost.side == side)
+        {
+            lost.due = lost.units;
+        }
+        self.due.retain(|due| due.by.is_some());
+        self.net -= units;
+        units
+    }
+
     /// An exit on its way is for more than is due.
     pub fn sells_too_much(&self, lead: &Lead) -> bool {
         let mut exits = self.exits.iter();

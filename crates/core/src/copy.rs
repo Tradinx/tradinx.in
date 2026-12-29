@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::entry::SkipReason;
 use crate::exit::Share;
+use crate::setup::Halt;
 use crate::types::{AccountId, PositionKey, Side};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -143,6 +144,10 @@ pub struct Copy {
     /// book owes the units that it did not close.
     #[serde(default)]
     pub is_left_behind: bool,
+    /// Of an exit that the user asked for: how far copying was stopped by then. It
+    /// ends when copying is stopped further. None for all others.
+    #[serde(default)]
+    pub asked_while: Option<Halt>,
     pub filled_units: i64,
     pub average_price: Option<Decimal>,
     /// The number in the key of the last request.

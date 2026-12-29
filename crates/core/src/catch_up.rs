@@ -99,6 +99,7 @@ pub(crate) fn exit(
         closed_too_many: 0,
         maybe_too_many: 0,
         is_left_behind: false,
+        asked_while: None,
         filled_units: 0,
         average_price: None,
         attempt: 0,
