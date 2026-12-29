@@ -38,12 +38,15 @@ test('from the login to the first copy', async ({ page, site }) => {
 })
 
 test('problems: exit now and mark as done', async ({ page, site }) => {
-  await site.order({ scene: 'problems', settings: { doneError: 'doesNotFit' } })
+  await site.order({ scene: 'problems', settings: { alertError: 'doesNotFit' } })
   await page.goto('/overview')
   const alerts = page.getByRole('region', { name: 'Alerts' })
   await expect(alerts.getByRole('heading')).toHaveCount(4)
   await alerts.getByRole('button', { name: 'Exit now' }).click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Exit now' }).click()
+  const exit = page.getByRole('dialog', { name: 'Exit now?' })
+  await exit.getByRole('button', { name: 'Exit now' }).click()
+  await expect(exit.getByText(/holds 60 units/)).toBeVisible()
+  await exit.getByRole('button', { name: 'Exit anyway' }).click()
   await expect(page.getByText(/The exit is on its way/)).toBeVisible()
   await expect(alerts.getByRole('heading', { name: 'Exit needed' })).toHaveCount(0, { timeout: 10_000 })
 
@@ -62,6 +65,7 @@ test('turning off with open units', async ({ page, site }) => {
   await page.getByRole('button', { name: 'Turn off Index options' }).click()
   const question = page.getByRole('dialog', { name: 'Turn off Index options?' })
   await expect(question.getByRole('listitem')).toHaveCount(10)
+  await expect(question.getByRole('heading')).toBeInViewport()
   await question.getByRole('button', { name: 'Turn off' }).click()
   const note = page.getByRole('status').filter({ hasText: 'This setup is off.' })
   await expect(note.getByRole('listitem')).toHaveCount(10)

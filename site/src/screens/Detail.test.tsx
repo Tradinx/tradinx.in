@@ -189,38 +189,53 @@ test('exit now asks first and sends once', async () => {
   await user.dblClick(question.getByRole('button', { name: 'Exit now' }))
   await screen.findByText(/The exit is on its way/)
   expect(asked(world, 'POST')).toEqual(['POST /alerts/exit/exit'])
+  expect(bodies(world)).toEqual([{ seen: 'exit-1', numbersSeen: false }])
 })
 
-const markAsDone = async (doneError: 'doesNotFit' | 'changed') => {
+const ACTS = [
+  { act: 'done', id: 'unknown', button: 'Mark as done', title: 'Mark this as done?', about: /will not exit these units/, anyway: 'Mark as done anyway' },
+  { act: 'exit', id: 'exit', button: 'Exit now', title: 'Exit now?', about: /to Fyers 0258 again at market price/, anyway: 'Exit anyway' },
+]
+
+const actOn = async ({ id, button: name, title, about }: (typeof ACTS)[number], alertError: 'doesNotFit' | 'changed') => {
   const opened = openPage('/setups/main', 'problems', (world) => {
-    world.settings = { ...world.settings, doneError }
-    world.set({ alerts: world.state.alerts.filter((row) => row.id === 'unknown') })
+    world.settings = { ...world.settings, alertError }
+    world.set({ alerts: world.state.alerts.filter((row) => row.id === id) })
   })
-  await press(opened.user, 'Mark as done')
-  const question = await dialog('Mark this as done?')
-  question.getByText(/will not exit these units/)
-  await opened.user.click(question.getByRole('button', { name: 'Mark as done' }))
+  await press(opened.user, name)
+  const question = await dialog(title)
+  question.getByText(about)
+  await opened.user.click(question.getByRole('button', { name }))
   return { ...opened, question }
 }
 
-test('mark as done that does not fit shows the numbers, and the user decides again', async () => {
-  const { world, user, question } = await markAsDone('doesNotFit')
+test.each(ACTS)('$act that does not fit shows the numbers, and the user decides again', async (row) => {
+  const { world, user, question } = await actOn(row, 'doesNotFit')
   await question.findByText(/holds 60 units, but without these units it should hold 30/)
   question.getByText(/BANKNIFTY 29 Dec 59500 CE in Upstox 7734$/, { selector: 'li' })
-  expect(bodies(world)).toEqual([{ seen: 'unknown-1', numbersSeen: false }])
-  await user.click(question.getByRole('button', { name: 'Mark as done anyway' }))
+  expect(question.queryByText(/Only what was copied is closed/)).toBeNull()
+  expect(bodies(world)).toEqual([{ seen: `${row.id}-1`, numbersSeen: false }])
+  await user.click(question.getByRole('button', { name: row.anyway }))
   await waitFor(() => expect(noDialog()).toBe(true))
-  expect(bodies(world).at(-1)).toEqual({ seen: 'unknown-1', numbersSeen: true })
+  expect(bodies(world)).toEqual([{ seen: `${row.id}-1`, numbersSeen: false }, { seen: `${row.id}-1`, numbersSeen: true }])
 })
 
-test('mark as done on an alert that has changed shows the new one, and sends only that', async () => {
-  const { world, user, question } = await markAsDone('changed')
+test.each(ACTS)('$act on an alert that has changed shows the new one, and sends only that', async (row) => {
+  const { world, user, question } = await actOn(row, 'changed')
   await question.findByText('This alert has changed.')
   question.getByText(/Now 2 lots are open in Upstox 7734/)
   expect(bodies(world)).toHaveLength(1)
-  await user.click(question.getByRole('button', { name: 'Mark as done' }))
+  await user.click(question.getByRole('button', { name: row.button }))
   await waitFor(() => expect(noDialog()).toBe(true))
-  expect(bodies(world).at(-1)).toEqual({ seen: 'unknown-2', numbersSeen: false })
+  expect(bodies(world)).toEqual([{ seen: `${row.id}-1`, numbersSeen: false }, { seen: `${row.id}-2`, numbersSeen: false }])
+})
+
+test.each(ACTS)('$act: cancelling after the numbers sends nothing more', async (row) => {
+  const { world, user, question } = await actOn(row, 'doesNotFit')
+  await question.findByText(/holds 60 units/)
+  await user.click(question.getByRole('button', { name: 'Cancel' }))
+  expect(noDialog()).toBe(true)
+  expect(bodies(world)).toHaveLength(1)
 })
 
 test('an answer that cannot be shown never looks like a page without positions', async () => {

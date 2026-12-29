@@ -1,7 +1,7 @@
-import { type ReactNode, useId, useState } from 'react'
+import { type ReactNode, useEffect, useId, useState } from 'react'
 import { get } from '../api/client.ts'
 import type { Copy, CopyPage, CopyState } from '../api/types.ts'
-import { useLive } from '../api/useLive.ts'
+import { type Live, useLive } from '../api/useLive.ts'
 import { dayText, indiaDay } from '../format.ts'
 import { ALWAYS_MS } from '../pace.ts'
 import { CopyTable } from '../parts/CopyTable.tsx'
@@ -41,44 +41,42 @@ async function askPages(filter: Filter, pages: number, signal: AbortSignal): Pro
 
 export function History() {
   const { query } = usePlace()
+  const { accounts } = useShared()
   const today = indiaDay(Date.now())
   const filter = filterOf(query, today)
-  const key = queryOf(filter).toString()
+  const { live, showMore } = useCopies(filter)
+  const { rows = [], next = null } = live.value ?? {}
   return (
     <Page title="History">
       <h1>History</h1>
-      <Filters filter={filter} today={today} />
-      <Copies key={key} name={key} filter={filter} />
+      <Filters filter={filter} today={today}>
+        <p role="status">{rows.length > 0 && `${countText(rows, next !== null)} on ${dayText(filter.day)}`}</p>
+      </Filters>
+      <Loaded live={live} also={[accounts]}>
+        {() => (
+          <>
+            <OldValues lives={[live]} />
+            {rows.length === 0 ? <Nothing filter={filter} /> : <CopyTable name="Copies" copies={rows} />}
+            {next !== null && <p><button type="button" className="btn" onClick={showMore}>Show more</button></p>}
+          </>
+        )}
+      </Loaded>
       <small>History is kept for 2 years.</small>
     </Page>
   )
 }
 
-function Copies({ name, filter }: { name: string; filter: Filter }) {
-  const [pages, setPages] = useState(1)
-  const { accounts } = useShared()
-  const live = useLive(name, (signal) => askPages(filter, pages, signal), ALWAYS_MS)
-  const showMore = () => {
-    setPages(pages + 1)
-    // The next request reads the new number once the page is drawn again.
-    setTimeout(live.refresh)
-  }
-  return (
-    <Loaded live={live} also={[accounts]}>
-      {({ rows, next }) => (
-        <>
-          <OldValues lives={[live]} />
-          {rows.length === 0 ? <Nothing filter={filter} /> : (
-            <>
-              <p role="status">{countText(rows, next !== null)} on {dayText(filter.day)}</p>
-              <CopyTable name="Copies" copies={rows} />
-              {next !== null && <p><button type="button" className="btn" onClick={showMore}>Show more</button></p>}
-            </>
-          )}
-        </>
-      )}
-    </Loaded>
-  )
+/** Another filter begins with one page again. */
+function useCopies(filter: Filter): { live: Live<CopyPage>; showMore: () => void } {
+  const key = queryOf(filter).toString()
+  const [shown, setShown] = useState({ key, pages: 1 })
+  const pages = shown.key === key ? shown.pages : 1
+  const live = useLive(key, (signal) => askPages(filter, pages, signal), ALWAYS_MS)
+  const { refresh } = live
+  useEffect(() => {
+    if (pages > 1) refresh()
+  }, [pages, refresh])
+  return { live, showMore: () => setShown({ key, pages: pages + 1 }) }
 }
 
 const countText = (rows: Copy[], hasMore: boolean): string => {
@@ -90,7 +88,7 @@ const Nothing = ({ filter: { day, account, state } }: { filter: Filter }) => (
   <p className="empty">{account || state ? 'No orders match. Try another account or result.' : `Nothing was copied on ${dayText(day)}.`}</p>
 )
 
-function Filters({ filter, today }: { filter: Filter; today: string }) {
+function Filters({ filter, today, children }: { filter: Filter; today: string; children: ReactNode }) {
   const { accounts } = useShared()
   const known = (accounts.value ?? []).map((row) => row.id)
   // An account that is gone from Cirrus still has its history.
@@ -120,6 +118,7 @@ function Filters({ filter, today }: { filter: Filter; today: string }) {
           </select>
         )}
       </Field>
+      {children}
     </div>
   )
 }

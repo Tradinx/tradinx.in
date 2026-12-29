@@ -15,7 +15,7 @@ test('it shows the day, the setups and the latest copies', async () => {
   expect(screen.getByText(/Zerodha 4821 to Dhan 1190, Upstox 7734, Fyers 0258, Paper account practice 1/)).toBeTruthy()
   const rows = within(screen.getByRole('table')).getAllByRole('row')
   expect(rows).toHaveLength(5)
-  expect(rows[3]?.textContent).toContain('Not enough margin')
+  expect(rows[3]?.textContent).toContain('Broker said: not enough margin')
 })
 
 test('it is loading until the first answer', () => {

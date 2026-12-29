@@ -1,11 +1,10 @@
 import { type ReactNode, useState } from 'react'
-import { send } from '../api/client.ts'
 import type { Alert, AlertAct } from '../api/types.ts'
 import { since } from '../format.ts'
 import { BrokersLink, LoginLink } from '../links.tsx'
 import { fullName, nameOf, useNow, useShared } from '../shared.ts'
-import { DoneQuestion } from './DoneQuestion.tsx'
-import { Confirm } from './questions.tsx'
+import { doneText } from '../words.ts'
+import { AlertQuestion } from './AlertQuestion.tsx'
 
 const MINUTE = 60_000
 
@@ -44,6 +43,11 @@ function AlertCard({ alert, onChanged }: { alert: Alert; onChanged: () => void }
   const now = useNow(MINUTE)
   const [asking, setAsking] = useState<'exit' | 'done' | null>(null)
   const close = () => setAsking(null)
+  const aboutExit = ({ account }: Alert, isMisfit: boolean) => {
+    const exit = `This sends the exit${account === null ? '' : ` to ${fullName(accounts.value, account)}`} again at market price.`
+    // When the numbers do not fit, nobody knows whose units the exit would close.
+    return `${exit} ${isMisfit ? 'It may then close units that are your own. Check your broker’s app first.' : 'Only what was copied is closed.'}`
+  }
   const finish = (text: string) => {
     close()
     say(text)
@@ -61,14 +65,13 @@ function AlertCard({ alert, onChanged }: { alert: Alert; onChanged: () => void }
       <div><h3>{alert.title}</h3><p>{alert.text}</p><small>Since {since(alert.since, now)}</small></div>
       {alert.can.length > 0 && <div className="row">{alert.can.map((act) => <span key={act}>{buttons[act]}</span>)}</div>}
       {asking === 'exit' && (
-        <Confirm title="Exit now?" yes="Exit now" onClose={close}
-          send={() => send('POST', `/alerts/${encodeURIComponent(alert.id)}/exit`)}
-          onDone={() => finish('The exit is on its way. The alert goes away when it is done.')}>
-          <p>{alert.text}</p>
-          <p>This sends the exit{alert.account !== null && ` to ${fullName(accounts.value, alert.account)}`} again at market price. Only what was copied is closed.</p>
-        </Confirm>
+        <AlertQuestion alert={alert} act="exit" title="Exit now?" yes="Exit now" yesAnyway="Exit anyway" about={aboutExit}
+          onClose={close} onChanged={onChanged} onDone={() => finish('The exit is on its way. The alert goes away when it is done.')} />
       )}
-      {asking === 'done' && <DoneQuestion alert={alert} onClose={close} onChanged={onChanged} onDone={() => finish('Marked as done')} />}
+      {asking === 'done' && (
+        <AlertQuestion alert={alert} act="done" title="Mark this as done?" yes="Mark as done" yesAnyway="Mark as done anyway" about={(shown) => doneText(shown.kind)}
+          onClose={close} onChanged={onChanged} onDone={() => finish('Marked as done')} />
+      )}
     </li>
   )
 }

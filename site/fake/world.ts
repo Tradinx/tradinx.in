@@ -28,8 +28,8 @@ export type Settings = {
   fillMs: number
   /** The next start ends with this. */
   startError: ApiError | null
-  /** "Mark as done" ends with this first. */
-  doneError: 'doesNotFit' | 'changed' | null
+  /** "Exit now" and "Mark as done" end with this first. */
+  alertError: 'doesNotFit' | 'changed' | null
 }
 
 const PAGE = 100
@@ -39,7 +39,7 @@ export class World {
   readonly now: () => number
   /** Every request that has arrived, for tests. */
   requests: Request[] = []
-  settings: Settings = { workMs: 1500, fillMs: 1200, startError: null, doneError: null }
+  settings: Settings = { workMs: 1500, fillMs: 1200, startError: null, alertError: null }
   #state: State
   #dues: { at: number; change: (state: State) => Partial<State> }[] = []
 
@@ -120,7 +120,7 @@ export class World {
       'DELETE setups/*': () => deleteSetup(context, id, request.body),
       [`POST setups/*/${act}`]: () => onSetup(context, id, act, request.body),
       [`POST setups/*/followers/*/${accountAct}`]: () => onSetup(context, id, accountAct, request.body, account),
-      'POST alerts/*/exit': () => this.#exitAlert(id),
+      'POST alerts/*/exit': () => this.#exitAlert(id, request.body),
       'POST alerts/*/done': () => this.#doneAlert(id, request.body),
       'POST disconnect': () => this.#disconnect(request.body),
     }
@@ -133,29 +133,35 @@ export class World {
     return ok({ ...setup, copies: this.#state.copies.filter((row) => row.setup === id).slice(0, 50) })
   }
 
-  #exitAlert(id: string): Result {
-    const alert = this.#state.alerts.find((row) => row.id === id)
-    if (!alert) return refuse(404, 'notFound', 'This alert is closed already.')
+  #exitAlert(id: string, body: unknown): Result {
+    const refusal = this.#refuseAlert(id, body)
+    if (refusal) return refusal
     this.#later(this.settings.workMs, (state) => ({ alerts: state.alerts.filter((row) => row.id !== id) }))
     return { answer: answer(202, {}) }
   }
 
   #doneAlert(id: string, body: unknown): Result {
+    return this.#refuseAlert(id, body)
+      ?? { answer: answer(200, {}), change: { alerts: this.#state.alerts.filter((row) => row.id !== id) } }
+  }
+
+  /** Null when the user has seen what is true now. */
+  #refuseAlert(id: string, body: unknown): Result | null {
     const { seen, numbersSeen } = body as { seen: string; numbersSeen: boolean }
     const alert = this.#state.alerts.find((row) => row.id === id)
     if (!alert) return refuse(404, 'notFound', 'This alert is closed already.')
-    if (this.settings.doneError === 'changed') {
+    if (this.settings.alertError === 'changed') {
       const next = { ...alert, seen: `${alert.id}-2`, text: 'Now 2 lots are open in Upstox 7734.' }
-      this.settings = { ...this.settings, doneError: null }
+      this.settings = { ...this.settings, alertError: null }
       const error = { reason: 'changed', text: 'This alert has changed. Read it again.', alert: next }
       return { answer: answer(409, { error }), change: { alerts: this.#state.alerts.map((row) => (row.id === id ? next : row)) } }
     }
-    if (seen !== alert.seen) return refuse(409, 'changed', 'This alert has changed. Read it again.')
-    if (this.settings.doneError === 'doesNotFit' && !numbersSeen) {
+    if (seen !== alert.seen) return refuse(409, 'changed', 'This alert has changed. Read it again.', { alert })
+    if (this.settings.alertError === 'doesNotFit' && !numbersSeen) {
       const units = [openUnits('upstox', { id: 'NFO:45003', name: 'BANKNIFTY 29 Dec 59500 CE', lot: 30 }, 2)]
       return refuse(409, 'doesNotFit', 'The account holds 60 units, but without these units it should hold 30.', { units })
     }
-    return { answer: answer(200, {}), change: { alerts: this.#state.alerts.filter((row) => row.id !== id) } }
+    return null
   }
 
   #disconnect(body: unknown): Result {

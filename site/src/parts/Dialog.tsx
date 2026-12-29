@@ -31,6 +31,8 @@ function useOpenDialog(dialog: RefObject<HTMLDialogElement | null>): void {
     if (dialog.current?.open) return
     opener.current = document.activeElement
     dialog.current?.showModal()
+    // A long one would begin at its buttons, because the first of them has the focus.
+    dialog.current?.scrollTo?.(0, 0)
   }, [dialog])
   useEffect(() => () => {
     const before = opener.current

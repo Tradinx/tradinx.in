@@ -69,7 +69,7 @@ const FILLS: Fill[] = [
     ['dhan', 2, '131.5', 500], ['upstox', 1, '131.4', 700], ['fyers', 1, '131.45', 800], ['paper', 4, '131.6', 400]] },
   { id: 'f5', time: '11:42:09', side: 'buy', instrument: BANK, price: '402.5', outcomes: [
     ['dhan', 1, '402.95', 600, 'partlyCopied', 'priceMoved', null, 2], ['upstox', 1, '403.2', 900],
-    ['fyers', 0, null, null, 'rejected', null, 'Not enough margin', 1], ['paper', 4, '402.5', 400]] },
+    ['fyers', 0, null, null, 'rejected', null, 'Broker said: not enough margin', 1], ['paper', 4, '402.5', 400]] },
 ]
 
 /** Comes with "play a lead fill". */
