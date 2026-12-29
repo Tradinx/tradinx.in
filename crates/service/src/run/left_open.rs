@@ -103,8 +103,8 @@ struct MayBeGone<'a> {
     key: &'a PositionKey,
     side: Side,
     is_by_hand: bool,
-    /// 0 for an exit that was not worked out: it may take all of its kind.
-    units: i64,
+    /// None for an exit that was not worked out: it may take all of its kind.
+    units: Option<i64>,
 }
 
 /// `copies` were read after the book.
@@ -119,7 +119,8 @@ fn of(book: &Book, copies: &[Copy]) -> LeftOpen {
         key: &exit.key,
         side: exit.side,
         is_by_hand: exit.is_by_hand,
-        units: exit.units,
+        // One that has filled completely has none left, and takes no others.
+        units: exit.to_take.is_none().then_some(exit.units),
     });
     let doubts = book.in_doubt.iter();
     let doubted = doubts
@@ -161,7 +162,7 @@ fn without_doubt(book: Book, doubt: &InDoubt) -> Book {
         key: &doubt.key,
         side: doubt.side,
         is_by_hand: doubt.is_by_hand,
-        units: doubt.units,
+        units: Some(doubt.units),
     };
     let (book, closed) = without(&book, &own);
     let beyond = doubt.units - closed.abs();
@@ -170,7 +171,7 @@ fn without_doubt(book: Book, doubt: &InDoubt) -> Book {
     }
     let others = MayBeGone {
         is_by_hand: !own.is_by_hand,
-        units: beyond,
+        units: Some(beyond),
         ..own
     };
     without(&book, &others).0
@@ -187,10 +188,7 @@ fn without(book: &Book, gone: &MayBeGone<'_>) -> (Book, i64) {
     };
     let held = rows.iter().find(|row| is_of(row));
     let held = held.map_or(0, |row| row.units.abs());
-    let units = match gone.units {
-        0 => held,
-        units => units.min(held),
-    };
+    let units = gone.units.map_or(held, |units| units.min(held));
     let closed = -units * gone.side.sign();
     let rest = rows.iter().map(|row| match is_of(row) {
         true => Held {

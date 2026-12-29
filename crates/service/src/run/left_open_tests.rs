@@ -1,4 +1,4 @@
-use tradinx_core::{CopyState, ExitTry, InDoubt, Side};
+use tradinx_core::{CopyState, ExitTry, InDoubt, Share, Side};
 
 use super::*;
 use crate::open::tests::exit;
@@ -88,8 +88,24 @@ fn units_of_an_exit_that_is_over_meanwhile_may_be_gone() {
     let gone = (texts(&["75 units"]), texts(&["75 units"]));
     assert_eq!(named(&book(150, 75), &[]), gone);
     // It was not worked out by then.
+    let book = book(150, 0);
+    let share = Share {
+        parts: vec![],
+        is_flat: false,
+    };
+    let not_planned = Exiting {
+        to_take: Some(share),
+        ..book.exiting[0].clone()
+    };
+    let not_planned = Book {
+        exiting: vec![not_planned],
+        ..book.clone()
+    };
     let all = (texts(&[]), texts(&["150 units"]));
-    assert_eq!(named(&book(150, 0), &[]), all);
+    assert_eq!(named(&not_planned, &[]), all);
+    // All that it was for has filled, and is not held any more.
+    let others = (texts(&["150 units"]), texts(&[]));
+    assert_eq!(named(&book, &[sent(&[one_try(75, true, 75)])]), others);
 }
 
 #[test]
