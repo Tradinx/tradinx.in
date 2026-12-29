@@ -316,6 +316,28 @@ async fn a_close_counts_although_it_came_first_before_the_opening() {
     assert!(lost.clone().into_iter().all(is_paused), "{lost:?}");
 }
 
+/// On Friday no close came. The one of Thursday comes for the first time with a price
+/// of Monday, 08:30, and nobody can say that it is an old one.
+#[tokio::test]
+async fn an_old_close_that_comes_first_before_the_opening_is_not_taken() {
+    let (house, mut service) = on_friday("early_old", dec!(0)).await;
+    on_monday(&house).await;
+
+    house.fake().first_price(INSTRUMENT, dec!(101), dec!(115));
+
+    house.looked_at().await;
+    let expected = (FollowerState::On, dec!(101));
+    assert_eq!((state(&house).await, base(&house).await), expected);
+    // The first price after the opening has the right one.
+    house.world.time.pass(HOUR + 30 * MINUTE);
+    house.fake().first_price(INSTRUMENT, dec!(100), dec!(102));
+    house.looked_at().await;
+    let expected = (FollowerState::On, dec!(102));
+    assert_eq!((state(&house).await, base(&house).await), expected);
+    let told = service.told();
+    assert!(!told.contains(&AlertKind::DailyLoss), "{told:?}");
+}
+
 /// The first price that the service hears is of 08:50, far below the close.
 #[tokio::test]
 async fn a_gap_at_the_opening_is_seen_after_a_start_before_it() {
