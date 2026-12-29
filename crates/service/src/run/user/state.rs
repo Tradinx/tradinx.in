@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use tokio::sync::mpsc;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tradinx_cirrus::{open_feed_with, AccountView, FeedEvent, FeedTimings, OrderData};
@@ -14,10 +14,12 @@ use tradinx_core::{AccountId, InstrumentId, PositionKey};
 use url::Url;
 
 use super::super::entries::forget_all_positions;
+use super::super::hours::Open;
 use super::super::{Ctx, UserTokens};
 use super::access_back::Removal;
 use super::accounts::Away;
 use super::begin::LeadRead;
+use super::calendar::Reading as CalendarReading;
 use super::daily::Daily;
 use super::done::{Position, Reading};
 use super::failing::Failing;
@@ -52,6 +54,8 @@ pub(super) enum Report {
     PricesRead(Option<Vec<KeptPrice>>),
     /// None when they were not saved.
     PricesKept(Option<Vec<KeptPrice>>),
+    /// The day of the calendar that is saved now. None when it was not read.
+    CalendarRead(Option<NaiveDate>),
 }
 
 /// A held row of a setup for which it is asked whether an exit is owed.
@@ -125,8 +129,8 @@ pub struct UserLoop {
     /// What was not read when it was asked what is owed: the setup, or None for
     /// all, and the account it was asked for.
     pub(super) not_asked: BTreeSet<(Option<String>, Option<AccountId>)>,
-    /// Which kinds of markets were open at the last look.
-    pub(super) were_open: (bool, bool),
+    /// Which markets were open at the last look.
+    pub(super) were_open: BTreeSet<Open>,
     /// What needs the lead of one moment.
     pub(super) waiting: Vec<Waiting>,
     /// What waits for positions, by the number of its read.
@@ -134,6 +138,7 @@ pub struct UserLoop {
     /// How many reads have begun.
     pub(super) readings: u64,
     pub(super) daily: Daily,
+    pub(super) calendar: CalendarReading,
 }
 
 impl UserLoop {
@@ -176,11 +181,12 @@ impl UserLoop {
             is_looking_at_accounts: false,
             owed: BTreeSet::new(),
             not_asked: BTreeSet::new(),
-            were_open: (false, false),
+            were_open: BTreeSet::new(),
             waiting: Vec::new(),
             reading: BTreeMap::new(),
             readings: 0,
             daily: Daily::default(),
+            calendar: CalendarReading::default(),
         }
     }
 
@@ -190,6 +196,7 @@ impl UserLoop {
         forget_all_positions(&self.ctx);
         self.read_kept_prices();
         self.read_not_off().await?;
+        self.read_kept_calendar().await?;
         self.open_feed();
         let clock = self.ctx.clock.clone();
         let every = self.ctx.timings.look_every;
@@ -234,6 +241,10 @@ impl UserLoop {
             Report::PositionsRead(number, read) => self.on_positions_read(number, read).await,
             Report::PricesRead(saved) => {
                 self.on_prices_read(saved);
+                Ok(())
+            }
+            Report::CalendarRead(read_on) => {
+                self.on_calendar_read(read_on);
                 Ok(())
             }
             Report::PricesKept(saved) => {

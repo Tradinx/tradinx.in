@@ -12,7 +12,8 @@ use tokio::sync::watch;
 use tokio::time::{timeout_at, Instant};
 use tradinx_core::InstrumentId;
 
-use super::hours::{is_open, Market, Purpose};
+use super::calendar::is_any_open;
+use super::hours::{Market, Purpose};
 use super::login::with_login;
 use super::Ctx;
 use crate::india;
@@ -161,7 +162,7 @@ pub async fn until_answered(ctx: &Ctx, instrument: &InstrumentId) {
 
 /// While every market is open it does not matter for an entry which one it is.
 fn are_all_open(ctx: &Ctx) -> bool {
-    is_open(None, Purpose::Entry, ctx.clock.now())
+    is_any_open(ctx, Purpose::Entry)
 }
 
 /// None when Cirrus does not say it, or not soon enough while every market is

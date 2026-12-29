@@ -3,7 +3,8 @@
 
 use tradinx_core::{catch_up, plan_exit, AccountId, CatchUp, Exiting, SetupState, Step};
 
-use super::super::hours::{is_open, Purpose};
+use super::super::calendar::is_open;
+use super::super::hours::Purpose;
 use super::super::market::market_now;
 use super::state::{Owed, UserLoop};
 use crate::store::StoreError;
@@ -88,7 +89,7 @@ impl UserLoop {
     /// An exit that cannot be sent now would only fail.
     fn has_to_wait(&self, (_, account, key): &Owed) -> bool {
         let market = market_now(&self.ctx, &key.instrument);
-        let is_closed = !is_open(market.as_ref(), Purpose::Exit, self.ctx.clock.now());
+        let is_closed = !is_open(&self.ctx, &key.instrument, market.as_ref(), Purpose::Exit);
         is_closed || !self.is_logged_in(account)
     }
 

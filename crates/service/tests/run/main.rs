@@ -22,6 +22,7 @@ mod done_compared;
 mod exit_now;
 mod failing;
 mod feed;
+mod holidays;
 #[allow(dead_code)]
 mod house;
 mod kept_prices;

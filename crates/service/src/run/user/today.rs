@@ -11,7 +11,7 @@ use tradinx_core::{
     with_multiplier, AccountId, Book, Held, InstrumentId,
 };
 
-use super::super::hours::has_opened;
+use super::super::calendar::has_opened;
 use super::super::market::market_seldom;
 use super::super::quotes::Prices;
 use super::super::Ctx;
@@ -111,7 +111,7 @@ pub fn prices_that_count(ctx: &Ctx, book: &Book) -> Prices {
     let not_begun = of(&|row| !has_begun(row, india::day(now)));
     let prices = ctx.quotes.last().into_iter();
     let counted = prices.filter(|(id, _)| {
-        let is_open = || has_opened(market_seldom(ctx, id).as_ref(), now);
+        let is_open = || has_opened(ctx, id, now);
         !not_begun.contains(id) && (!carried.contains(id) || is_open())
     });
     counted.collect()
@@ -127,14 +127,13 @@ pub fn contracts_of(ctx: &Ctx, book: &Book) -> Contracts {
     let last_days = last_days.collect();
     let held = || book.held.iter().chain(&book.by_hand);
     let opened = held().map(|row| row.key.instrument.clone());
-    let opened = opened.filter(|id| has_opened(market_seldom(ctx, id).as_ref(), now));
+    let opened = opened.filter(|id| has_opened(ctx, id, now));
     let factor = |row: &Held| {
         let (account, instrument) = (&row.account, &row.key.instrument);
         let factor = ctx.known.known_multiplier(account, instrument)?;
         Some((account.clone(), instrument.clone(), factor))
     };
-    let is_from_the_market =
-        |id: &InstrumentId, at| has_opened(market_seldom(ctx, id).as_ref(), at);
+    let is_from_the_market = |id: &InstrumentId, at| has_opened(ctx, id, at);
     let closes = all.iter().filter_map(|id| {
         let (at, close) = quotes.close(id)?;
         is_from_the_market(id, at).then(|| (id.clone(), (india::day(at), close)))

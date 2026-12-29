@@ -9,7 +9,9 @@ use tradinx_core::{
     check_delay, check_state, holds_other_side, is_within_maximum, Book, Copy, Setup, SkipReason,
 };
 
+use super::super::calendar::known;
 use super::super::hours::{is_open, Market, Purpose};
+use super::super::special::{Contract, Known};
 use super::super::Ctx;
 use super::save::{is_waiting, Tries};
 use crate::store::StoreError;
@@ -23,6 +25,8 @@ pub struct Checked {
     book: Option<Book>,
     /// None when it is not known.
     market: Option<Market>,
+    /// Of days that are not like others.
+    days: Known,
     /// The lead does not hold what its orders say.
     is_unclear: bool,
 }
@@ -53,6 +57,7 @@ impl Checked {
             setup: ctx.setup(&copy.setup_id).await?,
             book: ctx.store.book(&ctx.user, &copy.setup_id).await?,
             market: market.cloned(),
+            days: known(ctx),
             is_unclear: ctx.unclear.has(&copy.setup_id, &copy.key.instrument),
         })
     }
@@ -77,7 +82,11 @@ impl Checked {
         self.allows_at(filled_at, at)?;
         // It can become known during the wait.
         let is_told_later = self.market.is_none() && at > now;
-        match is_told_later || is_open(self.market.as_ref(), Purpose::Entry, at) {
+        let of = Contract {
+            instrument: Some(&self.copy.key.instrument),
+            market: self.market.as_ref(),
+        };
+        match is_told_later || is_open(of, Purpose::Entry, at, &self.days) {
             true => Ok(()),
             // Cirrus could keep the order for the next day.
             false => Err(SkipReason::TooLate),

@@ -201,6 +201,29 @@ pub struct InstrumentRow {
     pub freeze_qty: Option<i64>,
 }
 
+/// The types of `CalendarEvent` that say when a market is open.
+pub const HOLIDAY: &str = "holiday";
+pub const SPECIAL_SESSION: &str = "special_session";
+
+/// A day on which something is different. What the API describes of it does not
+/// say more, so whoever uses it must look at what is there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CalendarEvent {
+    /// `YYYY-MM-DD`, in India.
+    pub date: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The fields differ by type, and the API does not describe them. For a
+    /// holiday `exchanges` names those that are closed.
+    #[serde(default)]
+    pub detail: serde_json::Value,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CalendarPage {
+    pub events: Vec<CalendarEvent>,
+}
+
 /// What became of one slice. A status we do not know is `Unknown`, so it is
 /// never sent again blindly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

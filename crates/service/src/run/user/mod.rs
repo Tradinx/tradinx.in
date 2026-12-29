@@ -26,6 +26,7 @@ mod access;
 mod access_back;
 mod accounts;
 mod begin;
+mod calendar;
 mod conflicts;
 mod daily;
 mod deleting;

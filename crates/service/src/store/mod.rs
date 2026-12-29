@@ -4,6 +4,7 @@
 
 mod alerts;
 mod books;
+mod calendar;
 mod connections;
 mod copies;
 mod days;
@@ -47,7 +48,7 @@ pub use steps::Saved;
 
 use alerts::AlertRow;
 use found::Logged;
-use rows::{AccountRow, BookRow, CopyRow, DayRow, FillRow, PricesRow, SetupRow};
+use rows::{AccountRow, BookRow, CalendarRow, CopyRow, DayRow, FillRow, PricesRow, SetupRow};
 
 /// How long a single call may take, and how long MongoDB is looked for.
 const CALL_LIMIT: Duration = Duration::from_secs(3);
@@ -104,6 +105,7 @@ impl Store {
             lease::COLLECTION,
             "alerts",
             "books",
+            "calendar",
             "copies",
             "days",
             "fills",
@@ -192,6 +194,10 @@ impl Store {
 
     fn books(&self) -> Collection<BookRow> {
         self.db.collection("books")
+    }
+
+    fn calendar_rows(&self) -> Collection<CalendarRow> {
+        self.db.collection("calendar")
     }
 
     fn copies(&self) -> Collection<CopyRow> {

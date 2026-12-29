@@ -11,7 +11,8 @@ use tradinx_core::{
     Setup, Side, Step, Whose,
 };
 
-use super::super::hours::{is_open, Purpose};
+use super::super::calendar::is_open;
+use super::super::hours::Purpose;
 use super::super::market::market_now;
 use super::begin::NotReady;
 use super::conflicts::Conflicts;
@@ -182,7 +183,7 @@ impl UserLoop {
             return Some(ExitNowError::LoginNeeded);
         }
         let market = market_now(&self.ctx, &key.instrument);
-        let is_open = is_open(market.as_ref(), Purpose::Exit, self.ctx.clock.now());
+        let is_open = is_open(&self.ctx, &key.instrument, market.as_ref(), Purpose::Exit);
         (!is_open).then_some(ExitNowError::MarketClosed)
     }
 

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use tradinx_core::{AccountId, Setup, SetupState};
 
-use super::super::hours::{is_open, Purpose};
+use super::super::calendar::open_now;
 use super::access_back::removals;
 use super::state::UserLoop;
 use super::sweep::is_open_exit;
@@ -17,6 +17,9 @@ impl UserLoop {
         self.look_for_a_login().await;
         if self.feed.is_none() && !self.is_out {
             self.open_feed();
+        }
+        if !self.is_out {
+            self.read_calendar_when_due();
         }
         if let Err(error) = self.look_at_setups().await {
             tracing::error!(%error, "the setups were not read");
@@ -87,15 +90,10 @@ impl UserLoop {
 
     /// An exit that waited for a market is asked for when it opens.
     async fn look_at_the_markets(&mut self) {
-        let now = self.ctx.clock.now();
-        let are_open = (
-            is_open(None, Purpose::Exit, now),
-            is_open(None, Purpose::Entry, now),
-        );
-        let has_opened = are_open.0 && !self.were_open.0 || are_open.1 && !self.were_open.1;
-        if has_opened {
+        let open = open_now(&self.ctx);
+        if !open.is_subset(&self.were_open) {
             self.ask_what_is_owed(None).await;
         }
-        self.were_open = are_open;
+        self.were_open = open;
     }
 }

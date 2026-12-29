@@ -20,7 +20,7 @@ use crate::reply::{failure, limited, Reply};
 use crate::script::{take, Behaviour, Kind};
 use crate::server::Cut;
 use crate::world::{Key, World};
-use crate::{exit, lock, oauth, orders, place, socket, Shared};
+use crate::{calendar, exit, lock, oauth, orders, place, socket, Shared};
 
 /// Larger bodies are not read.
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -36,6 +36,7 @@ pub fn router(world: Shared, base: Url) -> Router {
         .route("/v1/portfolio/refresh", post(refresh))
         .route("/v1/portfolio/{kind}", get(portfolio))
         .route("/v1/stream", get(socket::open))
+        .route("/v2/market/calendar", get(market_calendar))
         .route("/v1/orders", post(place_orders))
         .route("/v1/orders/{id}", get(order).delete(cancel))
         .route("/v1/positions/exit", post(exit_position))
@@ -125,6 +126,17 @@ fn query_pairs(query: Option<String>) -> HashMap<String, String> {
     url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
         .into_owned()
         .collect()
+}
+
+/// Not a scripted read: nobody waits for it, so it would take the behaviour
+/// that a test means for another one.
+async fn market_calendar(
+    State(world): State<Shared>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Reply {
+    let query = query_pairs(query);
+    read(&world, &headers, |w, _| calendar::calendar(w, &query))
 }
 
 async fn order(
