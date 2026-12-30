@@ -72,3 +72,16 @@ pub fn holds_less(copy: &Copy, less: &HoldsLess) -> Alert {
     );
     alert(copy, AlertKind::HoldsLess, text)
 }
+
+/// The entry was left out because `units` that are not copied are on the other side.
+pub fn own_units(copy: &Copy, units: i64) -> Alert {
+    let text = format!(
+        "An entry of {} was not copied. The account holds {} that this setup has not copied, and \
+         the entry would have closed them. As long as they are there, no entry on the other side \
+         is copied. It is best to follow with an account that has no positions of your own. \
+         Choose \"Done\" when you have seen it.",
+        units_of(copy, copy.side.sign() * copy.units),
+        units_of(copy, -copy.side.sign() * units)
+    );
+    alert(copy, AlertKind::PositionTurned, text)
+}

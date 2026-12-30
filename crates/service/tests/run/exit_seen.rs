@@ -36,18 +36,27 @@ async fn until_counted(house: &House, units: i64) {
 }
 
 /// F1 has 150 units copied on this side, beside `own` ones of the user's own with their
-/// sign, which were there before.
+/// sign. Those on the other side come later: with them nothing would have been copied.
 async fn copied(name: &str, side: Side, own: i64) -> (House, Service) {
     let (house, service) = House::on(name, &["F1"]).await;
-    if own != 0 {
-        let of_own = if own > 0 { Side::Buy } else { Side::Sell };
-        house.lead_of("F1", INSTRUMENT, of_own, own.abs());
-        house.looked_at().await;
-        house.pass_with_looks(120).await;
+    let of_own = if own > 0 { Side::Buy } else { Side::Sell };
+    let is_before = own != 0 && of_own == side;
+    if is_before {
+        has_traded(&house, of_own, own.abs()).await;
     }
     house.lead(side, 150);
     until_counted(&house, 150 * side.sign()).await;
+    if own != 0 && !is_before {
+        has_traded(&house, of_own, own.abs()).await;
+    }
     (house, service)
+}
+
+/// The user, two minutes ago.
+async fn has_traded(house: &House, side: Side, units: i64) {
+    house.lead_of("F1", INSTRUMENT, side, units);
+    house.looked_at().await;
+    house.pass_with_looks(120).await;
 }
 
 /// The same, and the exit of 75 of them was refused a while ago.
@@ -170,23 +179,23 @@ async fn less_than_a_lot_is_not_exited() {
     assert_eq!(counted(&house).await, 150);
 }
 
-/// The lead closes all in two orders. The second exit finds nothing, because units of
-/// the user's own hide the copied ones, or because they have closed them.
+/// The lead closes all in two orders. The second exit finds nothing, because 75 units
+/// have gone without an order, or because the user has closed them.
 #[tokio::test]
 async fn units_that_an_exit_of_the_lead_does_not_find_are_told() {
     for side in SIDES {
         for is_closed_by_hand in [false, true] {
             let name = format!("seen_rules_{side:?}_{is_closed_by_hand}");
-            let own = if is_closed_by_hand {
-                0
-            } else {
-                -75 * side.sign()
-            };
-            let (house, _service) = copied(&name, side, own).await;
-            if is_closed_by_hand {
-                house.lead_of("F1", INSTRUMENT, against(side), 75);
-                house.looked_at().await;
+            let (house, _service) = copied(&name, side, 0).await;
+            let product = key(INSTRUMENT).product;
+            let gone = -75 * side.sign();
+            match is_closed_by_hand {
+                true => drop(house.lead_of("F1", INSTRUMENT, against(side), 75)),
+                false => house
+                    .fake()
+                    .change_position("F1", INSTRUMENT, product, gone),
             }
+            house.looked_at().await;
             house.lead(against(side), 75);
             until_position(&house, 0).await;
             until_counted(&house, 75 * side.sign()).await;
@@ -216,7 +225,7 @@ async fn units_that_an_exit_of_the_lead_does_not_find_are_told() {
 
 /// F1 has left the setup of L1 with 75 copied units, which are to be exited. In another
 /// setup it has copied 150 of L2.
-async fn in_another_setup(name: &str, side: Side) -> (House, Service) {
+pub async fn in_another_setup(name: &str, side: Side) -> (House, Service) {
     let house = House::new(name, &["F1", "F3"]).await;
     house.add(&setup("S2", "L2", &["F2"])).await;
     let service = house.start().await;

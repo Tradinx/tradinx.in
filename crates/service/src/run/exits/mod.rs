@@ -26,7 +26,7 @@ mod finish;
 mod follow;
 mod gone;
 mod lanes;
-mod position;
+pub(super) mod position;
 mod prepare;
 mod progress;
 mod repeat;
