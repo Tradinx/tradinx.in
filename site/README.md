@@ -21,7 +21,25 @@ With `npm run dev`, `/fake?scene=problems` changes what the made-up API answers.
 
 ## The host
 
-The service serves the site itself when `TRADINX_SITE_DIR` names `dist/`, and the Docker image does that. Another host has to do two things:
+The service serves the site itself when `TRADINX_SITE_DIR` names `dist/`, and the Docker image does that. Then there is nothing else to do.
 
-- It sends the headers in `dist/_headers`. Some hosts read that file themselves.
-- It answers with `index.html` for each path that is not a file, such as `/setups/1`.
+Another host needs this:
+
+- **Headers.** It sends those in `dist/_headers`. Some hosts read that file themselves.
+- **Addresses.** It answers with `index.html` for each path that is not a file, such as `/setups/1`. For a file in `/assets/` that is not there, it answers 404.
+- **One address.** The API lets in only the address in `TRADINX_SITE_URL`, letter by letter. So the host redirects `http://` and `www.` to that one `https://` address, with status 301 and the same path. Opened at another address, the page loads but gets no answers.
+- **The API.** The site is built with it: `VITE_API_URL=https://api.example.com npm run build`. Without that, the site asks its own host.
+- **The service.** On its server, `TRADINX_SITE_DIR=` (empty) makes it serve the API only. `TRADINX_SITE_URL` is the address of the site and `TRADINX_PUBLIC_URL` that of the API. Both must be under the same domain, such as `example.com` and `api.example.com`, or the browser does not send the login.
+
+`Strict-Transport-Security` in `dist/_headers` makes browsers use only https for this address for one year. It says nothing about other names under the domain.
+
+### Cloudflare
+
+`wrangler.jsonc` and `tools/worker.ts` do the first two points on Cloudflare Workers.
+
+```sh
+VITE_API_URL=https://api.example.com npm run build
+npx wrangler deploy
+```
+
+In the settings of the Worker and the domain, add the address of the site as a custom domain, turn on "Always Use HTTPS", and add a redirect rule from `www.` to the address without it.
