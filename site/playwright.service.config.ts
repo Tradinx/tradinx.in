@@ -1,9 +1,11 @@
 import { defineConfig } from '@playwright/test'
 
+const width = Number(process.env.WIDTH ?? 1280)
+
 /** The site and the real service. `crates/service/tests/pages.rs` starts both and says where they are. */
 export default defineConfig({
   testDir: 'e2e-service',
-  outputDir: 'test-results/service',
+  outputDir: `test-results/service-${width}`,
   workers: 1,
   timeout: 300_000,
   // The service copies in real time, and Cirrus may be asked first.
@@ -14,6 +16,6 @@ export default defineConfig({
     baseURL: process.env.TRADINX ?? '',
     actionTimeout: 15_000,
     video: process.env.RECORD ? { mode: 'on' } : 'retain-on-failure',
-    viewport: { width: 1280, height: 900 },
+    viewport: { width, height: 900 },
   },
 })

@@ -7,6 +7,12 @@ const broker = async (page: Page, what: string): Promise<void> => {
 }
 const held = async (page: Page): Promise<string> => (await page.request.get(`${process.env.BROKER}/held`)).text()
 
+/** Nothing is wider than the window, which can be that of a phone. */
+const fits = async (page: Page): Promise<void> => {
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+  expect(over).toBeLessThanOrEqual(0)
+}
+
 /** The price of a copy, and how long after the lead it was there. */
 const COPIED = /^\d+\.\d\d, \d+\.\ds$/
 
@@ -54,6 +60,7 @@ test('from the login to the end of the connection', async ({ page }) => {
     await expect(feed.getByText('Buy 1 lot')).toBeVisible()
     await expect(feed.getByText(/NIFTY TEST 26200 CE/).first()).toBeVisible()
     await expect(follower.getByText('2 lots')).toBeVisible()
+    await fits(page)
     expect(await held(page)).toBe('130')
     await broker(page, 'trade/sell')
     await expect(feed.getByText(COPIED)).toHaveCount(2)
@@ -68,6 +75,7 @@ test('from the login to the end of the connection', async ({ page }) => {
     await broker(page, 'trade/sell')
     await expect(alerts.getByRole('heading', { name: 'Copied units are still open' })).toBeVisible()
     expect(await held(page)).toBe('130')
+    await fits(page)
     await broker(page, 'accept')
     await alerts.getByRole('button', { name: 'Exit now' }).click()
     await page.getByRole('dialog', { name: 'Exit now?' }).getByRole('button', { name: 'Exit now' }).click()
@@ -91,11 +99,24 @@ test('from the login to the end of the connection', async ({ page }) => {
     await expect(page.getByRole('button', { name: 'Turn on Index options' })).toBeVisible()
   })
 
-  await test.step('disconnect', async () => {
+  await test.step('disconnect names what stays open, also after the login is gone', async () => {
+    await page.getByRole('button', { name: 'Turn on Index options' }).click()
+    await expect(page.getByRole('button', { name: 'Pause Index options' })).toBeVisible()
+    await page.getByRole('button', { name: 'Resume Dhan 1190' }).click()
+    await expect(page.getByRole('button', { name: 'Pause Dhan 1190' })).toBeEnabled()
+    await broker(page, 'trade/buy')
+    await expect.poll(() => held(page)).toBe('130')
     await page.goto('/settings')
+    await expect(page.getByText('Dhan 1190')).toBeVisible()
     await page.getByRole('button', { name: 'Disconnect from Cirrus' }).click()
     const question = page.getByRole('dialog', { name: 'Disconnect from Cirrus?' })
+    await expect(question.getByText(/2 lots/)).toBeVisible()
     await question.getByRole('button', { name: 'Disconnect' }).click()
+    await expect(page.getByRole('heading', { name: 'TradinX is disconnected from Cirrus' })).toBeVisible()
+    await expect(page.getByRole('listitem')).toHaveText(/2 lots of NIFTY TEST 26200 CE in Dhan 1190/)
+    await fits(page)
+    await page.getByRole('button', { name: 'I have read this' }).click()
+    expect(await held(page)).toBe('130')
     await expect(page.getByRole('link', { name: 'Login with Cirrus' }).first()).toBeVisible()
     await page.goto('/overview')
     await expect(page.getByText('You are not logged in')).toBeVisible()

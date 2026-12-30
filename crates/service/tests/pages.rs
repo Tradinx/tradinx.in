@@ -101,8 +101,19 @@ async fn broker(fake: Arc<FakeCirrus>) -> String {
 #[tokio::test]
 #[ignore = "needs the built site and a browser: npm run e2e:service in site/"]
 async fn a_day_on_the_site() {
+    a_day("pages_day", 1280).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the built site and a browser: npm run e2e:service in site/"]
+async fn a_day_on_a_phone() {
+    a_day("pages_phone", 390).await;
+}
+
+/// `width` is that of the window.
+async fn a_day(name: &str, width: u32) {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site");
-    let mut site = Site::new("pages_day").await;
+    let mut site = Site::new(name).await;
     site.set("TRADINX_SITE_DIR", folder.join("dist").to_str().unwrap());
     site.set("TRADINX_PAPER_ONLY", "false");
     add_accounts(&site.fake);
@@ -111,6 +122,7 @@ async fn a_day_on_the_site() {
     playwright
         .args(["test", "--config", "playwright.service.config.ts"])
         .current_dir(&folder)
+        .env("WIDTH", width.to_string())
         .env("TRADINX", site.url().as_str())
         .env("BROKER", broker(site.fake.clone()).await);
 
