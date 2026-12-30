@@ -7,7 +7,7 @@ use tradinx_core::{CopyState, NotYet, OrderState, SetupState, Side};
 use tradinx_fake_cirrus::{Behaviour, Gate, Settlement};
 
 use crate::access_back::{remove, until_text, BACK};
-use crate::exit_now::{all_is_over, one_refused, refused, unfit, until_position};
+use crate::exit_now::{all_is_over, one_refused, refused, unfit, until_given_up, until_position};
 use crate::house::*;
 use crate::repeats::{sell_by_hand, turn_off, GIVEN_UP};
 use crate::unreadable::until_open;
@@ -305,11 +305,7 @@ async fn a_restart_does_not_do_half_of_it() {
     assert_eq!(house.held("F1").await, 150);
     house.world.time.pass(house.until_midnight() + 60);
     house.looked_at().await;
-    house
-        .pass_until("the exit was not refused again", || async {
-            house.alert(kind).await.is_some() && house.open_copies().await.is_empty()
-        })
-        .await;
+    until_given_up(&house).await;
 
     let answer = done(&house, &service, kind, Says::Gone).await;
 

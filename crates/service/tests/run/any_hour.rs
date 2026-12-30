@@ -4,7 +4,7 @@ use tradinx::alerts::AlertKind;
 use tradinx_core::{CopyState, Side, SkipReason};
 use tradinx_fake_cirrus::{Behaviour, FakeInstrument};
 
-use crate::exit_now::{pressed, refused};
+use crate::exit_now::{pressed, refused, until_given_up};
 use crate::house::*;
 use crate::world::{DAY, HOUR, MINUTE};
 
@@ -66,13 +66,7 @@ async fn the_user_can_exit_in_the_evening() {
     let (house, service) = in_the_evening("evening_asked").await;
     house.fake().script(refused());
     house.lead(Side::Sell, 75);
-    house
-        .pass_until("the user is not told", || async {
-            house.alert(AlertKind::ExitNeeded).await.is_some()
-        })
-        .await;
-    until_over(&house).await;
-    house.pass(MINUTE).await;
+    until_given_up(&house).await;
     house.fake().clear_script();
 
     assert_eq!(pressed(&house, &service).await.map(drop), Ok(()));
@@ -86,13 +80,7 @@ async fn an_exit_that_the_broker_refused_is_sent_again_when_the_market_opens() {
     let (house, service) = in_the_evening("evening_refused").await;
     house.fake().script(refused());
     house.lead(Side::Sell, 75);
-    house
-        .pass_until("the user is not told", || async {
-            house.alert(AlertKind::ExitNeeded).await.is_some()
-        })
-        .await;
-    until_over(&house).await;
-    house.pass(MINUTE).await;
+    until_given_up(&house).await;
     let sent = house.sends();
     house.pass(5 * MINUTE).await;
     assert_eq!((house.sends(), house.position("F1")), (sent, 75));

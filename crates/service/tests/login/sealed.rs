@@ -5,7 +5,6 @@ use mongodb::bson::{doc, DateTime, Document};
 use sha2::{Digest, Sha256};
 use tradinx::tokens::TokenError;
 
-use crate::browser::Browser;
 use crate::world::{sealer, World, HOUR, OTHER_USER, SITE, USER};
 
 const SESSION: &str = "__Host-tradinx_session";
@@ -46,12 +45,6 @@ async fn tokens_that_an_older_version_has_sealed_still_open() {
     let new = world.get(USER).await;
     assert_ne!(new, access);
     assert!(world.works(&new).await);
-}
-
-async fn log_in_again(world: &World, browser: &mut Browser, user: &str) {
-    let login = browser.open("/auth/start").await.to();
-    let back = world.fake.approve(user, &login);
-    assert_eq!(browser.open(back.as_str()).await.to().as_str(), SITE);
 }
 
 /// Two tabs: the login of the second one had begun before the first one was logged in.

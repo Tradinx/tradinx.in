@@ -4,7 +4,7 @@ use tradinx::alerts::AlertKind;
 use tradinx_core::{CopyState, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeInstrument};
 
-use crate::exit_now::refused;
+use crate::exit_now::{refused, until_given_up};
 use crate::house::*;
 use crate::world::{DAY, HOUR, MINUTE};
 
@@ -60,13 +60,7 @@ async fn owed_on_a_holiday(name: &str) -> (House, Service) {
     house.fake().script(refused());
     let service = house.start().await;
     in_charge(&service).await;
-    house
-        .pass_until("the exit was not refused", || async {
-            house.alert(AlertKind::ExitNeeded).await.is_some()
-                && house.open_copies().await.is_empty()
-        })
-        .await;
-    house.pass(MINUTE).await;
+    until_given_up(&house).await;
     house.fake().clear_script();
     (house, service)
 }

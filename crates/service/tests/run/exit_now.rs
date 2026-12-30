@@ -105,6 +105,25 @@ pub fn refused() -> Behaviour {
     Behaviour::RefuseTimes { code, times: 99 }
 }
 
+/// Until an exit that is refused is not tried any more, with the one more try that comes
+/// some seconds after the first. The broker must go on refusing.
+pub async fn until_given_up(house: &House) {
+    let (mut sent, mut quiet) = (house.sends(), 0);
+    for _ in 0..100 {
+        house.pass(10).await;
+        house.looked_at().await;
+        let is_told = house.alert(AlertKind::ExitNeeded).await.is_some();
+        let is_over = house.open_copies().await.is_empty();
+        let is_quiet = is_told && is_over && house.sends() == sent;
+        quiet = if is_quiet { quiet + 1 } else { 0 };
+        if quiet == 5 {
+            return;
+        }
+        sent = house.sends();
+    }
+    panic!("the exit is tried again and again");
+}
+
 /// The exit of 75 of 150 units was refused.
 pub async fn one_refused(name: &str) -> (House, Service) {
     let (house, service) = House::holding(name, &["F1"], 150).await;

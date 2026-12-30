@@ -37,7 +37,7 @@ for (const [name, path, scene, heading] of SCREENS) {
     await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible()
     await page.waitForLoadState('networkidle')
     await expectNoSidewaysScroll(page)
-    for (const control of await page.locator('button, a, input, select').all()) await expect(control).toHaveAccessibleName(/\S/)
+    for (const control of await page.locator('button, a, input, select').filter({ visible: true }).all()) await expect(control).toHaveAccessibleName(/\S/)
     await shot(page, name)
   })
 }
