@@ -15,6 +15,7 @@ fn whoever_may_exit_units_is_told_what_to_choose_here() {
         key: &exit.key,
         is_sold: false,
         is_copying: true,
+        is_leaving: false,
     };
     let stopped = Place {
         is_copying: false,
@@ -88,6 +89,13 @@ fn nothing_is_said_to_happen_by_itself_that_does_not() {
     let text = copying.left(rejected(), ALL, None).text;
     assert!(text.contains("One more try follows by itself within seconds. Do nothing by hand before it has ended."), "{text}");
     assert!(!does(copying.left(rejected(), by_hand(75), None)));
+    // Only "Exit all" tries one again that the user has asked for.
+    let leaving = Place {
+        is_leaving: true,
+        ..copying
+    };
+    assert!(does(leaving.left(rejected(), by_hand(75), None)));
+    assert!(!does(leaving.left(failed(), by_hand(75), None)));
     assert!(!does(stopped.left(rejected(), ALL, None)));
     assert!(does(copying.left(Cause::HeldBack, ALL, None)));
     assert!(does(copying.in_doubt("C1", 75)));

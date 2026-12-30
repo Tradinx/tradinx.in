@@ -1,6 +1,7 @@
 //! "Exit all": everything that is copied for a follower is exited, and then it stops.
 //! Until then it is `Leaving`, which is saved, so that a restart changes nothing. When an
-//! exit fails the follower is paused instead, and an alert names what is left.
+//! exit fails the follower is paused instead, and an alert names what is left. Only one that
+//! the broker has rejected is tried once more before that.
 //!
 //! Before that the positions are read beside the loop, as for "Exit now". A follower that
 //! has stopped, or of a setup that is off, gets the exits too and is only stopped.
@@ -12,10 +13,12 @@ use tradinx_core::{
     PositionKey, Setup, Step, Whose,
 };
 
+use super::super::exits::again::AGAIN;
 use super::begin::NotReady;
 use super::conflicts::Conflicts;
 use super::done::{filled, position_of, Asked, Position, Reading, MOST_READS};
-use super::exit_now::{ExitAsked, ExitNowError};
+use super::exit_now::{ExitAsked, ExitNowError, NOW};
+use super::leaving_again::Due;
 use super::numbers::Unfit;
 use super::pausing::{keys_of, state_of, with_state, StateError};
 use super::state::UserLoop;
@@ -294,9 +297,13 @@ impl UserLoop {
                     continue;
                 }
             };
-            let was_asked = self.was_asked(setup, (account, &key), since).await?;
-            let exit = self.asked_exit(setup, &aside, (account, &key), since);
-            match exit.filter(|_| !was_asked) {
+            let due = self.due(setup, book, (account, &key), since).await?;
+            let name = match due {
+                Due::Again => AGAIN,
+                _ => NOW,
+            };
+            let exit = self.asked_exit(setup, &aside, (account, &key), (since, name));
+            match exit.filter(|_| matches!(due, Due::First | Due::Again)) {
                 Some((after, exit)) => {
                     let units = plan_exit(&after, &exit).1;
                     round.exits.push((exit, units));
@@ -304,28 +311,13 @@ impl UserLoop {
                 }
                 None => {
                     let open = open_units(&aside, None, account, &key);
-                    round.is_waiting |= open.exiting > 0;
+                    round.is_waiting |= open.exiting > 0 || due == Due::Later;
                     round.are_left |= open.left > 0 || !open.in_doubt.is_empty();
                     round.book = aside;
                 }
             }
         }
         Ok(round)
-    }
-
-    /// Whether this position had its exit since then, or "Exit now". One that fails is not
-    /// tried again but by the user.
-    async fn was_asked(
-        &self,
-        setup: &Setup,
-        place: (&AccountId, &PositionKey),
-        since: DateTime<Utc>,
-    ) -> Result<bool, StoreError> {
-        let exits = self.ctx.store.exits_of_today(&self.ctx.user, place, since);
-        let is_one = |exit: &Copy| {
-            exit.asked_while.is_some() && exit.setup_id == setup.id && exit.created_at >= since
-        };
-        Ok(exits.await?.iter().any(is_one))
     }
 
     async fn save_round(

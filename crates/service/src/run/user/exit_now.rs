@@ -41,6 +41,9 @@ pub struct ExitAsked {
     pub in_doubt: i64,
 }
 
+/// In the ID of an exit that the user has asked for.
+pub(super) const NOW: &str = "now";
+
 /// Nothing was changed, and nothing is sent.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExitNowError {
@@ -347,7 +350,7 @@ impl UserLoop {
         whose: Whose,
     ) -> Result<(Book, Copy), ExitNowError> {
         let aside = put_aside(book, account, key, whose).map_err(ExitNowError::NotYet)?;
-        match self.asked_exit(setup, &aside, (account, key), self.ctx.clock.now()) {
+        match self.asked_exit(setup, &aside, (account, key), (self.ctx.clock.now(), NOW)) {
             Some(exit) => Ok(exit),
             None if open_units(book, None, account, key).in_doubt.is_empty() => {
                 Err(ExitNowError::NothingOpen)
@@ -356,19 +359,20 @@ impl UserLoop {
         }
     }
 
-    /// The same for all that goes only by hand in this book. It is only sent for a while
-    /// after `asked_at`. None when there is nothing, or while such an exit is on its way.
+    /// The same for all that goes only by hand in this book. `name` says in its ID what it
+    /// is, and it is only sent for a while after `asked_at`. None when there is nothing, or
+    /// while such an exit is on its way.
     pub(super) fn asked_exit(
         &self,
         setup: &Setup,
         aside: &Book,
         (account, key): (&AccountId, &PositionKey),
-        asked_at: DateTime<Utc>,
+        (asked_at, name): (DateTime<Utc>, &str),
     ) -> Option<(Book, Copy)> {
         // Never the same twice: the version changes with every save, and the time when
         // a deleted setup comes back under its old name.
         let id = format!(
-            "{}:{}:{}:{:?}:now:{}:{}",
+            "{}:{}:{}:{:?}:{name}:{}:{}",
             setup.id,
             account.0,
             key.instrument.0,

@@ -16,13 +16,13 @@ use crate::world::{HOUR, USER};
 
 type Answer = Result<AllAsked, StateError>;
 
-const PAUSED: FollowerState = FollowerState::Paused { until: None };
+pub const PAUSED: FollowerState = FollowerState::Paused { until: None };
 
 fn press(service: &Service) -> tokio::task::JoinHandle<Answer> {
     press_with(service, Vec::new())
 }
 
-fn press_with(service: &Service, numbers: Vec<Unfit>) -> tokio::task::JoinHandle<Answer> {
+pub fn press_with(service: &Service, numbers: Vec<Unfit>) -> tokio::task::JoinHandle<Answer> {
     let runner = service.runner.clone();
     let f1 = account("F1");
     tokio::spawn(async move { runner.exit_all(USER, "S1", &f1, numbers).await })
@@ -199,6 +199,57 @@ async fn a_failed_exit_leaves_the_follower_paused() {
     assert_eq!(units(&answer).len(), 1);
     has_left(&house, 75).await;
     assert_eq!(house.alerts().await, []);
+}
+
+/// F1 has sold I1 and bought I2. The broker does not take the first try to buy back, and
+/// what was bought goes meanwhile, so nothing covers the sold units.
+#[tokio::test]
+async fn an_exit_that_the_broker_rejects_is_tried_once_more() {
+    for has_restart in [false, true] {
+        let name = format!("leave_again_{has_restart}");
+        let (house, service) = House::on(&name, &["F1"]).await;
+        house.lead(Side::Sell, 75);
+        house.lead_of("L1", OTHER, Side::Buy, 75);
+        let is_copied = || async { house.book().await.unwrap().held.len() == 2 };
+        house.pass_until("it was not copied", is_copied).await;
+        house.looked_at().await;
+        let reason = "broker_rejected";
+        house.fake().script(Behaviour::RefuseSlice { reason });
+
+        all_pressed(&house, &service).await.unwrap();
+
+        let told = house.until_alert(AlertKind::ExitNeeded).await.alert;
+        assert!(told.text.contains("One more try follows"), "{}", told.text);
+        let mut service = service;
+        if has_restart {
+            service.kill();
+            house.world.time.pass(LEASE);
+            service = house.start().await;
+            in_charge(&service).await;
+        }
+        has_left(&house, 0).await;
+        assert_eq!(house.alerts().await, []);
+        assert_eq!(house.exits("F1").await.len(), 3);
+        drop(service);
+    }
+}
+
+/// There is no third one, and none after any other failure.
+#[tokio::test]
+async fn an_exit_that_is_rejected_twice_leaves_the_follower_paused() {
+    let (house, service) = House::holding("leave_twice_rejected", &["F1"], 75).await;
+    for _ in 0..2 {
+        let reason = "broker_rejected";
+        house.fake().script(Behaviour::RefuseSlice { reason });
+    }
+
+    all_pressed(&house, &service).await.unwrap();
+
+    until_state(&house, PAUSED).await;
+    house.pass(GIVEN_UP).await;
+    let told = house.until_alert(AlertKind::ExitNeeded).await.alert;
+    assert!(!told.text.contains("One more try"), "{}", told.text);
+    assert_eq!((told.units, house.exits("F1").await.len()), (Some(75), 2));
 }
 
 /// It stopped, or the setup was turned off, and units are still in the book.
