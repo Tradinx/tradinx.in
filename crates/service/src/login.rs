@@ -163,6 +163,24 @@ impl Login {
         Ok(self.shared.session_cookie.unset())
     }
 
+    /// Where a browser goes that is logged in already. Without this Cirrus would ask
+    /// its user to allow the same again. None when there is no session, or when Cirrus
+    /// says no to its access: then only a new login helps.
+    async fn page_inside(&self, headers: &HeaderMap, next: Option<&str>) -> Option<Url> {
+        let parts = &self.shared.parts;
+        let user = self.user(headers).await.ok()??;
+        let (_, token) = parts.tokens.saved(&user).await.ok()??;
+        let read = tokio::time::timeout(PROOF_LIMIT, parts.cirrus.accounts(&token));
+        if let Ok(Err(error)) = read.await {
+            let is_away = error.is_retryable() || matches!(error, CirrusError::NoAnswer(_));
+            if !is_away {
+                return None;
+            }
+        }
+        let path = next.and_then(next::safe_path);
+        Some(next::on_site(&parts.site_url, path))
+    }
+
     async fn start(&self, next: Option<&str>) -> Result<Started, LoginError> {
         let Shared {
             parts, callback, ..

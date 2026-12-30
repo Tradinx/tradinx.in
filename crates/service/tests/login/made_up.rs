@@ -67,6 +67,8 @@ async fn good_logins_are_not_counted_as_refused() {
     let mut browser = from(&world, "192.0.2.1");
     for _ in 0..OF_ONE_ADDRESS + OF_ALL {
         assert!(is_logged_in(&world, &mut browser).await);
+        // With its session no new login would begin.
+        browser.cookies.clear();
     }
 }
 

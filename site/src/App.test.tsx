@@ -3,20 +3,37 @@ import { expect, test, vi } from 'vitest'
 import { goBack, openPage, press } from './testing/page.tsx'
 import type { World } from '../fake/world.ts'
 import { ACCOUNTS_MS, ALWAYS_MS } from './pace.ts'
-import { hidePage } from './testing/world.ts'
+import { asked, hidePage } from './testing/world.ts'
 
 test('home leads to the login with Cirrus and says what TradinX does', async () => {
-  const { world } = openPage('/')
+  const { world } = openPage('/', 'normal', (made) => made.set({ isLoggedIn: false }))
   expect(screen.getByRole('heading', { level: 1, name: 'Trade in one account. Copy it to the rest.' })).toBeTruthy()
   for (const link of screen.getAllByRole('link', { name: 'Login with Cirrus' })) {
     expect(link.getAttribute('href')).toBe('/auth/start?next=%2Foverview')
   }
+  await waitFor(() => expect(asked(world, 'GET')).toEqual(['GET /me']))
+  expect(window.location.pathname).toBe('/')
+})
+
+test('home leads whoever is logged in to their own pages, and back does not return to it', async () => {
+  const steps = window.history.length
+  openPage('/')
+  await screen.findByRole('heading', { level: 1, name: 'Overview' })
+  expect(window.location.pathname).toBe('/overview')
+  expect(window.history.length).toBe(steps)
+})
+
+test('without an answer home stays', async () => {
+  const { world } = openPage('/', 'normal', (made) => made.set({ isAway: true }))
+  await act(() => new Promise((done) => setTimeout(done, 50)))
+  expect(window.location.pathname).toBe('/')
   expect(world.requests).toEqual([])
 })
 
 test('home says how a login has ended', () => {
-  openPage('/?login=refused')
+  const { world } = openPage('/?login=refused')
   expect(screen.getByRole('alert').textContent).toContain('You did not allow TradinX to use Cirrus')
+  expect(world.requests).toEqual([])
 })
 
 test('a_401_leads_to_the_login_and_back', async () => {

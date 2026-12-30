@@ -54,17 +54,22 @@ async fn log_in_again(world: &World, browser: &mut Browser, user: &str) {
     assert_eq!(browser.open(back.as_str()).await.to().as_str(), SITE);
 }
 
+/// Two tabs: the login of the second one had begun before the first one was logged in.
 #[tokio::test]
 async fn a_login_as_somebody_else_ends_the_session_of_this_browser_before() {
     let world = World::new("sealed_somebody").await;
-    let mut browser = world.logged_in(USER).await;
+    let first_tab = world.logged_in(USER).await;
     let elsewhere = world.logged_in(USER).await;
-    let old = browser.cookie();
+    let old = first_tab.cookie();
+    let mut browser = world.browser();
+    let login = browser.open("/auth/start").await.to();
+    browser.cookies.extend(first_tab.cookies.clone());
 
     // One that does not work changes nothing.
     browser.open("/auth/callback?code=x&state=y").await;
     assert_eq!(world.login.user(&old).await.unwrap().as_deref(), Some(USER));
-    log_in_again(&world, &mut browser, OTHER_USER).await;
+    let back = world.fake.approve(OTHER_USER, &login);
+    assert_eq!(browser.open(back.as_str()).await.to().as_str(), SITE);
 
     assert_eq!(world.login.user(&old).await, Ok(None));
     let now = world.login.user(&browser.cookie()).await.unwrap();

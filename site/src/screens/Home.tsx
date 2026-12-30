@@ -1,9 +1,11 @@
 import { useEffect } from 'react'
 import { QUESTIONS, TITLE } from '../about.ts'
+import { get } from '../api/client.ts'
+import type { Me } from '../api/types.ts'
 import { LoginLink, RepoLink } from '../links.tsx'
 import { Brand } from '../parts/basics.tsx'
 import { LegalLinks } from '../parts/Legal.tsx'
-import { PATHS, usePlace } from '../route.tsx'
+import { go, isAt, PATHS, usePlace } from '../route.tsx'
 
 /** Made up, to show what a copy is. */
 const SAMPLE = [
@@ -33,6 +35,18 @@ const FanOut = () => (
   </div>
 )
 
+/** Whoever is logged in already wants their own pages, not another login. How a login has ended stays to be read. */
+function useOwnPages(isWanted: boolean): void {
+  useEffect(() => {
+    if (!isWanted) return
+    const leave = new AbortController()
+    const show = () => { if (!leave.signal.aborted && isAt(PATHS.home)) go(PATHS.overview, 'replace') }
+    // Without an answer this page is the right one too.
+    get<Me>('/me', leave.signal).then(show, () => undefined)
+    return () => leave.abort()
+  }, [isWanted])
+}
+
 export function Home() {
   const { query } = usePlace()
   const login = query.get('login') ?? ''
@@ -40,6 +54,7 @@ export function Home() {
   useEffect(() => {
     document.title = TITLE
   }, [])
+  useOwnPages(login === '')
   return (
     <div className="home">
       <header className="home-top"><Brand to={PATHS.home} /><nav aria-label="Main"><RepoLink>GitHub</RepoLink><LoginLink className="btn solid" next={PATHS.overview} /></nav></header>

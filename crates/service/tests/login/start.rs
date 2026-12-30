@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use axum::http::HeaderValue;
 use mongodb::bson::{doc, Document};
+use tradinx_fake_cirrus::Behaviour;
 
 use crate::world::{World, MINUTE, PUBLIC, SITE, USER};
 
@@ -156,4 +157,58 @@ async fn old_logins_and_sessions_are_deleted_by_the_database() {
         }
         assert!(found, "{name}");
     }
+}
+
+/// Cirrus would ask its user to allow the same again.
+#[tokio::test]
+async fn a_browser_that_is_logged_in_goes_straight_to_the_site() {
+    let world = World::new("start_inside").await;
+    let mut browser = world.logged_in(USER).await;
+    let cookie = browser.cookie();
+
+    for (next, page) in [
+        ("?next=%2Foverview", format!("{SITE}overview")),
+        ("?next=%2F%2Fevil.example", SITE.to_string()),
+        ("", SITE.to_string()),
+    ] {
+        let answer = browser.open(&format!("/auth/start{next}")).await;
+        assert_eq!((answer.status, answer.to().as_str()), (303, page.as_str()));
+        assert!(answer.set_cookies().is_empty());
+    }
+    assert_eq!(browser.cookie(), cookie);
+    assert_eq!(world.db.count("logins").await, 0);
+}
+
+/// The login page of Cirrus would not help either.
+#[tokio::test]
+async fn while_cirrus_is_away_a_session_is_enough() {
+    let world = World::new("start_away").await;
+    let mut browser = world.logged_in(USER).await;
+    let code = "service_unavailable";
+    let away = Behaviour::RefuseReads { code, times: 9 };
+    world.fake.script(away);
+    let page = browser.open("/auth/start").await;
+    assert_eq!(page.to().as_str(), SITE);
+}
+
+#[tokio::test]
+async fn a_new_login_begins_without_a_session_or_without_the_access() {
+    let world = World::new("start_outside").await;
+    let mut browser = world.logged_in(USER).await;
+    let is_cirrus = |page: url::Url| page.path() == "/oauth/authorize";
+
+    assert!(is_cirrus(world.browser().open("/auth/start").await.to()));
+
+    // The user has removed TradinX in Cirrus, and nobody has noticed yet.
+    world.fake.script(Behaviour::RevokeAccess);
+    assert!(is_cirrus(browser.open("/auth/start").await.to()));
+}
+
+#[tokio::test]
+async fn after_a_logout_a_new_login_begins() {
+    let world = World::new("start_logged_out").await;
+    let mut browser = world.logged_in(USER).await;
+    browser.log_out(Some("https://tradinx.example")).await;
+    let page = browser.open("/auth/start").await.to();
+    assert_eq!(page.path(), "/oauth/authorize");
 }

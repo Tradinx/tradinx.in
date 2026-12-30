@@ -7,7 +7,7 @@ const SHOTS = process.env.SHOTS
 
 type Screen = [name: string, path: string, scene: Order['scene'], heading: string]
 const SCREENS: Screen[] = [
-  ['home', '/', 'normal', 'Trade in one account. Copy it to the rest.'],
+  ['home', '/', 'firstUse', 'Trade in one account. Copy it to the rest.'],
   ['logged-out', '/overview', 'firstUse', 'You are not logged in'],
   ['overview', '/overview', 'normal', 'Overview'],
   ['overview-problems', '/overview', 'problems', 'Overview'],

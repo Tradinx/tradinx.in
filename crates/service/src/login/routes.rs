@@ -74,6 +74,9 @@ async fn start(State(login): State<Login>, request: Request) -> Response {
         return answer(StatusCode::TOO_MANY_REQUESTS, vec![wait]);
     }
     let next = field(request.uri().query(), "next");
+    if let Some(page) = login.page_inside(request.headers(), next.as_deref()).await {
+        return go_to(&page, []);
+    }
     match login.start(next.as_deref()).await {
         Ok(started) => {
             let cookie = login.shared.login_cookie.set(&started.browser);
