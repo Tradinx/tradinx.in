@@ -38,8 +38,8 @@ mod samples {
 const FOLLOWERS: usize = 20;
 const FILLS: usize = 20;
 const GOAL: Duration = Duration::from_secs(1);
-/// Long enough for the answers to all orders of the fill before. With half a second the
-/// fills wait for one another, and the longest one took 2.7 seconds.
+/// Long enough for the answers to all orders of the fill before. With half a second
+/// the longest one took 2.7 seconds, and nobody has looked into why.
 const BETWEEN: Duration = Duration::from_secs(2);
 
 async fn worked(site: &Site, args: &[&str]) {
