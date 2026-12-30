@@ -121,10 +121,10 @@ async fn an_account_without_a_login_gets_no_entries() {
     assert_eq!(house.orders_of("F2").iter().filter(of_old).count(), 0);
 }
 
-/// The exit failed in the evening, and nothing of the lead comes any more.
+/// Nothing of the lead comes any more. It is not held back until the market opens.
 #[tokio::test]
-async fn an_exit_that_waited_for_the_market_is_sent_when_it_opens() {
-    let (house, service) = House::holding("market_opens", &["F1"], 75).await;
+async fn an_exit_that_waited_for_a_login_is_sent_while_the_market_is_closed() {
+    let (house, service) = House::holding("before_opening", &["F1"], 75).await;
     house.change_account("F1", |row| row.status = "login_required");
     house.lead(Side::Sell, 75);
     house
@@ -150,17 +150,13 @@ async fn an_exit_that_waited_for_the_market_is_sent_when_it_opens() {
             house.alert(AlertKind::LoginNeeded).await.is_none()
         })
         .await;
-    assert_eq!((house.held("F1").await, house.sends()), (75, before));
-    // One that was made now would only fail or wait.
-    assert_eq!(house.exits("F1").await.len(), 1);
-
     house
         .pass_until("the exit was not sent", || async {
             house.held("F1").await == 0
         })
         .await;
     let opens: DateTime<Utc> = "2027-01-18T03:45:00Z".parse().unwrap();
-    assert!(house.world.db.clock.now() >= opens);
+    assert!(house.world.db.clock.now() < opens);
     assert_eq!((house.position("F1"), house.sends()), (0, before + 1));
 }
 
@@ -215,7 +211,9 @@ async fn an_exit_that_has_failed_is_sent_at_the_next_opening() {
     house.world.time.pass(left.num_seconds() as u64);
     let service = house.start().await;
     in_charge(&service).await;
-    // An order that comes after the first set is skipped, so the set is used.
+    // When an order gets an entry, the first set is used.
+    let reason = "broker_rejected";
+    house.fake().script(Behaviour::RefuseSlice { reason });
     house.lead_of("L1", OTHER, Side::Buy, 75);
     house
         .until("the set is not used", || async {

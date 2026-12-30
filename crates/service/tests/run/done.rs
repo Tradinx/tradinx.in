@@ -296,6 +296,8 @@ async fn a_restart_does_not_do_half_of_it() {
     service.kill();
     asked.abort();
     house.fake().clear_script();
+    // What is owed is asked for again after a start.
+    house.fake().script(refused());
     gate.open();
     house.world.time.pass(LEASE);
     let service = house.start().await;
@@ -303,6 +305,11 @@ async fn a_restart_does_not_do_half_of_it() {
     assert_eq!(house.held("F1").await, 150);
     house.world.time.pass(house.until_midnight() + 60);
     house.looked_at().await;
+    house
+        .pass_until("the exit was not refused again", || async {
+            house.alert(kind).await.is_some() && house.open_copies().await.is_empty()
+        })
+        .await;
 
     let answer = done(&house, &service, kind, Says::Gone).await;
 

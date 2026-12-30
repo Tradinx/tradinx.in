@@ -10,8 +10,8 @@ use tradinx::alerts::AlertKind;
 use tradinx::clock::Clock;
 use tradinx::run::Ctx;
 use tradinx_cirrus::OrderData;
-use tradinx_core::{Copy, CopyState, Side};
-use tradinx_fake_cirrus::{Behaviour, FakeCirrus, Settlement};
+use tradinx_core::{Copy, CopyState, OrderState, Side};
+use tradinx_fake_cirrus::{Behaviour, FakeCirrus, Gate, Settlement};
 
 use crate::desk::*;
 use crate::endings::trades_options;
@@ -201,22 +201,43 @@ async fn a_fill_that_arrives_at_the_end_is_not_sold_by_the_next_exit() {
     assert!(in_time > 0, "none of them came in time");
 }
 
-/// The market closes before the next try, and then the first order fills after
-/// all. So nothing is left to be exited by hand.
+/// The market is closed, so there is no next try. While that is looked up the cancelled
+/// order fills after all. So nothing is left to be exited by hand.
 #[tokio::test]
 async fn a_fill_that_arrives_when_an_exit_fails_is_not_told_as_open() {
     let mut room = Room::holding("failing", &["F1"], 300).await;
     trades_options(&room);
-    // 15:44:55 in India.
-    room.desk.jump(5 * 60 * 60 + 14 * 60 + 55).await;
+    // 16:30 in India.
+    room.desk.jump(6 * 60 * 60).await;
+    let (gate, fake) = (Gate::new(), room.desk.world.fake.clone());
+    let (held, is_held) = (gate.clone(), AtomicBool::new(false));
+    room.desk.on_pause(move || {
+        let is_cancelled = cancelled_tag(&fake).is_some();
+        if is_cancelled && !is_held.swap(true, Ordering::SeqCst) {
+            fake.script(Behaviour::HoldRead(held.clone()));
+        }
+        async {}
+    });
+    room.tell().await;
     room.fake().script(Behaviour::FillPart(75));
-    let fill: fn(&FakeCirrus, &str) = FakeCirrus::fill_after_cancel;
-    fill_at(&mut room, ((Duration::ZERO, 1), 1), fill).await;
 
-    let exit = room.sell("2", 150).await.remove(0);
+    let (exits, ()) = tokio::join!(room.sell("2", 150), async {
+        gate.reached().await;
+        let tag = cancelled_tag(room.fake()).unwrap();
+        room.fake().fill_after_cancel(&tag);
+        make_known(&room.desk.ctx, room.fake(), "F1");
+        gate.open();
+    });
 
-    assert_eq!(end(&exit), (CopyState::Copied, 150, 150));
+    assert_eq!(end(&exits[0]), (CopyState::Copied, 150, 150));
+    assert_eq!(room.exits().len(), 1);
     assert!(room.alerts().await.is_empty());
+}
+
+fn cancelled_tag(fake: &FakeCirrus) -> Option<String> {
+    let mut orders = fake.orders().into_iter();
+    let cancelled = orders.find(|order| order.state == OrderState::Cancelled);
+    cancelled.map(|order| order.order_tag)
 }
 
 /// The same while the second exit waits for an answer. Its request never arrived,
