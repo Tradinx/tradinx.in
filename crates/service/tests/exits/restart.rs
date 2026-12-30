@@ -67,12 +67,13 @@ async fn a_try_with_an_answer_is_followed_after_a_restart() {
 #[tokio::test]
 async fn the_plan_is_made_once() {
     let mut room = Room::new("planned_once", &["F1"]).await;
-    // The feed still tells the position from before the entry, on the other
-    // side. So the exit waits for a new one after it was planned.
-    room.by_hand("F1", Side::Sell, 75);
+    // The user has turned the position and back, and the feed still tells the one
+    // between, on the other side. So the exit waits for a new one after it was planned.
+    room.desk.sent(225).await;
+    room.by_hand("F1", Side::Sell, 300);
     room.fake().lag_positions("F1");
     room.tell().await;
-    room.desk.sent(225).await;
+    room.by_hand("F1", Side::Buy, 225);
     room.desk.snapshot("F1").await;
     let is_planned = |copy: &Copy| copy.state == CopyState::Sent;
     let copy = stopped_at_a_wait(&mut room, 75, is_planned).await;

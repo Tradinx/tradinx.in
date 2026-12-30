@@ -13,7 +13,7 @@ mod stream;
 mod transport;
 pub mod wire;
 
-pub use budget::{Budget, Held, Need, Pass};
+pub use budget::{Budget, Held, Need, Pass, WINDOW as REFUSALS_COUNT_FOR};
 pub use error::{CirrusError, LOGIN_NEEDED, NO_SESSION, RETRYABLE, RETRYABLE_SLICES};
 pub use oauth::{LoginRequest, OAuth, OAuthError, TokenPair, OUR_FAULT};
 pub use rest::Cirrus;

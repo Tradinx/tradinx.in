@@ -21,7 +21,10 @@ use tradinx_core::Secret;
 use crate::error::CirrusError;
 
 /// Cirrus counts for 60 seconds. The rest is for the way there.
-const WINDOW: Duration = Duration::from_secs(65);
+pub const WINDOW: Duration = Duration::from_secs(65);
+/// An exit that has to wait any longer ends, and only the user can go on with it. One that
+/// asks too early is told so without a call.
+const LONGEST_FOR_EXIT: Duration = Duration::from_secs(60);
 /// Of logins alone. Anybody can send made-up codes.
 const MOST_LOGINS: usize = 10;
 /// Of calls that are refused often, with those under way.
@@ -241,6 +244,10 @@ impl State {
         };
         let wait = wait_for_room(&all, most, now).max(wait_for_room(&logins, most_logins, now));
         if let Some(wait) = wait {
+            let wait = match need {
+                Need::Exit => wait.min(LONGEST_FOR_EXIT),
+                _ => wait,
+            };
             return Some(Look::No(Held::Later(wait)));
         }
         let is_full = is_doubtful && all.len() + self.doubtful >= MOST_DOUBTFUL;

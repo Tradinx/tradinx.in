@@ -41,11 +41,14 @@ async fn a_price_that_moves_does_not_make_a_position_flat() {
     assert_eq!(room.refreshes(), 0, "an exit does not wait for that");
 }
 
-/// Long to short, and the feed goes on telling the long position.
+/// Long to short, and the feed goes on telling the long position. The entry has read the
+/// position before it went, so the user has turned it once more since.
 async fn behind_a_turn(name: &str) -> Room {
     let room = Room::holding(name, &["F1"], 75).await;
-    room.fake().lag_positions("F1");
     room.sell("2", 150).await;
+    room.by_hand("F1", Side::Buy, 150);
+    room.fake().lag_positions("F1");
+    room.by_hand("F1", Side::Sell, 150);
     room.tell().await;
     room.tell().await;
     assert_eq!(room.desk.held("F1").await, -75);
@@ -142,7 +145,7 @@ async fn without_a_proof_nothing_is_sent() {
     assert_eq!(room.exits().len(), before);
     assert_eq!(
         (end(&exit), exit.attempt),
-        ((CopyState::Rejected, 75, 0), 5)
+        ((CopyState::Rejected, 75, 0), 6)
     );
     let text = room.text_of(AlertKind::ExitNeeded).await;
     assert!(text.contains("75 units of I1 in account F1"), "{text}");

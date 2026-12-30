@@ -10,6 +10,7 @@
 
 mod behind;
 mod cause;
+mod cover;
 mod late;
 mod stop;
 #[cfg(test)]
@@ -21,8 +22,8 @@ mod total;
 mod words;
 
 use tradinx_core::{
-    open_by_hand, open_units, units_by_hand, AccountId, Book, Copy, CopyKind, PositionKey, Setup,
-    Side,
+    open_by_hand, open_units, units_by_hand, AccountId, Book, Copy, CopyKind, FollowerState,
+    PositionKey, Setup, Side,
 };
 
 pub use behind::{
@@ -31,6 +32,7 @@ pub use behind::{
 };
 use cause::cause_and_units;
 pub use cause::Cause;
+pub use cover::cover_missing;
 pub use late::{is_explained_now, late, own_units, units_left, Late};
 pub use stop::{of_a_start, of_a_stop, started};
 pub use texts::{gone_unseen, too_much, units_at, Sale, TooMany};
@@ -133,7 +135,14 @@ fn place<'a>(
         key,
         is_sold,
         is_copying: false,
+        is_leaving: false,
     }
+}
+
+fn is_leaving(setup: &Setup, account: &AccountId) -> bool {
+    let mut followers = setup.followers.iter();
+    let follower = followers.find(|row| row.account == *account);
+    follower.is_some_and(|row| matches!(row.state, FollowerState::Leaving { .. }))
 }
 
 fn of_place(
@@ -159,8 +168,10 @@ fn of_place(
             .and_then(|named| named.cause.as_ref().zip(named.units)),
     );
     let is_copying = setup.is_some_and(|setup| setup.is_copying(place.account));
+    let is_leaving = setup.is_some_and(|setup| is_leaving(setup, place.account));
     let place = Place {
         is_copying,
+        is_leaving,
         ..*place
     };
     let (cause, number) = cause_and_units(is_copying, causes, (units.left, most));

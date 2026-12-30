@@ -8,14 +8,22 @@
 //!
 //! A lead that sells without cover is copied as it trades: no bought option was
 //! missed then.
+//!
+//! What was missed today is remembered. Everything else that the lead holds is compared
+//! with what the follower has: it may have bought it before the setup was turned on, or
+//! before this follower came.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::book::{Book, Held, Waiting};
 use crate::copy::Copy;
+use crate::entry::entry_lots;
+use crate::layers::Layer;
+use crate::setup::Size;
 use crate::types::{AccountId, InstrumentId, PositionKey, Side};
 
 /// What an option is on, and until when.
@@ -54,12 +62,18 @@ pub enum Cover {
 
 /// Whether this entry may be sent. Call it just before that, like
 /// `is_within_maximum`: a bought option can have been refused since it was given.
-/// Sold ones that were given later do not count.
-pub fn cover_of(book: &Book, entry: &Copy, contracts: &Contracts, today: NaiveDate) -> Cover {
-    let mut missed = missed_by(book, &entry.follower, today).peekable();
+/// Sold ones that were given later do not count. `size` is that of the follower.
+pub fn cover_of(
+    book: &Book,
+    entry: &Copy,
+    size: &Size,
+    contracts: &Contracts,
+    today: NaiveDate,
+) -> Cover {
+    let missed = missed_by(book, (&entry.follower, size), entry.lot_size, today);
     let mut coming = coming_to(book, &entry.follower, today).peekable();
     let is_none_coming = coming.peek().is_none();
-    if entry.side == Side::Buy || missed.peek().is_none() && is_none_coming {
+    if entry.side == Side::Buy || missed.is_empty() && is_none_coming {
         return Cover::Enough;
     }
     let sold = match contracts.get(&entry.key.instrument) {
@@ -74,7 +88,7 @@ pub fn cover_of(book: &Book, entry: &Copy, contracts: &Contracts, today: NaiveDa
         None => Cover::Unknown,
     };
     let is_coming = coming.any(|row| without(&row.key.instrument) != Cover::Enough);
-    let belongs: Vec<Cover> = missed.map(|row| without(&row.instrument)).collect();
+    let belongs: Vec<Cover> = missed.into_iter().map(without).collect();
     let is_none_missed = belongs.iter().all(|one| *one == Cover::Enough);
     if is_none_missed && !is_coming || is_covered(book, entry, contracts, sold) {
         return Cover::Enough;
@@ -89,10 +103,15 @@ pub fn cover_of(book: &Book, entry: &Copy, contracts: &Contracts, today: NaiveDa
 }
 
 /// The contracts that must be known for `cover_of`. None at all as long as the
-/// follower has missed nothing today and nothing is on its way.
-pub fn contracts_to_cover(book: &Book, account: &AccountId, today: NaiveDate) -> Vec<InstrumentId> {
-    let missed = missed_by(book, account, today).map(|row| &row.instrument);
-    let missed: Vec<_> = missed.collect();
+/// follower lacks nothing that the lead has bought and nothing is on its way.
+pub fn contracts_to_cover(
+    book: &Book,
+    entry: &Copy,
+    size: &Size,
+    today: NaiveDate,
+) -> Vec<InstrumentId> {
+    let account = &entry.follower;
+    let missed = missed_by(book, (account, size), entry.lot_size, today);
     if missed.is_empty() && coming_to(book, account, today).next().is_none() {
         return Vec::new();
     }
@@ -104,13 +123,49 @@ pub fn contracts_to_cover(book: &Book, account: &AccountId, today: NaiveDate) ->
     all.cloned().collect()
 }
 
-fn missed_by<'a>(
+/// Everything that the lead has bought and that this follower did not get, or not all of
+/// it. Nobody knows here which of it are options.
+pub(crate) fn missed_by<'a>(
     book: &'a Book,
-    account: &'a AccountId,
+    (account, size): (&AccountId, &Size),
+    lot_size: i64,
     today: NaiveDate,
-) -> impl Iterator<Item = &'a MissedCover> {
+) -> BTreeSet<&'a InstrumentId> {
     let missed = book.missed_cover.iter();
-    missed.filter(move |row| row.account == *account && row.day == today)
+    let missed = missed.filter(|row| row.account == *account && row.day == today);
+    let bought = book.lead_net.iter().filter(|(_, net)| *net > 0);
+    let lacking = bought.filter(|(key, _)| {
+        units_got(book, account, key) < part_of(book, key, size, lot_size.max(1))
+    });
+    let lacking = lacking.map(|(key, _)| &key.instrument);
+    missed.map(|row| &row.instrument).chain(lacking).collect()
+}
+
+/// Bought units that the follower holds, or that are on their way to it. An exit on its
+/// way takes nothing here: the lead has closed its own by then too.
+fn units_got(book: &Book, account: &AccountId, key: &PositionKey) -> i64 {
+    let held = book.held_by(account, key).map_or(0, |row| row.units.max(0));
+    let waiting = book.waiting.iter();
+    let coming =
+        waiting.filter(|row| row.account == *account && row.key == *key && row.side == Side::Buy);
+    held + coming.map(|row| row.units).sum::<i64>()
+}
+
+/// Units that a follower of this size has of a position of the lead when it got all that
+/// it was to get. Each order of the lead is rounded on its own, as its entries are.
+fn part_of(book: &Book, key: &PositionKey, size: &Size, lot_size: i64) -> i64 {
+    let layers = book.lead_layers.iter().filter(|layer| layer.key == *key);
+    let lots = layers.map(|layer| lots_for(book, layer, size, lot_size));
+    lots.sum::<i64>().saturating_mul(lot_size)
+}
+
+fn lots_for(book: &Book, layer: &Layer, size: &Size, lot_size: i64) -> i64 {
+    let progress = book.progress(&layer.order_id);
+    let opened = progress.map_or(0, |order| order.opened_units);
+    let opened = opened.max(layer.units).max(1);
+    let lots = entry_lots(size, Decimal::from(opened / lot_size), 0);
+    // The lead may have closed some of it since, and the follower its part of that.
+    i64::from(lots).saturating_mul(layer.units) / opened
 }
 
 /// The entries of options that the lead has bought and that have not filled yet.
@@ -155,17 +210,18 @@ fn is_covered(book: &Book, entry: &Copy, contracts: &Contracts, sold: &OptionCon
     bought - short - waiting >= entry.units
 }
 
-fn is_same_series(one: &OptionContract, other: &OptionContract) -> bool {
+/// Whether both end on the same day and are on the same underlying.
+pub fn is_same_series(one: &OptionContract, other: &OptionContract) -> bool {
     one.underlying == other.underlying && one.expiry == other.expiry
 }
 
 /// Whether one that is bought limits the loss of the other.
-fn is_covering(bought: &OptionContract, sold: &OptionContract) -> bool {
+pub(crate) fn is_covering(bought: &OptionContract, sold: &OptionContract) -> bool {
     is_same_series(bought, sold) && bought.is_call == sold.is_call
 }
 
 /// Bought units of a row that no exit is about to sell, as far as is known.
-fn units_that_stay(book: &Book, row: &Held) -> i64 {
+pub(crate) fn units_that_stay(book: &Book, row: &Held) -> i64 {
     let exits = book.exiting.iter();
     let exits = exits.filter(|exit| exit.account == row.account && exit.key == row.key);
     let doubted = book.in_doubt.iter();

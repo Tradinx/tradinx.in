@@ -8,7 +8,7 @@ TradinX is new software. When you copy to real accounts, begin with one lot and 
 
 ## 1. What you need
 
-- **A Cirrus account** with two broker accounts linked in it. One is the *lead*, where you trade. The other is a *follower*, which gets the copies. The follower must be a paper account.
+- **A Cirrus account** with two broker accounts linked in it. One is the *lead*, where you trade. The other is a *follower*, which gets the copies. The follower must be a paper account. It is best when the follower has no positions of your own: an account has only one position in a contract, so an entry that would close units of yours is not copied.
 - **Docker** with Docker Compose. Docker Desktop has both. This command shows that they work:
 
   ```sh

@@ -71,6 +71,26 @@ async fn after_a_wrong_refusal_the_token_is_as_good_as_before() {
     }
 }
 
+/// Whoever exits gives up when it has to wait for more than a minute.
+#[tokio::test(start_paused = true)]
+async fn an_exit_is_never_told_to_wait_for_more_than_a_minute() {
+    let (budget, token) = (Budget::new(LOGIN_WAIT), token("ended"));
+    refuse(&budget, Need::Read, Some(&token)).await;
+    refuse_exits(&budget, CIRRUS_STOPS_AT).await;
+    advance(LOGIN_WAIT).await;
+
+    let held = why_held(&budget, Need::Exit, Some(&token)).await;
+    assert_eq!(held, Some(Held::Later(MINUTE)));
+    let held = why_held(&budget, Need::Read, Some(&token)).await;
+    assert_eq!(held, Some(Held::Later(WINDOW - LOGIN_WAIT)));
+
+    advance(MINUTE).await;
+    let held = why_held(&budget, Need::Exit, Some(&token)).await;
+    assert_eq!(held, Some(Held::Later(WINDOW - LOGIN_WAIT - MINUTE)));
+    advance(WINDOW - LOGIN_WAIT - MINUTE).await;
+    assert_eq!(why_held(&budget, Need::Exit, Some(&token)).await, None);
+}
+
 /// What was asked before the refusal can be answered after it.
 #[tokio::test(start_paused = true)]
 async fn an_older_yes_does_not_make_a_refused_token_good() {

@@ -16,13 +16,14 @@ use crate::store::StoreError;
 
 /// So long the other exits of the follower have. Without others it is the time in
 /// which a margin that has just become free is counted.
-const LONGEST_WAIT: Duration = Duration::from_secs(5);
+pub(in crate::run) const LONGEST_WAIT: Duration = Duration::from_secs(5);
 /// How often the book can have changed while the exit was being saved.
 const CONFLICTS: usize = 5;
 /// In the ID of an exit that is the second one.
-const AGAIN: &str = "again";
+pub(in crate::run) const AGAIN: &str = "again";
 
-/// Goes on beside everything else. After a restart all that is owed is asked for
+/// Gives nothing for units that the user has asked to exit: see `leaving_again`. Goes on
+/// beside everything else. After a restart all that is owed is asked for
 /// anyway.
 pub fn try_again(ctx: &Ctx, rejected: &Copy) {
     let (ctx, rejected) = (ctx.clone(), rejected.clone());

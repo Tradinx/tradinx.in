@@ -43,8 +43,11 @@ function AlertCard({ alert, onChanged }: { alert: Alert; onChanged: () => void }
   const now = useNow(MINUTE)
   const [asking, setAsking] = useState<'exit' | 'done' | 'stillThere' | null>(null)
   const close = () => setAsking(null)
-  const aboutExit = ({ account }: Alert, isMisfit: boolean) => {
-    const exit = `This sends the exit${account === null ? '' : ` to ${fullName(accounts.value, account)}`} again at market price.`
+  const aboutExit = ({ kind, account }: Alert, isMisfit: boolean) => {
+    const where = account === null ? '' : fullName(accounts.value, account)
+    const exit = kind === 'coverMissing'
+      ? `This buys back the sold units without cover${where && ` in ${where}`} at market price.`
+      : `This sends the exit${where && ` to ${where}`} again at market price.`
     // When the numbers do not fit, nobody knows whose units the exit would close.
     return `${exit} ${isMisfit ? 'It may then close units that are your own. Check your broker’s app first.' : 'Only what was copied is closed.'}`
   }

@@ -31,12 +31,15 @@ use super::still_open::{follow_still_open, is_up_to_date};
 use super::watch::watch;
 use crate::store::{CopyChange, StoreError};
 
-/// Before each new try after a refusal. There is one more try than waits.
-const WAITS: [Duration; 5] = [
+/// Before each new try after a refusal. There is one more try than waits. Together they
+/// are longer than the time for which Cirrus counts refused calls, so the last one has
+/// room again.
+const WAITS: [Duration; 6] = [
     Duration::from_secs(2),
     Duration::from_secs(5),
     Duration::from_secs(10),
     Duration::from_secs(15),
+    Duration::from_secs(20),
     Duration::from_secs(20),
 ];
 /// Whoever asks for an exit has made up their mind about the position of now. After a
@@ -288,5 +291,18 @@ fn units_to_send(copy: &Copy, due: i64) -> i64 {
     match units / lot * lot {
         0 => units,
         whole => whole,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tradinx_cirrus::REFUSALS_COUNT_FOR;
+
+    use super::*;
+
+    /// Cirrus takes no more calls for that long after many refused ones.
+    #[test]
+    fn the_last_try_comes_when_refused_calls_have_been_forgotten() {
+        assert!(WAITS.iter().sum::<Duration>() > REFUSALS_COUNT_FOR);
     }
 }

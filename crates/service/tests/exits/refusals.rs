@@ -9,11 +9,11 @@ use tradinx_fake_cirrus::{Behaviour, FakeInstrument};
 use crate::desk::*;
 use crate::room::*;
 
-const ALL_SIX: [&str; 6] = ["x0", "x1", "x2", "x3", "x4", "x5"];
+const ALL: [&str; 7] = ["x0", "x1", "x2", "x3", "x4", "x5", "x6"];
 
 #[tokio::test]
-async fn clear_refusals_are_tried_5_times() {
-    let mut room = Room::holding("five_times", &["F1"], 150).await;
+async fn clear_refusals_are_tried_6_times() {
+    let mut room = Room::holding("six_times", &["F1"], 150).await;
     let code = "exit_already_working";
     room.fake()
         .script(Behaviour::RefuseTimes { code, times: 9 });
@@ -22,11 +22,11 @@ async fn clear_refusals_are_tried_5_times() {
     let exit = room.sell("2", 150).await.remove(0);
 
     let requests = room.exits();
-    assert_eq!(attempts(&requests), ALL_SIX);
+    assert_eq!(attempts(&requests), ALL);
     let took = room.desk.ctx.clock.steady() - began;
-    assert_eq!(took, Duration::from_secs(2 + 5 + 10 + 15 + 20));
+    assert_eq!(took, Duration::from_secs(2 + 5 + 10 + 15 + 20 + 20));
     assert_eq!(end(&exit), (CopyState::Rejected, 150, 0));
-    assert_eq!(exit.attempt, 5);
+    assert_eq!(exit.attempt, 6);
     // Still held and owed, and no new round begins.
     assert_eq!(room.desk.held("F1").await, 150);
     assert!(room.open_exits().await.is_empty());
@@ -212,8 +212,8 @@ async fn an_exit_that_never_fills_is_given_up() {
         room.fake().script(Behaviour::RestUnfilled);
     }
     let exit = room.sell("2", 75).await.remove(0);
-    assert_eq!(attempts(&room.exits()), ALL_SIX);
-    assert_eq!(room.desk.cancels(), 6, "none is left at the broker");
+    assert_eq!(attempts(&room.exits()), ALL);
+    assert_eq!(room.desk.cancels(), 7, "none is left at the broker");
     assert_eq!(end(&exit), (CopyState::Rejected, 75, 0));
     let alert = room.alerts().await.remove(0).alert;
     assert_eq!(alert.kind, AlertKind::ExitNeeded);

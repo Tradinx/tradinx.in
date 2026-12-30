@@ -17,6 +17,21 @@ test('exit now asks first and sends once', async () => {
   expect(bodies(world)).toEqual([{ seen: 'exit-1', numbersSeen: null }])
 })
 
+test('sold options without their cover are bought back, and nothing else is offered', async () => {
+  const { world, user } = openPage('/setups/main', 'problems', (world) => {
+    const row = world.state.alerts.find(({ id }) => id === 'exit')!
+    world.set({ alerts: [{ ...row, kind: 'coverMissing', title: 'Nothing limits the loss of sold options', can: ['exit'] }] })
+  })
+  await screen.findByText('Nothing limits the loss of sold options')
+  expect(screen.queryByRole('button', { name: 'Mark as done' })).toBeNull()
+  await press(user, 'Exit now')
+  const question = await dialog('Exit now?')
+  question.getByText(/buys back the sold units without cover in Fyers 0258 at market price\. Only what was copied is closed/)
+  await user.click(question.getByRole('button', { name: 'Exit now' }))
+  await screen.findByText(/The exit is on its way/)
+  expect(asked(world, 'POST')).toEqual(['POST /alerts/exit/exit'])
+})
+
 const ACTS = [
   { act: 'done', id: 'unknown', button: 'Mark as done', title: 'Mark this as done?', about: /will not exit these units/, anyway: 'Mark as done anyway' },
   { act: 'exit', id: 'exit', button: 'Exit now', title: 'Exit now?', about: /to Fyers 0258 again at market price/, anyway: 'Exit anyway' },

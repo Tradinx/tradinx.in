@@ -107,14 +107,14 @@ async fn units_exited_before_are_not_exited_again_when_others_fill_late() {
 #[tokio::test]
 async fn units_that_were_sold_are_bought_back() {
     let (house, service) = House::on("partly_sold", &["F1"]).await;
-    house.lead_of("F1", INSTRUMENT, Side::Buy, 150);
-    house.looked_at().await;
     house.lead(Side::Sell, 75);
     house
         .until("it was not copied", || async {
             house.held("F1").await == -75
         })
         .await;
+    house.lead_of("F1", INSTRUMENT, Side::Buy, 150);
+    house.looked_at().await;
     turn_off(&house).await;
 
     house.answered(service.begin(true)).await.unwrap();
@@ -159,11 +159,10 @@ async fn units_of_another_alert_are_not_taken_for_the_same_ones() {
     }
 }
 
-/// F1 has 150 units copied on this side, and 75 of the user's own.
+/// F1 has 150 units copied on this side, and 75 of the user's own. Those come later: on
+/// the other side nothing would have been copied with them.
 async fn copied_on(name: &str, side: Side, own: Side) -> (House, Service) {
     let (house, service) = House::on(name, &["F1"]).await;
-    house.lead_of("F1", INSTRUMENT, own, 75);
-    house.looked_at().await;
     house.lead(side, 150);
     let held = 150 * side.sign();
     house
@@ -171,6 +170,8 @@ async fn copied_on(name: &str, side: Side, own: Side) -> (House, Service) {
             house.held("F1").await == held
         })
         .await;
+    house.lead_of("F1", INSTRUMENT, own, 75);
+    house.looked_at().await;
     (house, service)
 }
 

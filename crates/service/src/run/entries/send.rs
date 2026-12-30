@@ -21,6 +21,7 @@ use super::super::market::{market_by_now, market_of};
 use super::super::paper::{ask_who_is_paper, may_enter, Since};
 use super::super::Ctx;
 use super::check::Checked;
+use super::own_units::is_against;
 use super::request::Request;
 use super::save::{find, skip};
 use crate::store::{CopyChange, StoreError};
@@ -108,8 +109,9 @@ impl<'a> Sending<'a> {
             return [others, ended].concat();
         };
         let now = self.ctx.clock.now();
-        let (waiting, ready): (Vec<_>, Vec<_>) =
-            ready.into_iter().partition(|one| one.waits_for_cover(now));
+        let (waiting, ready): (Vec<_>, Vec<_>) = ready
+            .into_iter()
+            .partition(|one| one.waits_for_cover(now) || is_against(self.ctx, &one.copy));
         // The others of the fill do not wait for these.
         let waiting = self.send_each(copies_of(&waiting));
         let ready = self.send_ready(Prepared { token, ready });
@@ -329,6 +331,10 @@ impl<'a> Sending<'a> {
     async fn send_alone(&self, copy: Copy) -> Vec<Copy> {
         let attempt = self.place(&copy);
         let copy = match self.wait_for_cover(copy).await {
+            Ok(copy) => copy,
+            Err(ended) => return vec![*ended],
+        };
+        let copy = match self.look_for_own_units(copy).await {
             Ok(copy) => copy,
             Err(ended) => return vec![*ended],
         };

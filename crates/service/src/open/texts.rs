@@ -39,6 +39,8 @@ pub struct Place<'a> {
     pub is_sold: bool,
     /// False when the account gets no exits any more.
     pub is_copying: bool,
+    /// True while "Exit all" goes on.
+    pub is_leaving: bool,
 }
 
 /// Units with the sign of their side.
@@ -109,6 +111,7 @@ impl Place<'_> {
         };
         let text = match &cause {
             Cause::HeldBack => held_back(&open, left.by_hand, words, is_all),
+            Cause::Rejected(why) if is_all && self.is_leaving => rejected(&open, why, words),
             Cause::Failed(why) | Cause::Rejected(why) if is_all => {
                 failed_by_hand(&open, why, words)
             }

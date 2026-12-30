@@ -2,13 +2,18 @@
 
 mod common;
 
+use chrono::NaiveDate;
 use common::*;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    contracts_to_cover, cover_of, on_copy_ended, prune, Book, Contracts, CopyKind, Cover, Follower,
-    FollowerState, InstrumentId, LeadOrder, OptionContract, Segment, Setup, Side, Step,
+    contracts_to_cover, cover_of, on_copy_ended, prune, uncovered, Book, Contracts, Copy, CopyKind,
+    Cover, Follower, FollowerState, InAccount, InstrumentId, LeadOrder, OptionContract, Segment,
+    Setup, Side, Size, Step, Uncovered,
 };
 use Side::{Buy, Sell};
+
+/// The size of `one_to_one`.
+const ONE: Size = Size::Multiplier(dec!(1));
 
 /// `CALL`, `LOW` and `HIGH` are calls of one expiry, `PUT` is a put of it, `LATER` is a
 /// call of another expiry and `OTHER` one of another underlying.
@@ -44,8 +49,15 @@ fn option(id: &str, instrument: &str, side: Side, units: i64) -> LeadOrder {
 fn given(book: &Book, setup: &Setup, order: &LeadOrder) -> (Step, Cover) {
     let step = step(book, setup, order);
     let entry = step.copies.last();
-    let cover = entry.map(|copy| cover_of(&step.book, copy, &contracts(), today()));
+    let cover = entry.map(|copy| looked(&step.book, copy, setup, today()));
     (step, cover.unwrap_or(Cover::Enough))
+}
+
+/// `cover_of` for the follower of this copy, with all contracts known.
+fn looked(book: &Book, copy: &Copy, setup: &Setup, day: NaiveDate) -> Cover {
+    let mut followers = setup.followers.iter();
+    let follower = followers.find(|row| row.account == copy.follower).unwrap();
+    cover_of(book, copy, &follower.size, &contracts(), day)
 }
 
 /// F was refused 10 `HIGH`.
@@ -153,19 +165,68 @@ fn a_sold_contract_that_nobody_knows_uses_cover_too() {
     known.remove(&InstrumentId("LOW".into()));
     for book in [first.book.clone(), settle_all(&first)] {
         let second = step(&book, &setup, &option("C", "CALL", Sell, 1));
-        let cover = cover_of(&second.book, &second.copies[0], &known, today());
+        let cover = cover_of(&second.book, &second.copies[0], &ONE, &known, today());
         assert_eq!(cover, Cover::Missing);
     }
 }
 
+/// The lead has it still, and the follower does not.
 #[test]
-fn it_counts_for_one_day() {
-    let step = step(&refused(), &one_to_one(), &option("B", "CALL", Sell, 10));
-    let on = |day| cover_of(&step.book, &step.copies[0], &contracts(), day);
+fn it_counts_as_long_as_the_lead_holds_it() {
     let tomorrow = today().succ_opt().unwrap();
-    assert_eq!([on(today()), on(tomorrow)], [Cover::Missing, Cover::Enough]);
     assert_eq!(prune(&refused(), today()).missed_cover.len(), 1);
-    assert!(prune(&refused(), tomorrow).missed_cover.is_empty());
+    let next_day = prune(&refused(), tomorrow);
+    assert!(next_day.missed_cover.is_empty());
+    let sold = option("C", "CALL", Sell, 10);
+    let on = |book: &Book, day| {
+        let step = step(book, &one_to_one(), &sold);
+        looked(&step.book, &step.copies[0], &one_to_one(), day)
+    };
+    assert_eq!(on(&next_day, tomorrow), Cover::Missing);
+
+    let closed = step(&refused(), &one_to_one(), &option("B", "HIGH", Sell, 10)).book;
+
+    assert_eq!(on(&closed, today()), Cover::Missing);
+    assert_eq!(on(&closed, tomorrow), Cover::Enough);
+}
+
+/// Nobody copied it then.
+#[test]
+fn what_the_lead_had_bought_before_the_start_is_missing_too() {
+    let had = |name: &str, units| Book::begin("S1", &[], &[(key(name), units)]);
+    let sold = option("A", "CALL", Sell, 10);
+    assert_eq!(cover(&had("HIGH", 10), &sold), Cover::Missing);
+    let others = [("LATER", 10), ("OTHER", 10), ("FUTURE", 10), ("HIGH", -10)];
+    for (name, units) in others {
+        assert_eq!(cover(&had(name, units), &sold), Cover::Enough, "{name}");
+    }
+    let step = step(&had("HIGH", 10), &one_to_one(), &sold);
+    let asked = contracts_to_cover(&step.book, &step.copies[0], &ONE, today());
+    assert!(asked.contains(&InstrumentId("HIGH".into())));
+}
+
+/// The follower has as much of it as its own size gives.
+#[test]
+fn a_small_follower_is_covered_as_well_as_it_can_be() {
+    for (size, bought, sold, expected) in [
+        (times(dec!(0.5)), 3, 2, Cover::Enough),
+        // One lot of the lead is none here, and nothing else is to come.
+        (times(dec!(0.5)), 3, 4, Cover::Enough),
+        (Size::FixedLots(2), 5, 5, Cover::Enough),
+    ] {
+        let setup = setup(&[follower("F", size)]);
+        let held = settle_all(&step(
+            &lead_holds(0),
+            &setup,
+            &option("A", "HIGH", Buy, bought),
+        ));
+        let (_, found) = given(&held, &setup, &option("B", "CALL", Sell, sold));
+        assert_eq!(found, expected, "{setup:?}");
+        // The lead has closed a part, and the follower its own.
+        let less = settle_all(&step(&held, &setup, &option("B", "HIGH", Sell, 1)));
+        let (_, found) = given(&less, &setup, &option("C", "CALL", Sell, 2));
+        assert_eq!(found, Cover::Enough, "{setup:?} after an exit");
+    }
 }
 
 /// The bought one was refused after the sold one was given.
@@ -178,9 +239,9 @@ fn it_counts_as_soon_as_the_bought_one_has_ended() {
 
     let after = on_copy_ended(&sold.book, &bought.copies[0].id);
 
-    let look = |contracts: &Contracts| cover_of(&after, &sold.copies[0], contracts, today());
+    let look = |contracts: &Contracts| cover_of(&after, &sold.copies[0], &ONE, contracts, today());
     assert_eq!(look(&contracts()), Cover::Missing);
-    let asked = contracts_to_cover(&after, &account("F"), today());
+    let asked = contracts_to_cover(&after, &sold.copies[0], &ONE, today());
     let names: Vec<_> = asked.iter().map(|id| id.0.as_str()).collect();
     assert_eq!(names, ["HIGH", "CALL"]);
     for unknown in names {
@@ -204,10 +265,23 @@ fn a_sold_option_waits_for_a_bought_one_that_is_on_its_way() {
     let filled = settle_part(&both.book, &both.copies[1], 10).0;
     let next = step(&filled, &setup, &option("B", "CALL", Sell, 10));
     let looks = next.copies.iter();
-    let looks = looks.map(|copy| cover_of(&next.book, copy, &contracts(), today()));
+    let looks = looks.map(|copy| looked(&next.book, copy, &setup, today()));
     assert_eq!(looks.collect::<Vec<_>>(), [Cover::OnItsWay, Cover::Enough]);
     let buys = option("B", "CALL", Buy, 10);
     assert_eq!(cover(&bought.book, &buys), Cover::Enough);
+}
+
+/// One of yesterday that nobody has ended yet says nothing about today.
+#[test]
+fn nothing_waits_for_a_bought_one_of_another_day() {
+    let bought = step(&lead_holds(0), &one_to_one(), &option("A", "HIGH", Buy, 10));
+    let sold = step(&bought.book, &one_to_one(), &option("B", "CALL", Sell, 10));
+    let on = |day| looked(&sold.book, &sold.copies[0], &one_to_one(), day);
+    let tomorrow = today().succ_opt().unwrap();
+    assert_eq!(
+        [on(today()), on(tomorrow)],
+        [Cover::OnItsWay, Cover::Enough]
+    );
 }
 
 /// It makes no difference then whether the other one fills.
@@ -225,13 +299,13 @@ fn one_that_nobody_knows_is_waited_for() {
     let setup = one_to_one();
     let bought = step(&lead_holds(0), &setup, &option("A", "HIGH", Buy, 10));
     let sold = step(&bought.book, &setup, &option("B", "CALL", Sell, 10));
-    let asked = contracts_to_cover(&sold.book, &account("F"), today());
+    let asked = contracts_to_cover(&sold.book, &sold.copies[0], &ONE, today());
     let names: Vec<_> = asked.iter().map(|id| id.0.as_str()).collect();
     assert_eq!(names, ["HIGH", "CALL"]);
     for unknown in names {
         let mut known = contracts();
         known.remove(&InstrumentId(unknown.into()));
-        let look = cover_of(&sold.book, &sold.copies[0], &known, today());
+        let look = cover_of(&sold.book, &sold.copies[0], &ONE, &known, today());
         assert_eq!(look, Cover::OnItsWay, "{unknown}");
     }
 }
@@ -257,4 +331,63 @@ fn nothing_waits_for_an_order_that_has_nothing_left_to_fill() {
     let sold = option("B", "CALL", Sell, 10);
     assert_eq!(cover(&filled, &sold), Cover::Enough);
     assert_eq!(cover(&lead_holds(0).after(&filled), &sold), Cover::Enough);
+}
+
+/// What F has sold without cover, when the account holds these units of its own.
+fn bare(book: &Book, own: &[(&str, i64)]) -> Vec<Uncovered> {
+    let of = |name: &str| {
+        let rows = book.held.iter().filter(|row| row.key == key(name));
+        rows.map(|row| row.units).sum::<i64>()
+    };
+    let in_account = |(name, units): &(&str, i64)| {
+        let copied = of(name);
+        let net = copied + units;
+        (key(name), InAccount { net, copied })
+    };
+    let held = own.iter().map(in_account).collect();
+    uncovered(
+        book,
+        (&account("F"), Some(&ONE)),
+        &contracts(),
+        &held,
+        today(),
+    )
+}
+
+/// The lead has sold a call, and F did not get the bought one that came after it.
+#[test]
+fn sold_units_are_uncovered_until_they_are_bought_back_or_covered() {
+    let sold = step(
+        &lead_holds(0),
+        &one_to_one(),
+        &option("A", "CALL", Sell, 10),
+    );
+    let sold = settle_all(&sold);
+    assert_eq!(
+        bare(&sold, &[]).iter().filter(|one| one.is_missed).count(),
+        0
+    );
+    let bought = step(&sold, &one_to_one(), &option("B", "HIGH", Buy, 10));
+    assert!(!bare(&bought.book, &[])[0].is_missed, "it is on its way");
+    let book = settle_part(&bought.book, &bought.copies[0], 0).0;
+
+    let found = bare(&book, &[]);
+
+    assert_eq!(found.len(), 1);
+    assert!(found[0].is_missed);
+    assert_eq!(found[0].sold, [(key("CALL"), 10)]);
+    // Of the user's own, the same kind of the same series covers.
+    let left = |own: &[(&str, i64)]| {
+        let found = bare(&book, own);
+        found
+            .iter()
+            .flat_map(|one| &one.sold)
+            .map(|(_, units)| *units)
+            .sum::<i64>()
+    };
+    assert_eq!(left(&[("HIGH", 4)]), 6);
+    assert_eq!(left(&[("HIGH", 10)]), 0);
+    assert_eq!(left(&[("LATER", 10)]), 10);
+    // The user has bought back a part of the sold ones.
+    assert_eq!(left(&[("CALL", 7)]), 3);
 }

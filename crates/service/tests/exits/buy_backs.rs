@@ -51,6 +51,25 @@ async fn an_exit_that_sells_waits_for_the_one_that_buys_back() {
     assert_eq!(asked_units(&room.exits()), [50, 75]);
 }
 
+/// The service ended before it sent anything, and the lead has sold its cover first. All
+/// exits must be in line before the first one starts.
+#[tokio::test]
+async fn after_a_restart_sold_units_are_bought_back_first() {
+    let (mut room, _) = with_a_spread("buy_back_restart").await;
+    room.restart();
+    let gate = Gate::new();
+    room.fake().script(Behaviour::HoldAnswer(gate.clone()));
+
+    room.follow().await;
+    in_time(gate.reached()).await;
+    tokio::time::sleep(A_WHILE).await;
+
+    assert_eq!(asked_units(&room.exits()), [50]);
+    gate.open();
+    room.follow_to_the_end().await;
+    assert_eq!(asked_units(&room.exits()), [50, 75]);
+}
+
 #[tokio::test]
 async fn it_waits_at_most_three_seconds() {
     let (room, copies) = with_a_spread("buy_back_stuck").await;

@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use tradinx_core::{
     check_delay, check_state, contracts_to_cover, cover_of, holds_other_side, is_within_maximum,
-    Book, Contracts, Copy, Cover, Setup, Side, SkipReason,
+    Book, Contracts, Copy, Cover, Follower, Setup, Side, Size, SkipReason,
 };
 
 use super::super::calendar::known;
@@ -58,13 +58,16 @@ impl Checked {
         market: Option<&Market>,
     ) -> Result<Checked, StoreError> {
         let book = ctx.store.book(&ctx.user, &copy.setup_id).await?;
-        let contracts = match &book {
-            Some(book) => contracts_for(ctx, book, copy).await,
+        let setup = ctx.setup(&copy.setup_id).await?;
+        let follower = setup.as_ref().and_then(|setup| follower_of(setup, copy));
+        let contracts = match book.as_ref().zip(follower) {
+            Some((book, follower)) => contracts_for(ctx, book, copy, &follower.size).await,
+            // It is not sent then.
             None => Contracts::new(),
         };
         Ok(Checked {
             copy: copy.clone(),
-            setup: ctx.setup(&copy.setup_id).await?,
+            setup,
             book,
             market: market.cloned(),
             days: known(ctx),
@@ -111,9 +114,7 @@ impl Checked {
     ) -> Result<(), SkipReason> {
         let copy = &self.copy;
         let setup = self.setup.as_ref().ok_or(SkipReason::SetupPaused)?;
-        let mut followers = setup.followers.iter();
-        let found = followers.find(|row| row.account == copy.follower);
-        let follower = found.ok_or(SkipReason::FollowerStopped)?;
+        let follower = follower_of(setup, copy).ok_or(SkipReason::FollowerStopped)?;
         check_state(setup, follower, at)?;
         if self.is_unclear {
             return Err(SkipReason::LeadPositionUnclear);
@@ -129,7 +130,7 @@ impl Checked {
             return Err(SkipReason::MaxLots);
         }
         // One that nobody knows is not sold either.
-        match cover_of(book, copy, &self.contracts, india::day(at)) {
+        match cover_of(book, copy, &follower.size, &self.contracts, india::day(at)) {
             Cover::Missing | Cover::Unknown => return Err(SkipReason::CoverMissed),
             // Whoever sends it has waited for the one that was on its way then.
             Cover::Enough | Cover::OnItsWay => {}
@@ -140,20 +141,30 @@ impl Checked {
     /// Whether it is a sold option, and a bought one that belongs to it has not
     /// ended yet.
     pub fn waits_for_cover(&self, now: DateTime<Utc>) -> bool {
-        let book = self.book.as_ref();
-        let cover = book.map(|book| cover_of(book, &self.copy, &self.contracts, india::day(now)));
+        let (copy, today) = (&self.copy, india::day(now));
+        let setup = self.setup.as_ref();
+        let follower = setup.and_then(|setup| follower_of(setup, copy));
+        let cover =
+            self.book.as_ref().zip(follower).map(|(book, follower)| {
+                cover_of(book, copy, &follower.size, &self.contracts, today)
+            });
         cover == Some(Cover::OnItsWay)
     }
 }
 
-async fn contracts_for(ctx: &Ctx, book: &Book, copy: &Copy) -> Contracts {
+fn follower_of<'a>(setup: &'a Setup, copy: &Copy) -> Option<&'a Follower> {
+    let mut followers = setup.followers.iter();
+    followers.find(|row| row.account == copy.follower)
+}
+
+async fn contracts_for(ctx: &Ctx, book: &Book, copy: &Copy, size: &Size) -> Contracts {
     let own = contracts_now(ctx, std::slice::from_ref(&copy.key.instrument));
     if own.values().any(Option::is_none) {
         // It is no option, and waits for nothing.
         return own;
     }
     let today = india::day(ctx.clock.now());
-    let asked = contracts_to_cover(book, &copy.follower, today);
+    let asked = contracts_to_cover(book, copy, size, today);
     match copy.side {
         // Nobody waits for them when a sold one lacks nothing.
         Side::Sell if !asked.is_empty() => contracts_of(ctx, &asked).await,

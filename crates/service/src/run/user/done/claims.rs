@@ -51,6 +51,7 @@ pub fn asks(seen: &SavedAlert, says: &Says) -> Result<Asks, DoneError> {
         AlertKind::StillOpen
         | AlertKind::DailyLoss
         | AlertKind::LoginNeeded
+        | AlertKind::CoverMissing
         | AlertKind::FeedLost => false,
         AlertKind::PositionChanged => return Err(DoneError::AsksForTheLead),
         // Until they are saved as off, it comes back.

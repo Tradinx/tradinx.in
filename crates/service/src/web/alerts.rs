@@ -170,6 +170,7 @@ fn about(kind: AlertKind) -> About {
         AlertKind::LateFillNotExited => ("An order has filled late", true),
         AlertKind::ProtectionLeft => ("A stop or target may still be there", true),
         AlertKind::ExitedTooMuch => ("More was exited than was copied", true),
+        AlertKind::CoverMissing => ("Nothing limits the loss of sold options", true),
         AlertKind::LeftBehind => ("Units from before may still be open", true),
         AlertKind::LeftBehindClosed => ("Units from before were closed late", true),
     };

@@ -82,7 +82,7 @@ const SKIP_REASONS: Record<string, string> = {
   marketClosed: 'The market was closed, as far as TradinX knows',
   noPrice: 'The price of the lead is not known',
   priceMoved: 'The price moved further than your limit',
-  holdsOtherSide: 'The account still held the other side',
+  holdsOtherSide: 'The account held the other side',
   maxLots: 'Too many lots would be open',
   dailyLoss: 'The daily loss stop was hit',
   belowOneLot: 'Less than one lot',

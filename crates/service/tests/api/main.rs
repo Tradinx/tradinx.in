@@ -6,6 +6,7 @@ mod alerts;
 #[path = "../login/browser.rs"]
 mod browser;
 mod copies;
+mod cover;
 mod disconnect;
 mod guard;
 #[allow(dead_code)]
