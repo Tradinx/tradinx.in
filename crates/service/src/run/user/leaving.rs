@@ -212,9 +212,13 @@ impl UserLoop {
         }
     }
 
-    /// Goes on with all that leave, once a second.
+    /// Goes on with all that leave, once a second. What cannot be read now is read by the
+    /// next look.
     pub(super) async fn go_on_leaving(&mut self) -> Result<(), StoreError> {
-        let found = self.ctx.store.found_setups(&self.ctx.user).await?;
+        let found = match self.ctx.store.found_setups(&self.ctx.user).await {
+            Err(StoreError::Unavailable) => return Ok(()),
+            found => found?,
+        };
         for setup in &found.rows {
             for follower in &setup.followers {
                 let FollowerState::Leaving { since } = follower.state else {
