@@ -1,6 +1,6 @@
 //! What is said about sold options without the cover that the lead has.
 
-use tradinx_core::{AccountId, PositionKey};
+use tradinx_core::{AccountId, PositionKey, WhyBare};
 
 use super::units_at;
 use crate::alerts::{Alert, AlertKind};
@@ -10,7 +10,7 @@ use crate::alerts::{Alert, AlertKind};
 pub fn cover_missing(
     (setup_id, account): (&str, &AccountId),
     key: &PositionKey,
-    sold: &[(PositionKey, i64)],
+    (sold, why): (&[(PositionKey, i64)], WhyBare),
 ) -> Alert {
     let named = |(key, units): &(PositionKey, i64)| units_at(account, key, -units);
     let all: Vec<String> = sold.iter().map(named).collect();
@@ -24,12 +24,12 @@ pub fn cover_missing(
         ),
     };
     let text = format!(
-        "Nothing limits the loss of {}: the lead has also bought options of this series, and the \
-         account did not get all of them. Nothing is exited because of that. Buy the cover in your \
-         broker's app: as many units of an option of the same kind, underlying and expiry. Or \
+        "Nothing limits the loss of {}: {}. Nothing is exited because of that. Buy the cover in \
+         your broker's app: as many units of an option of the same kind, underlying and expiry. Or \
          choose \"Exit now\" {which}. This alert closes by itself once they are covered or gone. \
          What you buy yourself is yours, and nothing here exits it.",
-        all.join(" and ")
+        all.join(" and "),
+        reason(why)
     );
     Alert {
         kind: AlertKind::CoverMissing,
@@ -44,5 +44,21 @@ pub fn cover_missing(
         uncounted: 0,
         cause: None,
         unsaved: Vec::new(),
+    }
+}
+
+fn reason(why: WhyBare) -> &'static str {
+    match why {
+        WhyBare::Missed => {
+            "the lead has also bought options of this series, and the account did not get all of them"
+        }
+        WhyBare::Size => {
+            "the lead's sold options of this series are covered, but the account has bought too few \
+             for those that it has sold. This comes from the size of this account: each order of \
+             the lead is rounded to it on its own. With a whole multiplier nothing is rounded"
+        }
+        WhyBare::AsTheLead => {
+            "the account has sold more options of this series than it has bought"
+        }
     }
 }

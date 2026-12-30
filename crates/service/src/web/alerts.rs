@@ -171,6 +171,7 @@ fn about(kind: AlertKind) -> About {
         AlertKind::ProtectionLeft => ("A stop or target may still be there", true),
         AlertKind::ExitedTooMuch => ("More was exited than was copied", true),
         AlertKind::CoverMissing => ("Nothing limits the loss of sold options", true),
+        AlertKind::EntryLeftOut => ("An entry was left out", false),
         AlertKind::LeftBehind => ("Units from before may still be open", true),
         AlertKind::LeftBehindClosed => ("Units from before were closed late", true),
     };

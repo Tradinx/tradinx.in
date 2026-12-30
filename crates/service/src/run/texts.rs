@@ -83,5 +83,5 @@ pub fn own_units(copy: &Copy, units: i64) -> Alert {
         units_of(copy, copy.side.sign() * copy.units),
         units_of(copy, -copy.side.sign() * units)
     );
-    alert(copy, AlertKind::PositionTurned, text)
+    alert(copy, AlertKind::EntryLeftOut, text)
 }

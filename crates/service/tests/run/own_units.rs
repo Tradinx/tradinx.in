@@ -11,13 +11,15 @@ use crate::house::*;
 use crate::repeats::turn_off;
 
 async fn ended_entry(house: &House, count: usize) -> Copy {
-    let is_over = || async {
-        let entries = house.entries("F1").await;
-        let is_open = |copy: &Copy| matches!(copy.state, CopyState::Pending | CopyState::Sent);
-        entries.len() == count && !entries.iter().any(is_open)
-    };
+    let is_over = || has_ended(house, count);
     house.pass_until("the entry has not ended", is_over).await;
     house.entries("F1").await.pop().unwrap()
+}
+
+async fn has_ended(house: &House, count: usize) -> bool {
+    let entries = house.entries("F1").await;
+    let is_open = |copy: &Copy| matches!(copy.state, CopyState::Pending | CopyState::Sent);
+    entries.len() == count && !entries.iter().any(is_open)
 }
 
 #[tokio::test]
@@ -32,10 +34,10 @@ async fn an_entry_does_not_close_units_of_the_user() {
     assert_eq!(entry.reason, Some(SkipReason::HoldsOtherSide));
     assert_eq!((house.position("F1"), house.held("F1").await), (75, 0));
     house.until_held_of("F2", INSTRUMENT, -75).await;
-    let told = house.until_alert(AlertKind::PositionTurned).await.alert;
+    let told = house.until_alert(AlertKind::EntryLeftOut).await.alert;
     let part = "75 units of I1 in account F1";
     assert!(told.text.contains(part), "{}", told.text);
-    assert_eq!(service.told(), [AlertKind::PositionTurned]);
+    assert_eq!(service.told(), [AlertKind::EntryLeftOut]);
 }
 
 /// Own units on the same side are not in the way, and nobody asks for them.
@@ -85,6 +87,92 @@ async fn units_that_an_exit_has_just_closed_are_not_in_the_way() {
     house.until_held_of("F1", INSTRUMENT, -75).await;
     assert_eq!(house.position("F1"), -75);
     assert_eq!(house.alerts().await, []);
+}
+
+/// The lead turns its position, and F1 has the delay that a user starts with. The broker
+/// shows the old units also when it is read anew.
+#[tokio::test]
+async fn an_entry_after_an_exit_goes_while_the_broker_is_late() {
+    copies_at_once("own_behind", true).await;
+}
+
+/// The same, and Cirrus does not read the broker again at all.
+#[tokio::test]
+async fn an_entry_after_an_exit_does_not_wait_for_a_new_reading() {
+    copies_at_once("own_no_reading", false).await;
+}
+
+async fn copies_at_once(name: &str, is_read: bool) {
+    let (house, mut service) = House::holding(name, &["F1"], 75).await;
+    shows_the_old_position(&house).await;
+    service.told();
+
+    house.lead(Side::Sell, 150);
+
+    let entry = ended_while_late(&house, is_read).await;
+    assert_eq!((entry.state, entry.reason), (CopyState::Copied, None));
+    assert_eq!(house.position("F1"), -75);
+    house.pass_with_looks(3).await;
+    assert_eq!((house.alerts().await, service.told()), (vec![], vec![]));
+}
+
+/// The same, and 75 more units are the user's own.
+#[tokio::test]
+async fn own_units_next_to_an_exit_are_not_closed() {
+    let (house, _service) = House::holding("own_next", &["F1"], 75).await;
+    house.lead_of("F1", INSTRUMENT, Side::Buy, 75);
+    shows_the_old_position(&house).await;
+
+    house.lead(Side::Sell, 150);
+
+    let entry = ended_while_late(&house, true).await;
+    assert_eq!(entry.reason, Some(SkipReason::HoldsOtherSide));
+    assert_eq!((house.position("F1"), house.held("F1").await), (75, 0));
+    let told = house.until_alert(AlertKind::EntryLeftOut).await.alert.text;
+    assert!(told.contains("holds 75 units of I1"), "{told}");
+}
+
+/// From now on Cirrus knows only what F1 holds now. The last trade there is long ago.
+async fn shows_the_old_position(house: &House) {
+    house
+        .change_setup(|setup| setup.followers[0].max_delay_secs = 10)
+        .await;
+    house.pass_with_looks(120).await;
+    house.fake().lag_positions("F1");
+    house.fake().script(Behaviour::LoseRefresh { times: 999 });
+}
+
+/// The entry of a lead that has turned. With `is_read` the old position is told as new
+/// again and again.
+async fn ended_while_late(house: &House, is_read: bool) -> Copy {
+    let is_over = || async {
+        if is_read {
+            let now = house.world.db.clock.now();
+            house.fake().stamp_positions("F1", now);
+        }
+        has_ended(house, 2).await
+    };
+    house.pass_until("the entry has not ended", is_over).await;
+    house.entries("F1").await.pop().unwrap()
+}
+
+/// The user has sold more than the copied units, and an alert says that nothing closes
+/// those. The next entry is left out, and that has an alert of its own.
+#[tokio::test]
+async fn an_entry_that_was_left_out_replaces_no_other_alert() {
+    let (house, _service) = House::holding("own_both", &["F1"], 75).await;
+    house.lead_of("F1", INSTRUMENT, Side::Sell, 150);
+    house.looked_at().await;
+    house.lead(Side::Sell, 75);
+    let turned = house.until_alert(AlertKind::PositionTurned).await.alert;
+
+    house.lead(Side::Buy, 75);
+
+    let entry = ended_entry(&house, 2).await;
+    assert_eq!(entry.reason, Some(SkipReason::HoldsOtherSide));
+    house.until_alert(AlertKind::EntryLeftOut).await;
+    let still = house.alert(AlertKind::PositionTurned).await.unwrap().alert;
+    assert_eq!(still, turned);
 }
 
 /// It goes as it would without own units.

@@ -15,7 +15,8 @@ use crate::open::copied_units;
 use crate::store::StoreError;
 
 /// Whether the account is on the other side by what was told of it last. That can be old,
-/// and then it is read. Nothing is asked for an account that is flat or on the same side.
+/// and then it is read. Nothing is asked for an account that is flat or on the same side,
+/// nor for one that must be so after an exit of our own and only shows it late.
 pub(super) fn is_against(ctx: &Ctx, copy: &Copy) -> bool {
     let net = ctx.known.net(&copy.follower, &copy.key);
     if net.is_none() {
@@ -24,7 +25,18 @@ pub(super) fn is_against(ctx: &Ctx, copy: &Copy) -> bool {
             "an entry goes without a look at the position"
         );
     }
-    net.is_some_and(|net| against(copy, net) > 0)
+    net.is_some_and(|net| against(copy, not_late(ctx, copy, net)) > 0)
+}
+
+/// What the account holds when it shows `net`: without what an exit of our own has just
+/// closed there.
+fn not_late(ctx: &Ctx, copy: &Copy, net: i64) -> i64 {
+    let now = ctx.clock.now();
+    let expected = ctx.known.net_after_exit(&copy.follower, &copy.key, now);
+    match expected {
+        Some(expected) if against(copy, expected) < against(copy, net) => expected,
+        _ => net,
+    }
 }
 
 /// Units that this entry would close.
@@ -49,7 +61,7 @@ impl Sending<'_> {
             return Ok(copy);
         };
         let units = match copied(ctx, &copy).await {
-            Ok(copied) => against(&copy, net - copied),
+            Ok(copied) => against(&copy, not_late(ctx, &copy, net) - copied),
             Err(error) => {
                 tracing::warn!(copy = copy.id, %error, "an entry goes, the books were not read");
                 0

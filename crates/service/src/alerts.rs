@@ -62,9 +62,12 @@ pub enum AlertKind {
     /// closed units of their own, so only the user ends this.
     LeftBehindClosed,
     /// The follower has sold options and did not get the bought one that the lead has with
-    /// them, so nothing limits their loss. One for each series: its key is one of the
+    /// them, or too few for its size, so nothing limits their loss. One for each series: its key is one of the
     /// sold contracts. It ends by itself once they are covered or gone.
     CoverMissing,
+    /// An entry was left out: it would have closed units that are not copied. Nothing is
+    /// open because of it. Not urgent.
+    EntryLeftOut,
 }
 
 /// What one text of an alert is about. A newer text takes the place of an older
@@ -102,6 +105,7 @@ impl AlertKind {
             | AlertKind::PositionChanged
             | AlertKind::HoldsLess
             | AlertKind::CoverMissing
+            | AlertKind::EntryLeftOut
             | AlertKind::LateFillNotExited => About::Setup,
         }
     }

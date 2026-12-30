@@ -73,6 +73,7 @@ fn each_kind_is_done_or_says_why_not() {
     }
     let without_units = [
         PositionTurned,
+        EntryLeftOut,
         HoldsLess,
         ProtectionLeft,
         CopyingFailed,

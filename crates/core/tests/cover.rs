@@ -2,13 +2,15 @@
 
 mod common;
 
+use std::collections::BTreeMap;
+
 use chrono::NaiveDate;
 use common::*;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    contracts_to_cover, cover_of, on_copy_ended, prune, uncovered, Book, Contracts, Copy, CopyKind,
-    Cover, Follower, FollowerState, InAccount, InstrumentId, LeadOrder, OptionContract, Segment,
-    Setup, Side, Size, Step, Uncovered,
+    contracts_of_sold, contracts_to_cover, cover_of, on_copy_ended, prune, uncovered, Book,
+    Contracts, Copy, CopyKind, Cover, Follower, FollowerState, InAccount, InstrumentId, LeadOrder,
+    OptionContract, Segment, Setup, Side, Size, Step, Uncovered, WhyBare,
 };
 use Side::{Buy, Sell};
 
@@ -335,6 +337,10 @@ fn nothing_waits_for_an_order_that_has_nothing_left_to_fill() {
 
 /// What F has sold without cover, when the account holds these units of its own.
 fn bare(book: &Book, own: &[(&str, i64)]) -> Vec<Uncovered> {
+    bare_on(today(), book, &ONE, own)
+}
+
+fn bare_on(day: NaiveDate, book: &Book, size: &Size, own: &[(&str, i64)]) -> Vec<Uncovered> {
     let of = |name: &str| {
         let rows = book.held.iter().filter(|row| row.key == key(name));
         rows.map(|row| row.units).sum::<i64>()
@@ -345,13 +351,7 @@ fn bare(book: &Book, own: &[(&str, i64)]) -> Vec<Uncovered> {
         (key(name), InAccount { net, copied })
     };
     let held = own.iter().map(in_account).collect();
-    uncovered(
-        book,
-        (&account("F"), Some(&ONE)),
-        &contracts(),
-        &held,
-        today(),
-    )
+    uncovered(book, (&account("F"), Some(size)), &contracts(), &held, day)
 }
 
 /// The lead has sold a call, and F did not get the bought one that came after it.
@@ -363,18 +363,16 @@ fn sold_units_are_uncovered_until_they_are_bought_back_or_covered() {
         &option("A", "CALL", Sell, 10),
     );
     let sold = settle_all(&sold);
-    assert_eq!(
-        bare(&sold, &[]).iter().filter(|one| one.is_missed).count(),
-        0
-    );
+    assert_eq!(bare(&sold, &[])[0].why, WhyBare::AsTheLead);
     let bought = step(&sold, &one_to_one(), &option("B", "HIGH", Buy, 10));
-    assert!(!bare(&bought.book, &[])[0].is_missed, "it is on its way");
+    let why = bare(&bought.book, &[])[0].why;
+    assert_eq!(why, WhyBare::AsTheLead, "it is on its way");
     let book = settle_part(&bought.book, &bought.copies[0], 0).0;
 
     let found = bare(&book, &[]);
 
     assert_eq!(found.len(), 1);
-    assert!(found[0].is_missed);
+    assert_eq!(found[0].why, WhyBare::Missed);
     assert_eq!(found[0].sold, [(key("CALL"), 10)]);
     // Of the user's own, the same kind of the same series covers.
     let left = |own: &[(&str, i64)]| {
@@ -390,4 +388,108 @@ fn sold_units_are_uncovered_until_they_are_bought_back_or_covered() {
     assert_eq!(left(&[("LATER", 10)]), 10);
     // The user has bought back a part of the sold ones.
     assert_eq!(left(&[("CALL", 7)]), 3);
+}
+
+/// Each order of the lead is rounded on its own, so F can get less cover than it needs. All
+/// orders of the lead are covered.
+#[test]
+fn the_size_alone_can_leave_sold_units_without_cover() {
+    let half = || times(dec!(0.5));
+    for (size, bought, sold, expected) in [
+        (half(), vec![3, 3], vec![6], Some(1)),
+        (half(), vec![1, 1], vec![2], Some(1)),
+        (Size::FixedLots(1), vec![2], vec![1, 1], Some(1)),
+        // It is covered as well as the lead.
+        (half(), vec![4], vec![2, 2], None),
+        (ONE, vec![3, 3], vec![6], None),
+        // The lead has sold one more than it has bought.
+        (half(), vec![3, 3], vec![7], Some(0)),
+    ] {
+        let setup = setup(&[follower("F", size.clone())]);
+        let trade = |book: Book, (count, name, side, units): (usize, &str, Side, i64)| {
+            let id = format!("{name}{count}");
+            settle_all(&step(&book, &setup, &option(&id, name, side, units)))
+        };
+        let bought_ones = bought.iter().enumerate();
+        let bought_ones = bought_ones.map(|(count, units)| (count, "HIGH", Buy, *units));
+        let covered = bought_ones.fold(lead_holds(0), trade);
+        let sold_ones = sold.iter().enumerate();
+        let sold_ones = sold_ones.map(|(count, units)| (count, "CALL", Sell, *units));
+        let book = sold_ones.fold(covered, trade);
+
+        // On the first day an order that gave nothing counts as missed.
+        let next_day = today().succ_opt().unwrap();
+        let found = bare_on(next_day, &prune(&book, next_day), &size, &[]);
+
+        let units = found
+            .iter()
+            .flat_map(|one| &one.sold)
+            .map(|(_, units)| units);
+        let units: i64 = units.sum();
+        let by_size = found.iter().filter(|one| one.why == WhyBare::Size).count();
+        let what = format!("{size:?} {bought:?} {sold:?}");
+        match expected {
+            None => assert_eq!(units, 0, "{what}"),
+            Some(0) => assert_eq!(by_size, 0, "{what}"),
+            Some(expected) => assert_eq!((units, by_size), (expected, 1), "{what}"),
+        }
+    }
+}
+
+/// The cover is on its way to F, and then it goes together with the sold ones.
+#[test]
+fn units_on_their_way_say_nothing_about_the_size() {
+    let setup = one_to_one();
+    let sold = settle_all(&step(&lead_holds(0), &setup, &option("A", "CALL", Sell, 2)));
+    let bought = step(&sold, &setup, &option("B", "HIGH", Buy, 2));
+    let why = |book: &Book| bare(book, &[]).first().map(|one| one.why);
+    assert_eq!(why(&bought.book), Some(WhyBare::AsTheLead));
+    let both = settle_all(&bought);
+    assert_eq!(why(&both), None);
+
+    let less = step(&both, &setup, &option("C", "HIGH", Sell, 1));
+    let less = step(&less.book, &setup, &option("D", "CALL", Buy, 1));
+
+    assert_eq!(why(&less.book), Some(WhyBare::AsTheLead));
+}
+
+/// The lead has sold one more than it has bought, and that contract is not known yet.
+#[test]
+fn nobody_says_that_the_lead_is_covered_before_all_is_known() {
+    let size = Size::FixedLots(1);
+    let setup = setup(&[follower("F", size.clone())]);
+    let trade = |book: &Book, id: &str, name: &str, side: Side, units: i64| {
+        settle_all(&step(book, &setup, &option(id, name, side, units)))
+    };
+    let bought = trade(&lead_holds(0), "A", "HIGH", Buy, 2);
+    let first = trade(&bought, "B", "CALL", Sell, 1);
+    let covered = trade(&first, "C", "CALL", Sell, 1);
+    let look = |book: &Book, size: Option<&Size>, contracts: &Contracts| {
+        let of = (&account("F"), size);
+        let found = uncovered(book, of, contracts, &BTreeMap::new(), today());
+        assert_eq!(found.len(), 1);
+        found[0].why
+    };
+    assert_eq!(look(&covered, Some(&size), &contracts()), WhyBare::Size);
+    // It follows no more.
+    assert_eq!(look(&covered, None, &contracts()), WhyBare::AsTheLead);
+
+    let more = trade(&covered, "D", "LOW", Sell, 1);
+
+    let mut half_known = contracts();
+    half_known.remove(&InstrumentId("LOW".into()));
+    for contracts in [&contracts(), &half_known] {
+        assert_eq!(look(&more, Some(&size), contracts), WhyBare::AsTheLead);
+    }
+    let without_low = Book {
+        held: more
+            .held
+            .iter()
+            .filter(|row| row.key != key("LOW"))
+            .cloned()
+            .collect(),
+        ..more
+    };
+    let asked = contracts_of_sold(&without_low, &account("F"));
+    assert!(asked.contains(&InstrumentId("LOW".into())));
 }

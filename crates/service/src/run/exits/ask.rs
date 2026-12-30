@@ -86,6 +86,8 @@ impl Request<'_> {
                 return Ok(Asked::refused(Refusal::not_certain()));
             }
             let _sending = ctx.gate.send().ok_or(StoreError::LeaseLost)?;
+            let now = ctx.clock.now();
+            ctx.known.exit_leaves(&copy.follower, &copy.key, now);
             let result = ctx.cirrus.exit(&token, &key, &order).await;
             if !matches!(result, Err(CirrusError::Unauthorized)) {
                 return Ok(asked(copy, result, self.is_repeat));

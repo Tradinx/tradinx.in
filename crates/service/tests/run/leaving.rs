@@ -193,6 +193,12 @@ async fn a_failed_exit_leaves_the_follower_paused() {
     let left = by_hand(&house).await.abs();
     assert_eq!((told.units, house.held("F1").await), (Some(left), 0));
     assert!(left == 150 || left == 75, "{left}");
+    // A save for F2 in the same moment would make it answer without the list.
+    let is_followed = || async {
+        let has_exited = !house.exits("F2").await.is_empty();
+        has_exited && house.open_copies().await.is_empty()
+    };
+    house.pass_until("F2 has not exited", is_followed).await;
 
     let answer = all_pressed(&house, &service).await;
 

@@ -72,6 +72,7 @@ test('sizes', () => {
 test('what the service can say has words of its own', () => {
   for (const reason of ['coverMissed', 'leadPositionUnclear']) expect(copyWhy({ ...copy, reason })).not.toBe('No reason was given')
   expect(doneText('closedElsewhere')).toMatch(/nothing else to do/)
+  expect(doneText('entryLeftOut')).toMatch(/no entry on the other side is copied/)
   expect(doneText('heldFewer')).toMatch(/not counted any more/)
   expect(followerTag({ state: 'leaving', leftOut: null }, ON, false).text).toBe('Exiting, then stops')
 })

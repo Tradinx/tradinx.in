@@ -129,6 +129,7 @@ const DONE_TEXTS: Record<string, string> = {
   heldFewer: `${CHECK_FIRST} The missing units are not counted any more, and TradinX will not exit them.`,
   closedElsewhere: 'TradinX does not count these units any more. If you closed them yourself, there is nothing else to do.',
   exitedTooMuch: `${CHECK_FIRST} If the alert says that units still count as held, they count as gone after this.`,
+  entryLeftOut: 'Nothing is sent. As long as the account holds these units, no entry on the other side is copied to it.',
   positionChanged: 'Compare the followers with the lead first. TradinX then goes on from what the lead holds now.',
 }
 export const STILL_THERE_TEXT = `${CHECK_FIRST} The units go on counting as copied, and are exited with the lead.`

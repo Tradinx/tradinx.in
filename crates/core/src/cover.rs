@@ -34,6 +34,16 @@ pub struct OptionContract {
     pub is_call: bool,
 }
 
+impl OptionContract {
+    /// The call or the put of the same series.
+    pub(crate) fn of_kind(&self, is_call: bool) -> OptionContract {
+        OptionContract {
+            is_call,
+            ..self.clone()
+        }
+    }
+}
+
 /// The contracts that are known. None for one that is no option.
 pub type Contracts = BTreeMap<InstrumentId, Option<OptionContract>>;
 
@@ -222,20 +232,25 @@ pub(crate) fn is_covering(bought: &OptionContract, sold: &OptionContract) -> boo
 
 /// Bought units of a row that no exit is about to sell, as far as is known.
 pub(crate) fn units_that_stay(book: &Book, row: &Held) -> i64 {
-    let exits = book.exiting.iter();
-    let exits = exits.filter(|exit| exit.account == row.account && exit.key == row.key);
     let doubted = book.in_doubt.iter();
     let mut doubted = doubted.filter(|exit| exit.account == row.account && exit.key == row.key);
     if doubted.next().is_some() {
         return 0;
     }
+    let leaving = units_leaving(book, &row.account, &row.key);
+    (row.units - leaving.min(row.units.max(0))).max(0)
+}
+
+/// Units of a position that exits on their way close.
+pub(crate) fn units_leaving(book: &Book, account: &AccountId, key: &PositionKey) -> i64 {
+    let exits = book.exiting.iter();
+    let exits = exits.filter(|exit| exit.account == *account && exit.key == *key);
     let leaving = exits.map(|exit| match exit.to_take {
-        // Nobody has worked out yet how many it sells.
+        // Nobody has worked out yet how many it closes.
         Some(_) => i64::MAX,
         None => exit.units,
     });
-    let leaving = leaving.fold(0, i64::saturating_add);
-    (row.units - leaving.min(row.units.max(0))).max(0)
+    leaving.fold(0, i64::saturating_add)
 }
 
 impl Book {

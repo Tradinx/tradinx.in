@@ -11,7 +11,7 @@ const withLegal = () => vi.stubGlobal('__LEGAL__', LEGAL)
 
 const PAGES = [
   { path: '/terms', title: 'Terms of use', parts: ['Example Traders', 'The courts of Exampletown', 'Questions: help@example.com', 'stays open until you exit it'] },
-  { path: '/privacy', title: 'Privacy', parts: ['Example Traders', 'Our server is in Examplia, at Example Hosting', 'complaints: help@example.com', '30 days after the login', 'Never saved'] },
+  { path: '/privacy', title: 'Privacy', parts: ['Example Traders', 'Our server is in Examplia, at Example Hosting', 'complaints: help@example.com', '30 days after the login', 'Never saved', 'Backups of the database'] },
 ]
 
 test.each(PAGES)('$path can be read without a login and asks TradinX nothing', ({ path, title, parts }) => {

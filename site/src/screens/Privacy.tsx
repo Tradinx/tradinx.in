@@ -13,6 +13,7 @@ const KEPT: [what: string, why: string, howLong: string][] = [
   ['Your email address', 'To show you who is logged in', 'Never saved. TradinX asks Cirrus for it and has it only in memory, at the latest until it restarts'],
   ['Your internet address', 'To limit how often somebody can try to log in', 'Never saved. TradinX has it only in memory, to count the tries of a minute'],
   ['Your browser session (a cookie)', 'So that you stay logged in', '30 days after the login. It ends sooner when you log out, when you disconnect or when the access ends. During a login there is a second cookie, for 10 minutes'],
+  ['Backups of the database', 'To go on after a fault of the server', '7 days'],
   ['Technical logs, with a code in place of your user name and the last 4 characters of an account number', 'To find faults and stop abuse', 'Until they are overwritten, at most 50 MB'],
   ['The log of the database. When a search is slow, it can show your user name and account numbers in full', 'To find faults', 'Until it is overwritten, at most 50 MB'],
 ]

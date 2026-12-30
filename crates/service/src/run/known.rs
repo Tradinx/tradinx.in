@@ -12,6 +12,7 @@ use tokio::sync::OwnedMutexGuard;
 use tradinx_cirrus::{OrderData, PositionRow};
 use tradinx_core::{broker_time, AccountId, InstrumentId, PositionKey, Side};
 
+use super::before_exit::{BeforeExit, LONGEST_LAG};
 use super::entries::joined;
 use super::ids::PREFIX;
 use super::orders::{product, side as side_of};
@@ -51,6 +52,8 @@ struct Inner {
     multipliers: BTreeMap<(AccountId, InstrumentId), Decimal>,
     /// What each account holds, as Cirrus told it last.
     positions: BTreeMap<AccountId, Nets>,
+    /// Until the account shows what an exit has closed.
+    before_exits: BTreeMap<AccountId, BTreeMap<PositionKey, BeforeExit>>,
     /// When the last fill of each order was heard, by our clock.
     filled_at: BTreeMap<AccountId, BTreeMap<String, DateTime<Utc>>>,
     /// The accounts of which a whole order book was heard.
@@ -63,6 +66,23 @@ struct Inner {
     given_up: BTreeSet<String>,
     /// When it was last tried to find out what became of a lost exit.
     looked_into: BTreeMap<String, DateTime<Utc>>,
+}
+
+impl Inner {
+    fn net(&self, account: &AccountId, key: &PositionKey) -> Option<i64> {
+        let nets = self.positions.get(account)?;
+        Some(nets.get(key).copied().unwrap_or(0))
+    }
+
+    /// When we last heard of a fill of our own.
+    fn last_heard(&self, account: &AccountId, key: &PositionKey) -> Option<DateTime<Utc>> {
+        let heard = self.filled_at.get(account)?;
+        let rows = self.rows.get(account)?.values();
+        let rows = rows.filter(|row| is_about(row, key));
+        rows.filter_map(|row| heard.get(&row.order_tag))
+            .max()
+            .copied()
+    }
 }
 
 #[derive(Default)]
@@ -137,17 +157,67 @@ impl Known {
         });
         let mut inner = self.inner();
         inner.multipliers.extend(known);
-        inner.positions.insert(account.clone(), nets_of(rows));
+        let nets = nets_of(rows);
+        if let Some(exits) = inner.before_exits.get_mut(account) {
+            exits.retain(|key, exit| exit.may_be_late(nets.get(key).copied().unwrap_or(0)));
+        }
+        inner.positions.insert(account.clone(), nets);
     }
 
     /// From now on nobody knows what the account holds.
     pub fn forget_positions(&self, account: &AccountId) {
-        self.inner().positions.remove(account);
+        let mut inner = self.inner();
+        inner.positions.remove(account);
+        inner.before_exits.remove(account);
     }
 
     /// The same for every account.
     pub fn forget_all_positions(&self) {
-        self.inner().positions.clear();
+        let mut inner = self.inner();
+        inner.positions.clear();
+        inner.before_exits.clear();
+    }
+
+    /// Call it before a request with an exit leaves.
+    pub fn exit_leaves(&self, account: &AccountId, key: &PositionKey, now: DateTime<Utc>) {
+        let mut inner = self.inner();
+        let last_fill = inner.last_heard(account, key);
+        let exits = inner.before_exits.get(account);
+        let earlier = exits.and_then(|exits| exits.get(key));
+        if earlier.is_some_and(|exit| !exit.is_over(last_fill, now)) {
+            // The account may not even show the fills of that one yet.
+            return;
+        }
+        let Some(net) = inner.net(account, key) else {
+            return;
+        };
+        let nothing = Rows::new();
+        let rows = inner.rows.get(account).unwrap_or(&nothing);
+        let exit = BeforeExit::new(net, key, rows, now);
+        let exits = inner.before_exits.entry(account.clone()).or_default();
+        exits.insert(key.clone(), exit);
+    }
+
+    /// What the account must hold right after an exit of our own, whatever it shows. None
+    /// when that is not known: for example when the user has just traded there too.
+    pub fn net_after_exit(
+        &self,
+        account: &AccountId,
+        key: &PositionKey,
+        now: DateTime<Utc>,
+    ) -> Option<i64> {
+        let inner = self.inner();
+        let exit = inner.before_exits.get(account)?.get(key)?;
+        if exit.is_over(inner.last_heard(account, key), now) {
+            return None;
+        }
+        let since = exit.at - TimeDelta::from_std(LONGEST_LAG).unwrap_or_default();
+        let others = inner.others.get(account);
+        let traded = |side| others.map_or(0, |others| others.filled(key, side, since, now));
+        if traded(Side::Buy) + traded(Side::Sell) > 0 {
+            return None;
+        }
+        Some(exit.net_now(key, inner.rows.get(account)?))
     }
 
     /// None when nobody knows the positions of the account. That is not flat. It
@@ -155,9 +225,7 @@ impl Known {
     /// also when it was told just now: Cirrus sends old quantities again with
     /// each move of a price.
     pub fn net(&self, account: &AccountId, key: &PositionKey) -> Option<i64> {
-        let inner = self.inner();
-        let nets = inner.positions.get(account)?;
-        Some(nets.get(key).copied().unwrap_or(0))
+        self.inner().net(account, key)
     }
 
     /// All of them. None when nobody knows them.
@@ -352,7 +420,7 @@ fn is_own(row: &OrderData, own_app: &str) -> bool {
     }
 }
 
-fn is_about(row: &OrderData, key: &PositionKey) -> bool {
+pub(super) fn is_about(row: &OrderData, key: &PositionKey) -> bool {
     row.instrument_token == key.instrument && product(row.product).ok() == Some(key.product)
 }
 

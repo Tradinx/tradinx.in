@@ -2,6 +2,7 @@
 
 mod actions;
 mod again;
+mod before_exit;
 mod broken;
 mod calendar;
 mod changes;

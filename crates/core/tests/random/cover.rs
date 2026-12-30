@@ -11,7 +11,7 @@ use rust_decimal_macros::dec;
 use tradinx_core::{
     cover_of, on_lead_order, prune, uncovered, AccountId, Book, Conditions, Contracts, Copy,
     CopyKind, CopyState, Cover, FollowerState, InstrumentId, LeadOrder, OptionContract, OrderState,
-    Seen, Segment, Setup, Side, Size, Step,
+    Seen, Segment, Setup, Side, Size, Step, WhyBare,
 };
 use Side::{Buy, Sell};
 
@@ -207,10 +207,42 @@ impl World {
                 prop_assert_eq!(units, expected, "{} {}", account.0, on);
                 let is_missed =
                     self.missed.contains(&(account.clone(), on)) || self.is_lacking(account, on);
-                prop_assert!(of_series.is_none_or(|row| row.is_missed == is_missed));
+                let expected = match is_missed {
+                    true => WhyBare::Missed,
+                    false if self.is_by_size(account, on) => WhyBare::Size,
+                    false => WhyBare::AsTheLead,
+                };
+                prop_assert!(of_series.is_none_or(|row| row.why == expected));
             }
         }
         Ok(())
+    }
+
+    /// Whether the lead has covered all that it has sold of a kind, and this follower is
+    /// short of cover for its own also when all that it waits for has filled.
+    fn is_by_size(&self, account: &AccountId, on: &str) -> bool {
+        [true, false].into_iter().any(|is_call| {
+            let is_like = |name: &str| series(name) == (on, is_call);
+            let of_lead = self.lead.iter().filter(|(name, _)| is_like(name));
+            let of_lead: Vec<i64> = of_lead.map(|(_, net)| *net).collect();
+            let has_sold = of_lead.iter().any(|net| *net < 0);
+            let own = self.queue.iter().filter(|copy| copy.follower == *account);
+            let own: Vec<&Copy> = own.filter(|copy| is_like(&copy.key.instrument.0)).collect();
+            let leaves = |name: &str| {
+                let mut exits = own.iter().filter(|copy| !is_entry(copy));
+                exits.any(|copy| copy.key.instrument.0 == name)
+            };
+            let held = self.held.iter();
+            let held = held.filter(|((of, name), _)| of == account && is_like(name));
+            let stays = held.filter(|((_, name), _)| !leaves(name));
+            // Sold ones are looked at once the exit that ends them is over.
+            let comes = own.iter().filter(|copy| {
+                is_entry(copy) && (copy.side == Buy || !leaves(&copy.key.instrument.0))
+            });
+            let comes = comes.map(|copy| copy.side.sign() * copy.units);
+            let all: i64 = stays.map(|(_, units)| units).sum::<i64>() + comes.sum::<i64>();
+            has_sold && of_lead.iter().sum::<i64>() >= 0 && all < 0
+        })
     }
 
     fn lead(&mut self, event: &Event) {
