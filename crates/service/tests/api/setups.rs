@@ -330,6 +330,7 @@ async fn the_accounts_say_what_they_can_be() {
     house.fake().add_account(
         USER,
         FakeAccount {
+            broker: Some("paper".into()),
             status: "login_required",
             ..FakeAccount::ready("AWAY9002")
         },
