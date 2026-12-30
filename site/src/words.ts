@@ -77,7 +77,7 @@ const SKIP_REASONS: Record<string, string> = {
   loginNeeded: 'The account was not logged in at its broker',
   segmentOff: 'You chose not to copy this kind of trade',
   productOff: 'You chose not to copy this order type',
-  productNotSupported: 'Bought with broker funding (MTF). TradinX does not copy that',
+  productNotSupported: 'This order type was not supported. Broker funding (MTF) still is not',
   tooLate: 'Later than your limit',
   marketClosed: 'The market was closed. An account with real money can only trade while it is open',
   noPrice: 'The price of the lead is not known',
