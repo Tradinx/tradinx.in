@@ -1,6 +1,6 @@
 //! Setups: shown, made, changed and deleted.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -16,9 +16,9 @@ use super::body::{leave_open, object, whole, Body};
 use super::copies::{newest_of_today, CopyView};
 use super::errors::{json, ApiError};
 use super::guard::User;
-use super::look::{labels_of, refused, Look};
+use super::look::{labels_of, refused, Feed, Look};
 use super::setup_input::SetupInput;
-use super::starts::Start;
+use super::starts::{Kept, Start};
 use super::views::{money, open_units, unreadable, OpenUnits, SetupView, Whole};
 use super::{apart, ok, Answer, Shared};
 use crate::control::rows;
@@ -37,6 +37,8 @@ struct Read {
     left: LeftPlaces,
     /// Of one that is off.
     start: Option<Start>,
+    /// Of one that is not off.
+    loss_not_kept: Vec<String>,
 }
 
 /// `starts` are from before the setup was read.
@@ -44,12 +46,19 @@ async fn read(
     shared: &Shared,
     user: &str,
     setup: Setup,
-    starts: &BTreeMap<String, Start>,
+    starts: &Kept,
 ) -> Result<Read, StoreError> {
     let left = left_places(&shared.desk.store, user, &setup.id).await?;
-    let start = starts.get(&setup.id).cloned();
-    let start = start.filter(|_| setup.state == SetupState::Off);
-    Ok(Read { setup, left, start })
+    let is_off = setup.state == SetupState::Off;
+    Ok(Read {
+        start: starts.start_of(&setup.id).filter(|_| is_off),
+        loss_not_kept: match is_off {
+            true => Vec::new(),
+            false => starts.loss_not_kept(&setup.id),
+        },
+        setup,
+        left,
+    })
 }
 
 impl Read {
@@ -61,6 +70,7 @@ impl Read {
             left: &self.left,
             is_not_off: desk.runner.is_not_off(&look.user, id),
             start: self.start.clone(),
+            loss_not_kept: self.loss_not_kept.clone(),
             prices_at: prices_at(look, self.places().chain(&of_lead)),
         };
         let accounts = look.now.accounts.as_deref();
@@ -77,7 +87,7 @@ impl Read {
 
 pub async fn list(State(shared): State<Shared>, Extension(User(user)): Extension<User>) -> Answer {
     let look = Look::at(&shared, &user).await?;
-    let starts = shared.starts.all_of(&user);
+    let starts = shared.starts.all_of(&user, shared.today());
     let found = shared.desk.store.found_setups(&user).await?;
     let mut all = Vec::new();
     for setup in found.rows {
@@ -93,7 +103,7 @@ pub async fn list(State(shared): State<Shared>, Extension(User(user)): Extension
 /// The setup as it is now, for the answer to a change.
 pub async fn shown(shared: &Shared, user: &str, id: &str, status: StatusCode) -> Answer {
     let look = Look::at(shared, user).await?;
-    let starts = shared.starts.all_of(user);
+    let starts = shared.starts.all_of(user, shared.today());
     let setup = shared.desk.store.setup(user, id).await?;
     let setup = setup.ok_or_else(ApiError::not_found)?;
     let row = read(shared, user, setup, &starts).await?;
@@ -117,14 +127,6 @@ struct Detail {
 struct OfTheLead {
     lead_pnl: Option<Decimal>,
     lead_open: Option<Vec<OpenUnits>>,
-    feed: Feed,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum Feed {
-    Connected,
-    Away,
 }
 
 pub async fn detail(
@@ -133,7 +135,7 @@ pub async fn detail(
     Path(id): Path<String>,
 ) -> Answer {
     let look = Look::at(&shared, &user).await?;
-    let starts = shared.starts.all_of(&user);
+    let starts = shared.starts.all_of(&user, shared.today());
     let found = shared.desk.store.found_setups(&user).await?;
     let Found {
         rows,
@@ -150,7 +152,6 @@ pub async fn detail(
             lead: OfTheLead {
                 lead_pnl: lead_pnl(&look, &row.setup.lead),
                 lead_open: of_lead.map(|places| open_units(&places, &look.numbers, &labels)),
-                feed: feed(&look, &row.setup.lead),
             },
             copies,
         });
@@ -165,22 +166,13 @@ pub async fn detail(
         lead: OfTheLead {
             lead_pnl: None,
             lead_open: None,
-            feed: Feed::Away,
         },
         copies,
     })
 }
 
-fn feed(look: &Look, lead: &AccountId) -> Feed {
-    let followed = look.now.followed.as_ref();
-    match followed.is_some_and(|now| now.heard.contains(lead)) {
-        true => Feed::Connected,
-        false => Feed::Away,
-    }
-}
-
 fn lead_pnl(look: &Look, lead: &AccountId) -> Option<Decimal> {
-    if feed(look, lead) == Feed::Away {
+    if look.feed(lead) == Feed::Away {
         return None;
     }
     look.now.positions.get(lead)?.day_pnl.map(money)

@@ -8,7 +8,7 @@ use serde::Serialize;
 use tradinx_core::{Follower, FollowerState, Setup, SetupState, Size};
 
 use super::labels::Known;
-use super::look::Look;
+use super::look::{Feed, Look};
 use super::numbers::Numbers;
 use super::setup_input::{self, FollowerInput, ProductName};
 use super::starts::Start;
@@ -111,6 +111,9 @@ pub struct SetupView {
     pub version: String,
     /// The oldest of the prices behind the results. None when none is needed.
     pub prices_at: Option<DateTime<Utc>>,
+    pub feed: Feed,
+    /// Accounts whose loss of today does not count, since the setup was turned on.
+    pub loss_not_kept: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -132,6 +135,7 @@ pub struct Whole<'a> {
     /// It counts as off, whatever is saved.
     pub is_not_off: bool,
     pub start: Option<Start>,
+    pub loss_not_kept: Vec<String>,
     pub prices_at: Option<DateTime<Utc>>,
 }
 
@@ -174,6 +178,8 @@ impl Whole<'_> {
             start: self.start,
             version: look.version_of(&saved),
             prices_at: self.prices_at,
+            feed: look.feed(&setup.lead),
+            loss_not_kept: self.loss_not_kept,
         }
     }
 
@@ -234,6 +240,8 @@ pub fn unreadable(row: &Unreadable, place: usize, look: &Look) -> SetupView {
         // It cannot be changed.
         version: look.numbers.opaque("version", &id),
         prices_at: None,
+        feed: Feed::Away,
+        loss_not_kept: Vec::new(),
         id,
         state: State::Unreadable,
         lead: row.account.as_ref().map(|lead| look.numbers.id(lead)),

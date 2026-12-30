@@ -118,6 +118,8 @@ async fn only_the_site_is_let_in_and_with_its_cookie() {
         assert_eq!(header(answer, ALLOWED), Some(ORIGIN));
         let with_cookies = header(answer, "access-control-allow-credentials");
         assert_eq!(with_cookies, Some("true"));
+        let readable = header(answer, "access-control-expose-headers");
+        assert_eq!(readable, Some("retry-after"));
         assert_eq!(header(answer, "vary"), Some("origin"));
         assert_eq!(header(answer, "cache-control"), Some("no-store"));
     }

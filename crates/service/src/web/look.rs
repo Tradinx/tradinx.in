@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::Serialize;
 use tradinx_cirrus::AccountView;
 use tradinx_core::{AccountId, InstrumentId};
 
@@ -13,6 +14,14 @@ use super::Shared;
 use crate::control::wire::{Reason, Refusal};
 use crate::run::{left_places, LeftPlaces, Now, Place};
 use crate::store::{SavedSetup, StoreError};
+
+/// Whether what the lead does reaches the service. Without it nothing is copied.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Feed {
+    Connected,
+    Away,
+}
 
 pub struct Look {
     pub user: String,
@@ -55,6 +64,14 @@ impl Look {
     /// One without a name has its ID.
     pub fn name_of<'a>(&'a self, setup_id: &'a str) -> &'a str {
         self.names.get(setup_id).map_or(setup_id, String::as_str)
+    }
+
+    pub fn feed(&self, lead: &AccountId) -> Feed {
+        let followed = self.now.followed.as_ref();
+        match followed.is_some_and(|now| now.heard.contains(lead)) {
+            true => Feed::Connected,
+            false => Feed::Away,
+        }
     }
 
     /// Another one after every change that a user can make. A pause of the service is

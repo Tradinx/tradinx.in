@@ -1,6 +1,6 @@
 //! Turning a setup on takes up to two minutes. It is begun here, and its end is seen
 //! in the setup. It is kept in memory only: a setup that a restart has caught at it is
-//! simply off.
+//! simply off. So is what a start has to say that worked.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -8,13 +8,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Extension;
+use chrono::NaiveDate;
 use serde::Serialize;
-use tradinx_core::SetupState;
+use tradinx_core::{AccountId, SetupState};
 
 use super::body::{leave_open, Body};
 use super::errors::{json, ApiError};
 use super::guard::User;
 use super::look::{refused, units_of, Look};
+use super::numbers::Numbers;
 use super::views::OpenUnits;
 use super::{apart, ok, Answer, Shared};
 use crate::control::wire::{Reason, Refusal};
@@ -38,6 +40,32 @@ struct Rows {
     /// How many there were, so that a late end is not taken for that of a new one.
     begun: u64,
     rows: BTreeMap<Key, (u64, Start)>,
+    /// Of those that worked: the day, and the accounts whose loss of that day does not
+    /// count, because nobody knows it.
+    not_kept: BTreeMap<Key, (NaiveDate, Vec<String>)>,
+}
+
+/// What is kept for one user, by setup.
+pub struct Kept {
+    starts: BTreeMap<String, Start>,
+    not_kept: BTreeMap<String, Vec<String>>,
+}
+
+impl Kept {
+    pub fn start_of(&self, setup_id: &str) -> Option<Start> {
+        self.starts.get(setup_id).cloned()
+    }
+
+    pub fn loss_not_kept(&self, setup_id: &str) -> Vec<String> {
+        self.not_kept.get(setup_id).cloned().unwrap_or_default()
+    }
+}
+
+/// How a start has ended.
+enum End {
+    /// With the accounts whose loss of this day is not kept.
+    Worked(NaiveDate, Vec<String>),
+    Failed(ApiError),
 }
 
 impl Starts {
@@ -45,13 +73,21 @@ impl Starts {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// By setup. Whoever shows a setup takes them before its state is read: a start that
-    /// ends in between would look like one that nobody has asked for.
-    pub fn all_of(&self, user: &str) -> BTreeMap<String, Start> {
+    /// Whoever shows a setup takes them before its state is read: a start that ends in
+    /// between would look like one that nobody has asked for.
+    pub fn all_of(&self, user: &str, today: NaiveDate) -> Kept {
         let rows = self.rows();
-        let own = rows.rows.iter().filter(|((owner, _), _)| owner == user);
-        own.map(|((_, setup_id), (_, start))| (setup_id.clone(), start.clone()))
-            .collect()
+        let starts = rows.rows.iter().filter(|((owner, _), _)| owner == user);
+        let not_kept = rows.not_kept.iter();
+        let not_kept = not_kept.filter(|((owner, _), (day, _))| owner == user && *day == today);
+        Kept {
+            starts: starts
+                .map(|((_, setup_id), (_, start))| (setup_id.clone(), start.clone()))
+                .collect(),
+            not_kept: not_kept
+                .map(|((_, setup_id), (_, accounts))| (setup_id.clone(), accounts.clone()))
+                .collect(),
+        }
     }
 
     pub fn of(&self, user: &str, setup_id: &str) -> Option<Start> {
@@ -68,20 +104,27 @@ impl Starts {
         }
         rows.begun += 1;
         let number = rows.begun;
+        rows.not_kept.remove(&key);
         rows.rows.insert(key, (number, Start::UnderWay));
         Some(number)
     }
 
-    /// Nothing is kept of one that worked.
-    fn is_over(&self, user: &str, setup_id: &str, number: u64, error: Option<ApiError>) {
+    fn is_over(&self, user: &str, setup_id: &str, number: u64, end: End) {
         let (mut rows, key) = (self.rows(), key(user, setup_id));
         if rows.rows.get(&key).map(|(own, _)| *own) != Some(number) {
             return;
         }
-        match error {
-            Some(error) => rows.rows.insert(key, (number, Start::Failed { error })),
-            None => rows.rows.remove(&key),
-        };
+        match end {
+            End::Failed(error) => {
+                rows.rows.insert(key, (number, Start::Failed { error }));
+            }
+            End::Worked(day, not_kept) => {
+                rows.rows.remove(&key);
+                if !not_kept.is_empty() {
+                    rows.not_kept.insert(key, (day, not_kept));
+                }
+            }
+        }
     }
 
     /// The setup was changed, so what was wrong may be right now.
@@ -94,7 +137,9 @@ impl Starts {
 
     /// The setup is off or gone, and so is a start that was under way.
     pub fn forget(&self, user: &str, setup_id: &str) {
-        self.rows().rows.remove(&key(user, setup_id));
+        let (mut rows, key) = (self.rows(), key(user, setup_id));
+        rows.rows.remove(&key);
+        rows.not_kept.remove(&key);
     }
 }
 
@@ -133,19 +178,26 @@ async fn start(shared: Shared, (user, id): Key, number: u64, leave_open: bool) {
     // A task of its own, so that one that breaks off is not under way for ever.
     let (desk, own) = (shared.desk.clone(), (user.clone(), id.clone()));
     let begin = tokio::spawn(async move { desk.begin(&own.0, &own.1, leave_open).await });
-    let error = match begin.await {
-        Ok(Ok(_)) => None,
+    let end = match begin.await {
+        Ok(Ok(done)) => End::Worked(shared.today(), ids_of(&shared, &user, &done.loss_not_kept)),
         // Somebody else was faster, so it is on.
-        Ok(Err(refusal)) if refusal.reason == Reason::AlreadyOn => None,
-        Ok(Err(refusal)) => Some(refused(&shared, &user, &id, refusal).await),
-        Err(_) => Some(ApiError::not_ready("Turning on broke off. Try again.")),
+        Ok(Err(refusal)) if refusal.reason == Reason::AlreadyOn => {
+            End::Worked(shared.today(), Vec::new())
+        }
+        Ok(Err(refusal)) => End::Failed(refused(&shared, &user, &id, refusal).await),
+        Err(_) => End::Failed(ApiError::not_ready("Turning on broke off. Try again.")),
     };
-    shared.starts.is_over(&user, &id, number, error);
+    shared.starts.is_over(&user, &id, number, end);
+}
+
+fn ids_of(shared: &Shared, user: &str, accounts: &[AccountId]) -> Vec<String> {
+    let numbers = Numbers::new(&shared.key, user);
+    accounts.iter().map(|account| numbers.id(account)).collect()
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TurnedOff {
+pub struct TurnedOff {
     /// What nobody exits any more. With it are units that an exit may just have
     /// closed. None when nobody knows it.
     left_open: Option<Vec<OpenUnits>>,
@@ -158,7 +210,7 @@ struct TurnedOff {
 impl TurnedOff {
     /// `then` is what was open at that moment, and `now` what is read after it. An
     /// order that was out then may still be so, whatever the book says by now.
-    async fn new(shared: &Shared, look: &Look, then: &LeftOpen, now: LeftPlaces) -> TurnedOff {
+    pub async fn new(shared: &Shared, look: &Look, then: &LeftOpen, now: LeftPlaces) -> TurnedOff {
         let is_unknown = now.is_unknown || then.is_unknown;
         let known = LeftPlaces {
             waiting: Vec::new(),
@@ -208,7 +260,7 @@ mod tests {
         assert!(starts.begin("U2", "S1").is_some(), "another user");
         starts.forget("U1", "S1");
         let second = starts.begin("U1", "S1").unwrap();
-        let error = || Some(ApiError::not_ready("late"));
+        let error = || End::Failed(ApiError::not_ready("late"));
 
         starts.is_over("U1", "S1", first, error());
         assert_eq!(starts.of("U1", "S1"), Some(Start::UnderWay));
@@ -219,5 +271,20 @@ mod tests {
         assert!(matches!(starts.of("U1", "S1"), Some(Start::Failed { .. })));
         starts.forget_failed("U1", "S1");
         assert_eq!(starts.of("U1", "S1"), None);
+    }
+
+    #[test]
+    fn a_loss_that_is_not_kept_is_said_on_its_own_day_only() {
+        let starts = Starts::default();
+        let day = NaiveDate::from_ymd_opt(2027, 1, 4).unwrap();
+        let begun = starts.begin("U1", "S1").unwrap();
+        starts.is_over("U1", "S1", begun, End::Worked(day, vec!["F1".into()]));
+
+        let said = |user, day| starts.all_of(user, day).loss_not_kept("S1");
+        assert_eq!(said("U1", day), ["F1"]);
+        assert!(said("U2", day).is_empty());
+        assert!(said("U1", day.succ_opt().unwrap()).is_empty());
+        starts.begin("U1", "S1").unwrap();
+        assert!(said("U1", day).is_empty(), "a new start begins anew");
     }
 }

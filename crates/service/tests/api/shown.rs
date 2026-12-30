@@ -30,8 +30,9 @@ async fn the_profit_of_today_and_the_lead_are_shown_with_their_time() {
         "product": "intraday", "units": 75, "lots": "1", "isSold": false,
     }]);
     assert_eq!(setup["leadOpen"], lead);
-    let listed = site.get("/v1/setups").await.done()[0]["pricesAt"].clone();
-    assert!(listed.is_string(), "{listed}");
+    let listed = site.get("/v1/setups").await.done()[0].clone();
+    assert!(listed["pricesAt"].is_string(), "{listed}");
+    assert_eq!(listed["feed"], "connected");
     let at = setup["pricesAt"].as_str().unwrap();
     let at: chrono::DateTime<chrono::Utc> = at.parse().unwrap();
     let age = house.world.db.clock.now() - at;
@@ -61,6 +62,7 @@ async fn an_unknown_profit_is_null() {
     );
     assert_eq!(setup["leadOpen"][0]["units"], 75, "as it was told last");
     assert_eq!(setup["followers"][0]["open"][0]["units"], 75);
+    assert_eq!(site.get("/v1/setups").await.done()[0]["feed"], "away");
     house.fake().open_again().await;
     until(&house, &site, S1, |setup| pnl(setup) == "-75").await;
 

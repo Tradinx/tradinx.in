@@ -15,6 +15,7 @@ mod disconnect;
 mod errors;
 mod guard;
 mod labels;
+mod logout;
 mod look;
 mod me;
 mod misfit;
@@ -37,10 +38,12 @@ use axum::middleware;
 use axum::response::Response;
 use axum::routing::{delete, get, post, put, MethodRouter};
 use axum::Router;
+use chrono::NaiveDate;
 use tradinx_core::Secret;
 use url::Url;
 
 use crate::control::Desk;
+use crate::india;
 use crate::login::Login;
 use crate::per_minute::PerMinute;
 use crate::site::Site;
@@ -76,6 +79,13 @@ pub struct Inner {
     changes: PerMinute<String>,
     starts: Starts,
     labels: Labels,
+}
+
+impl Inner {
+    /// In India.
+    fn today(&self) -> NaiveDate {
+        india::day(self.desk.clock.now())
+    }
 }
 
 type Shared = Arc<Inner>;
@@ -178,6 +188,7 @@ fn table() -> Vec<(&'static str, &'static str, MethodRouter<Shared>)> {
         ("POST", "/v1/alerts/{id}/exit", post(alert_acts::exit)),
         ("POST", "/v1/alerts/{id}/done", post(alert_acts::done)),
         ("POST", "/v1/disconnect", post(disconnect::disconnect)),
+        ("POST", "/v1/logout-everywhere", post(logout::everywhere)),
     ]
 }
 

@@ -9,6 +9,8 @@ use url::Url;
 
 const METHODS: HeaderValue = HeaderValue::from_static("GET, POST, PUT, DELETE");
 const JSON_ONLY: HeaderValue = HeaderValue::from_static("content-type");
+/// Without it the page cannot say how long to wait.
+const READABLE: HeaderValue = HeaderValue::from_static("retry-after");
 /// How long a browser need not ask again what is allowed, in seconds.
 const ASK_AGAIN: HeaderValue = HeaderValue::from_static("7200");
 
@@ -48,6 +50,7 @@ impl Site {
                     header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
                     HeaderValue::from_static("true"),
                 ),
+                (header::ACCESS_CONTROL_EXPOSE_HEADERS, READABLE),
             ]
         });
         let always = [

@@ -1,11 +1,12 @@
 //! Turning on takes long, so it is asked for and looked at later.
 
+use mongodb::bson::{self, doc, Document};
 use serde_json::{json, Value};
 use tradinx_core::{SetupState, Side};
 use tradinx_fake_cirrus::FakeAccount;
 
 use crate::house::House;
-use crate::site::{off, until, Answer, Site};
+use crate::site::{off, started, until, Answer, Site};
 use crate::world::USER;
 
 const S1: &str = "/v1/setups/S1";
@@ -143,4 +144,45 @@ async fn copying_begins_although_the_page_was_closed() {
     house.pass_until("it is not on", is_on).await;
     house.lead(Side::Buy, 75);
     house.until_held("F1", 75).await;
+}
+
+/// What F1 has lost today cannot be read, so nothing of it is kept.
+#[tokio::test]
+async fn a_loss_that_is_not_kept_is_said_until_the_setup_is_off() {
+    let (house, service) = House::holding("api_not_kept", &["F1", "F2"], 75).await;
+    service.stop().await;
+    break_day(&house, "F1").await;
+    let (_service, site) = started(&house).await;
+    assert_eq!(site.setup("S1").await["lossNotKept"], json!([]));
+    let leave = || Some(json!({ "leaveOpen": true }));
+    site.ask("POST", "/v1/setups/S1/off", leave()).await.done();
+    let f1 = json!([site.account("F1").await]);
+
+    site.ask("POST", "/v1/setups/S1/on", leave()).await.done();
+    let is_on = |setup: &Value| setup["state"] == "on" && is_over(setup);
+    let shown = until(&house, &site, S1, is_on).await;
+    assert_eq!(
+        (&shown["start"], &shown["lossNotKept"]),
+        (&Value::Null, &f1)
+    );
+    assert_eq!(site.get("/v1/setups").await.done()[0]["lossNotKept"], f1);
+    house.pass(120).await;
+    assert_eq!(site.setup("S1").await["lossNotKept"], f1);
+
+    site.ask("POST", "/v1/setups/S1/off", leave()).await.done();
+    assert_eq!(site.setup("S1").await["lossNotKept"], json!([]));
+}
+
+/// The row of today cannot be read any more.
+async fn break_day(house: &House, follower: &str) {
+    let days = house.world.db.raw.collection::<Document>("days");
+    let day = house.day();
+    let id = doc! { "user": USER, "id": format!("{day}/{follower}") };
+    days.delete_one(doc! { "_id": id.clone() }).await.unwrap();
+    let row = doc! {
+        "_id": id, "user": USER, "date": day.to_string(),
+        "created_at": bson::DateTime::now(), "day": { "account": 9 },
+    };
+    let insert = days.insert_one(row).bypass_document_validation(true);
+    insert.await.unwrap();
 }

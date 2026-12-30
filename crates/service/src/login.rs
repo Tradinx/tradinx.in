@@ -156,9 +156,11 @@ impl Login {
         Ok(self.shared.session_cookie.unset())
     }
 
-    /// Ends the sessions of a user in all browsers. The tokens stay.
-    pub async fn log_out_everywhere(&self, user: &str) -> Result<(), StoreError> {
-        self.shared.parts.store.end_sessions(user).await
+    /// Ends the sessions of a user in all browsers. The tokens stay. Gives the line
+    /// that makes this browser forget its own.
+    pub async fn log_out_everywhere(&self, user: &str) -> Result<String, StoreError> {
+        self.shared.parts.store.end_sessions(user).await?;
+        Ok(self.shared.session_cookie.unset())
     }
 
     async fn start(&self, next: Option<&str>) -> Result<Started, LoginError> {
