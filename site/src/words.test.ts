@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { Copy, Follower } from './api/types.ts'
-import { copyTag, copyWhy, doneText, followerTag, isMissed, setupTag, sizeText, withDoubt } from './words.ts'
+import { copyTag, copyWhy, doneText, exitAllText, followerTag, isMissed, setupTag, sizeText, withDoubt } from './words.ts'
 
 const copy = { state: 'skipped', reason: 'maxLots', text: null } as Copy
 
@@ -64,4 +64,9 @@ test('what the service can say has words of its own', () => {
 test('units in doubt are named only when there are some', () => {
   expect(withDoubt('Done.', 0)).toBe('Done.')
   expect(withDoubt('Done.', 75)).toMatch(/^Done\. .* 75 more/)
+})
+
+test('exit all says when something has to wait', () => {
+  expect(exitAllText({ inDoubt: 0, isWaiting: false })).toMatch(/on its way/)
+  expect(exitAllText({ inDoubt: 0, isWaiting: true })).toMatch(/Not everything can be exited yet/)
 })

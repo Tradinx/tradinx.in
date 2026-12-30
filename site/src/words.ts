@@ -1,6 +1,6 @@
 /** All words for the states, reasons and kinds of the API. */
 
-import type { Copy, CopyState, Follower, FollowerState, Product, Segment, SetupState, Size, Start } from './api/types.ts'
+import type { Copy, CopyState, Follower, FollowerState, Product, Segment, SetupState, Size, Start, ExitAllDone } from './api/types.ts'
 import { add } from './decimal.ts'
 import { lotsText } from './format.ts'
 
@@ -128,3 +128,7 @@ export const doneText = (kind: string): string => lookUp(DONE_TEXTS, kind) ?? CH
 /** Nobody knows what became of them, and an exit for them could close units of the user. */
 export const withDoubt = (text: string, inDoubt: number): string =>
   inDoubt === 0 ? text : `${text} An earlier exit may have closed ${inDoubt} more. Look at the alerts for them.`
+
+export const exitAllText = ({ inDoubt, isWaiting }: ExitAllDone): string => withDoubt(isWaiting
+  ? 'Copying to this account stops. Not everything can be exited yet: TradinX goes on by itself until the account says "Stopped".'
+  : 'The exit is on its way. Copying to this account stops.', inDoubt)

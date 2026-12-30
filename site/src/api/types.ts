@@ -133,5 +133,7 @@ export type Me = { email: string | null; paperOnly: boolean; isCopying: boolean;
 /** `leftOpen` is null when it is not known. */
 export type TurnedOff = { leftOpen: OpenUnits[] | null; exitMayBeOut: boolean; entryMayFill: boolean }
 export type Deleted = { lossNotKept: string[] }
-/** Of a button of an alert and of "Exit all". `inDoubt` are units that an earlier exit may have closed. An alert names them. */
+/** Of a button of an alert. `inDoubt` are units that an earlier exit may have closed. An alert names them. */
 export type ActDone = { inDoubt: number }
+/** Of "Exit all". `isWaiting`: an order can still fill, and its exit follows only when that is over. */
+export type ExitAllDone = ActDone & { isWaiting: boolean }

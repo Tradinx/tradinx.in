@@ -1,11 +1,11 @@
 import { type ReactNode, useState } from 'react'
 import { send } from '../api/client.ts'
-import type { ActDone, Follower, Setup } from '../api/types.ts'
+import type { ExitAllDone, Follower, Setup } from '../api/types.ts'
 import { useAction } from '../api/useAction.ts'
 import { wholeRupees } from '../format.ts'
 import { Link, PATHS } from '../route.tsx'
 import { fullName, useShared } from '../shared.ts'
-import { followerTag, sizeText, withDoubt } from '../words.ts'
+import { exitAllText, followerTag, sizeText } from '../words.ts'
 import { AccountLabel, Pnl, Stat, Tag } from './basics.tsx'
 import { Dialog } from './Dialog.tsx'
 import { type Misfit, misfitOf, MisfitNote } from './misfit.tsx'
@@ -93,20 +93,20 @@ function FollowerButtons({ setup, follower, onChanged }: CardProps): ReactNode {
       )}
       {asking === 'exit' && (
         <ExitAllQuestion name={name} path={path} open={open} onChanged={onChanged} onClose={close}
-          onDone={({ inDoubt }) => finish(() => say(withDoubt('The exit is on its way. Copying to this account stops.', inDoubt)))} />
+          onDone={(result) => finish(() => say(exitAllText(result)))} />
       )}
     </>
   )
 }
 
-type ExitAllProps = { name: string; path: string; open: Open; onDone: (result: ActDone) => void; onChanged: () => void; onClose: () => void }
+type ExitAllProps = { name: string; path: string; open: Open; onDone: (result: ExitAllDone) => void; onChanged: () => void; onClose: () => void }
 
 /** When the account does not hold what was copied, the user says yes to the numbers first. */
 function ExitAllQuestion({ name, path, open, onDone, onChanged, onClose }: ExitAllProps) {
   const [misfit, setMisfit] = useState<Misfit | null>(null)
   const action = useAction()
   const onYes = async () => {
-    const outcome = await action.run(() => send<ActDone>('POST', `${path}/exit`, { numbersSeen: misfit?.numbers ?? null }))
+    const outcome = await action.run(() => send<ExitAllDone>('POST', `${path}/exit`, { numbersSeen: misfit?.numbers ?? null }))
     if (outcome === null) return
     if (!outcome.failure) {
       onDone(outcome.value)
