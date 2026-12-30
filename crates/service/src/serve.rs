@@ -3,9 +3,11 @@
 
 mod connections;
 mod database;
+mod pages;
 mod web;
 
 use std::net::{SocketAddr, TcpListener};
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use std::{fmt, io};
@@ -28,6 +30,7 @@ use crate::run::{Notice, Runner, RunnerParts, Timings};
 use crate::store::Store;
 use crate::tokens::Tokens;
 use crate::web::{Api, ApiParts};
+use pages::Pages;
 
 /// The parts that can break off.
 const WEB: &str = "the web server";
@@ -44,6 +47,8 @@ const CONTROL_STOP: Duration = Duration::from_secs(5);
 #[derive(Debug)]
 pub enum ServeError {
     Socket(SocketError),
+    /// The folder of the built site.
+    Site(PathBuf, io::Error),
     Listen(SocketAddr, io::Error),
     DatabaseAddress,
     Key,
@@ -56,6 +61,10 @@ impl fmt::Display for ServeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ServeError::Socket(error) => error.fmt(f),
+            ServeError::Site(folder, error) => {
+                let folder = folder.display();
+                write!(f, "TRADINX_SITE_DIR: {folder} is no built site: {error}.")
+            }
             ServeError::Listen(address, error) => write!(
                 f,
                 "The address {address} cannot be used: {error}. Is another program using it? See \
@@ -87,6 +96,10 @@ pub async fn serve(
     clock: Clock,
     stop: CancellationToken,
 ) -> Result<(), ServeError> {
+    let read = |folder: &PathBuf| {
+        Pages::read(folder).map_err(|error| ServeError::Site(folder.clone(), error))
+    };
+    let pages = config.site_dir.as_ref().map(read).transpose()?;
     let socket = control::open(&config.control_socket).map_err(ServeError::Socket)?;
     let listen = |error| ServeError::Listen(config.listen, error);
     let listener = TcpListener::bind(config.listen).map_err(listen)?;
@@ -114,7 +127,7 @@ pub async fn serve(
         let _ = desk.set(service.desk(&config));
         let api = service.api(&config);
         service
-            .run((listener, api), &stop, control_stop.clone())
+            .run((listener, api, pages), &stop, control_stop.clone())
             .await?;
     }
     control_stop.cancel();
@@ -232,7 +245,7 @@ impl Service {
     /// `stop` is there.
     async fn run(
         self,
-        (listener, api): (TcpListener, Api),
+        (listener, api, pages): (TcpListener, Api, Option<Pages>),
         stop: &CancellationToken,
         control_stop: CancellationToken,
     ) -> Result<(), ServeError> {
@@ -240,7 +253,8 @@ impl Service {
         let (runner, copying_stop) = (self.runner.clone(), runner_stop.clone());
         let mut copying = tokio::spawn(async move { runner.run_all(copying_stop).await });
         let telling = tokio::spawn(log_notices(self.notices));
-        let web = web::serve(listener, (self.login, api), self.runner, stop.clone());
+        let parts = (self.login, api, pages);
+        let web = web::serve(listener, parts, self.runner, stop.clone());
         let mut web = tokio::spawn(web);
         // The web server ends at a stop too, so the stop is looked at first.
         let broken = tokio::select! {

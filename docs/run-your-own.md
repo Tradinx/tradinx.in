@@ -98,13 +98,15 @@ From now on TradinX also starts again by itself after a crash or when Docker sta
 
 ## 5. Log in
 
-Open this address in the browser of the same computer:
+Open this address in the browser of the same computer, and click **Login with Cirrus**:
 
 ```
-http://localhost:8080/auth/start
+http://localhost:8080/
 ```
 
-Cirrus asks whether the app may use your account. Allow it. After that the browser shows "You are logged in."
+Cirrus asks whether the app may use your account. Allow it. After that the browser shows your overview.
+
+**From here on you can do everything on these pages:** make a setup, turn it on and off, pause it, watch the copies and answer alerts. The next steps show the same with commands. Read what they say about real accounts, about stopping and about open units all the same.
 
 Now look at your accounts:
 
@@ -199,7 +201,7 @@ docker compose exec tradinx tradinx alerts
 
 **Look at this every day before you stop trading.** With `--follow` it stays open and shows new ones as they come.
 
-Most alerts close by themselves when the matter is settled. Some texts say that you can mark an alert as done. There is no command for that yet. Such an alert stays in the list, and it does no harm there.
+Most alerts close by themselves when the matter is settled. For the others, open TradinX in the browser. **Exit now** tries the exit once more, and **Mark as done** says that you have settled it yourself. There are no commands for these two.
 
 ## 10. Stop
 
@@ -291,4 +293,4 @@ docker compose cp tradinx:/recordings recordings
 - **"There is more than one user."** Somebody else has logged in too. Add `--user` and one of the IDs that it names to the command.
 - **Docker says "variable is not set", "Invalid template" or "unterminated quoted value" and shows a part of a value.** Docker also reads `.env` itself. Only the first one does no harm. For the others, make a new client secret in Cirrus.
 - **The address cannot be used, or "port is already allocated".** Another program uses port 8080. Choose another number in `.env` for `TRADINX_PORT`, and put the same number into `TRADINX_PUBLIC_URL`, `TRADINX_SITE_URL` and the redirect address of the app in Cirrus.
-- **The browser says that the login did not work.** Compare the redirect address, the client ID and the client secret with those in Cirrus. Open `http://localhost:8080/auth/start` and not an address with numbers.
+- **The browser says that the login did not work.** Compare the redirect address, the client ID and the client secret with those in Cirrus. Open `http://localhost:8080/` and not an address with numbers.

@@ -54,6 +54,58 @@ async fn missing_settings_stop_the_start_with_a_clear_message() {
 }
 
 #[tokio::test]
+async fn a_folder_without_the_site_stops_the_start() {
+    let mut site = Site::without_a_database("mongodb://127.0.0.1:1/").await;
+    site.set("TRADINX_SITE_DIR", "/nowhere/at/all");
+    let done = site.run(&["serve"]).await;
+    assert_eq!(done.code, Some(1));
+    assert!(done.output.contains("TRADINX_SITE_DIR"), "{}", done.output);
+}
+
+/// The pages stand beside the API and the login, and never in their place.
+#[tokio::test]
+async fn the_service_has_its_own_pages() {
+    let mut site = Site::new("program_pages").await;
+    let folder = site.path("pages");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (name, text) in [("index.html", "the page"), ("_headers", "/*\n  X-A: b\n")] {
+        std::fs::write(format!("{folder}/{name}"), text).unwrap();
+    }
+    site.set("TRADINX_SITE_DIR", &folder);
+    let service = site.started().await;
+    let policy = reqwest::redirect::Policy::none();
+    let http = reqwest::Client::builder().no_proxy().redirect(policy);
+    let http = http.build().unwrap();
+    let ask = |path: &str| {
+        let asked = http.get(site.url().join(path).unwrap()).send();
+        async move {
+            let answer = asked.await.unwrap();
+            let status = answer.status().as_u16();
+            (status, answer.text().await.unwrap())
+        }
+    };
+    for path in ["", "overview", "setups/x"] {
+        assert_eq!(ask(path).await, (200, "the page".to_string()), "{path}");
+    }
+    for (path, status) in [
+        ("health", 200),
+        ("auth/start", 303),
+        ("auth/other", 404),
+        ("v1", 401),
+        ("v1/", 404),
+        ("v1/me", 401),
+        ("v1/other", 401),
+    ] {
+        let (is, text) = ask(path).await;
+        assert_eq!(is, status, "{path}");
+        assert!(!text.contains("the page"), "{path}: {text}");
+    }
+    let change = http.post(site.url().join("overview").unwrap()).send();
+    assert_eq!(change.await.unwrap().status().as_u16(), 405);
+    assert_eq!(service.stop().await, Some(0));
+}
+
+#[tokio::test]
 async fn an_address_that_somebody_uses_stops_the_start() {
     let site = Site::without_a_database("mongodb://127.0.0.1:1/").await;
     let _other = std::net::TcpListener::bind(site.listen).unwrap();

@@ -35,10 +35,8 @@ fn starting_values_are_used() {
 
     assert_eq!(config.mongodb_db, "tradinx");
     assert_eq!(config.cirrus_api.as_str(), "https://api.cirrus.trade/");
-    assert_eq!(
-        config.brokers_url.as_str(),
-        "https://app.cirrus.trade/manager"
-    );
+    assert_eq!(config.brokers_url.as_str(), "https://cirrus.trade/manager");
+    assert_eq!(config.site_dir, None);
     assert_eq!(config.listen, "127.0.0.1:8080".parse().unwrap());
     assert_eq!(config.cirrus_client_id, "client-1");
     assert_eq!(config.token_key.expose(), KEY);

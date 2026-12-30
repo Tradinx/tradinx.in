@@ -14,7 +14,7 @@ use crate::login::is_this_machine;
 const DEFAULT_MONGODB_DB: &str = "tradinx";
 const DEFAULT_CIRRUS_API: &str = "https://api.cirrus.trade/";
 /// Where the user adds broker accounts and logs in to them.
-const DEFAULT_BROKERS_URL: &str = "https://app.cirrus.trade/manager";
+const DEFAULT_BROKERS_URL: &str = "https://cirrus.trade/manager";
 const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
 const DEFAULT_CONTROL_SOCKET: &str = "data/control.sock";
 
@@ -27,6 +27,8 @@ pub struct Config {
     pub cirrus_client_secret: Secret,
     pub public_url: Url,
     pub site_url: Url,
+    /// The folder of the built site, when the service has its own pages.
+    pub site_dir: Option<PathBuf>,
     /// The page of Cirrus to which the site sends a user for broker accounts.
     pub brokers_url: Url,
     /// 64 hex characters, for `Sealer::from_hex`.
@@ -68,6 +70,7 @@ impl Config {
             cirrus_client_id: required("TRADINX_CIRRUS_CLIENT_ID")?,
             cirrus_client_secret: Secret::new(required("TRADINX_CIRRUS_CLIENT_SECRET")?),
             site_url: web_address(site_url, &required(site_url)?)?,
+            site_dir: read("TRADINX_SITE_DIR").map(PathBuf::from),
             brokers_url: web_address(brokers_url, &or_default(brokers_url, DEFAULT_BROKERS_URL))?,
             token_key: checked(token_key, required(token_key)?, is_token_key)?,
             listen: listen(&lookup)?,

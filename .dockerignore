@@ -3,3 +3,10 @@
 !Cargo.toml
 !Cargo.lock
 !crates
+!site
+site/node_modules
+site/dist
+site/coverage
+site/test-results
+site/playwright-report
+site/.env*

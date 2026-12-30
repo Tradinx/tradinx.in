@@ -1,18 +1,20 @@
-//! The web server: the login, the API of the site, the health check, and a page that
-//! says whether this browser is logged in.
+//! The web server: the login, the API of the site, the health check, and the site
+//! itself. Without one there is a page that says whether this browser is logged in.
 
 use std::io;
 use std::net::TcpListener;
 use std::sync::Arc;
 
 use axum::extract::{RawQuery, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::connections;
+use super::pages::Pages;
 use crate::login::Login;
 use crate::run::{Health, Runner};
 use crate::web::{self, Api};
@@ -30,15 +32,21 @@ pub async fn while_away(
 /// Until `stop`. Requests that have begun still get their answer.
 pub async fn serve(
     listener: TcpListener,
-    (login, api): (Login, Api),
+    (login, api, pages): (Login, Api, Option<Pages>),
     runner: Arc<Runner>,
     stop: CancellationToken,
 ) -> io::Result<()> {
-    let own = Router::new()
-        .route("/", get(page).with_state(login.clone()))
-        .route("/health", get(health).with_state(runner));
-    let router = own.merge(login.routes()).merge(api.router());
+    let own = Router::new().route("/health", get(health).with_state(runner));
+    let own = own.merge(login.routes()).merge(api.router());
+    let router = match pages.map(Arc::new) {
+        Some(pages) => own.fallback_service(get(site).with_state(pages)),
+        None => own.route("/", get(page).with_state(login)),
+    };
     connections::answer(listener, router, stop).await
+}
+
+async fn site(State(pages): State<Arc<Pages>>, uri: Uri) -> Response {
+    pages.answer(uri.path())
 }
 
 /// 200 while this copy of the service copies. It says no more, because anybody

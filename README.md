@@ -20,6 +20,8 @@ If Docker does not listen at its usual place, set `DOCKER_HOST` first. Without D
 
 The other parts are tested against `crates/fake-cirrus`, a stand-in for the broker API that runs on your machine. No test calls a real service.
 
+The pages are in `site/`, with their own tests. See [site/README.md](site/README.md).
+
 `contract/cirrus.json` holds the parts of the public API description that TradinX uses. `contract/refresh.sh` downloads them again, and `cargo test -p tradinx-cirrus` then says what no longer fits.
 
 ## Before you run it on a server
