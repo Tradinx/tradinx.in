@@ -16,6 +16,7 @@ use tradinx_core::{
 };
 
 use super::super::quotes::Prices;
+use super::cover::Watch;
 use super::kept_prices::Keeping;
 use super::lead_position::Differs;
 use super::state::UserLoop;
@@ -35,6 +36,8 @@ pub struct Daily {
     /// What was kept on this day. None when it must be read.
     pub days: Option<(NaiveDate, Days)>,
     pub differs: Differs,
+    /// Seen at the last look and not told yet.
+    pub without_cover: Watch,
     pub prices: Keeping,
     /// The user was told that their day cannot be read.
     pub told_unreadable: BTreeSet<AccountId>,
@@ -126,6 +129,8 @@ impl UserLoop {
             let looked = self.look_at_book(setup, &alerts, today).await;
             self.unless_lost(&setup.id, looked)?;
         }
+        let looked = self.look_at_cover(&setups, &alerts).await;
+        self.unless_lost("the cover", looked)?;
         self.look_at_leads(&setups, &alerts, today).await
     }
 

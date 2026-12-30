@@ -31,6 +31,7 @@ mod begin;
 mod calendar;
 mod changing;
 mod conflicts;
+mod cover;
 mod daily;
 mod deleting;
 mod differing;

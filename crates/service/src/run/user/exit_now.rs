@@ -386,7 +386,10 @@ impl UserLoop {
     }
 }
 
-/// The alerts about units that a book has and that nothing closes.
+/// The alerts about units that a book has and that nothing closes by itself.
 fn offers_exit(kind: AlertKind) -> bool {
-    matches!(kind, AlertKind::ExitNeeded | AlertKind::LateFillNotExited)
+    matches!(
+        kind,
+        AlertKind::ExitNeeded | AlertKind::LateFillNotExited | AlertKind::CoverMissing
+    )
 }

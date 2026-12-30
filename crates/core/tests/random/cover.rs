@@ -1,16 +1,17 @@
 //! Sold options after bought ones that were missed, with a second version of the
 //! rule. It knows what each follower was given and what filled, and never looks
-//! into the book.
+//! into the book. And after each step, what is sold without cover.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use proptest::prelude::*;
+use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx_core::{
-    cover_of, on_lead_order, prune, AccountId, Book, Conditions, Contracts, Copy, CopyKind,
-    CopyState, Cover, FollowerState, InstrumentId, LeadOrder, OptionContract, OrderState, Seen,
-    Segment, Setup, Side, Step,
+    cover_of, on_lead_order, prune, uncovered, AccountId, Book, Conditions, Contracts, Copy,
+    CopyKind, CopyState, Cover, FollowerState, InstrumentId, LeadOrder, OptionContract, OrderState,
+    Seen, Segment, Setup, Side, Size, Step,
 };
 use Side::{Buy, Sell};
 
@@ -96,6 +97,9 @@ struct World {
     /// The IDs of all entries, in the order in which they were given.
     given: Vec<String>,
     lead: BTreeMap<&'static str, i64>,
+    /// Of each option that the lead holds bought, what each order has opened and what is
+    /// left of that. The last one is closed first.
+    opened: BTreeMap<&'static str, Vec<(i64, i64)>>,
     /// What has filled, with its sign.
     held: BTreeMap<(AccountId, String), i64>,
     missed: BTreeSet<(AccountId, &'static str)>,
@@ -115,6 +119,7 @@ impl World {
             queue: Vec::new(),
             given: Vec::new(),
             lead: BTreeMap::new(),
+            opened: BTreeMap::new(),
             held: BTreeMap::new(),
             missed: BTreeSet::new(),
             orders: 0,
@@ -139,6 +144,72 @@ impl World {
                 self.settle(*tenths, event.hidden)?;
             }
         }
+        self.check_uncovered()
+    }
+
+    /// Of the lead's order that brings its net from `before` to `after`.
+    fn count_opened(&mut self, name: &'static str, before: i64, after: i64) {
+        let orders = self.opened.entry(name).or_default();
+        let mut closes = before.max(0) - after.max(0);
+        while closes > 0 {
+            let (opened, left) = orders.pop().unwrap();
+            if left > closes {
+                orders.push((opened, left - closes));
+            }
+            closes -= left.min(closes);
+        }
+        if closes < 0 {
+            orders.push((-closes, -closes));
+        }
+    }
+
+    /// Whether this follower has less of an option of this underlying than its own size
+    /// gives, with all that still comes.
+    fn is_lacking(&self, account: &AccountId, on: &str) -> bool {
+        let mut followers = self.setup.followers.iter();
+        let follower = followers.find(|row| row.account == *account).unwrap();
+        let Size::Multiplier(size) = follower.size else {
+            unreachable!("both have a multiplier");
+        };
+        let mut options = self.opened.iter().filter(|(name, _)| series(name).0 == on);
+        options.any(|(name, orders)| {
+            let part = orders.iter().map(|(opened, left)| {
+                let all = (size * Decimal::from(*opened)).floor();
+                (all * Decimal::from(*left) / Decimal::from(*opened)).floor()
+            });
+            let held = self.held.get(&(account.clone(), name.to_string()));
+            let queue = self.queue.iter().filter(|row| is_entry(row));
+            let coming = queue.filter(|row| {
+                row.follower == *account && row.key.instrument.0 == *name && row.side == Buy
+            });
+            let coming: i64 = coming.map(|row| row.units).sum();
+            Decimal::from(held.map_or(0, |held| *held.max(&0)) + coming) < part.sum()
+        })
+    }
+
+    /// The sold units that nothing covers, by follower and underlying.
+    fn check_uncovered(&self) -> Checked {
+        let (contracts, today) = (known(None), self.now.date_naive());
+        for follower in &self.setup.followers {
+            let account = &follower.account;
+            let of = (account, Some(&follower.size));
+            let found = uncovered(&self.book, of, &contracts, &BTreeMap::new(), today);
+            for on in ["X", "Y"] {
+                let expected: i64 = [true, false]
+                    .map(|is_call| -self.free_units(account, (on, is_call), &self.queue).min(0))
+                    .iter()
+                    .sum();
+                let of_series = found
+                    .iter()
+                    .find(|row| series(&row.sold[0].0.instrument.0).0 == on);
+                let units =
+                    of_series.map_or(0, |row| row.sold.iter().map(|(_, units)| units).sum());
+                prop_assert_eq!(units, expected, "{} {}", account.0, on);
+                let is_missed =
+                    self.missed.contains(&(account.clone(), on)) || self.is_lacking(account, on);
+                prop_assert!(of_series.is_none_or(|row| row.is_missed == is_missed));
+            }
+        }
         Ok(())
     }
 
@@ -156,7 +227,8 @@ impl World {
         let before = self.lead.entry(name).or_default();
         let after = *before + event.lots;
         let is_opening = after * event.lots > 0;
-        *before = after;
+        let had = std::mem::replace(before, after);
+        self.count_opened(name, had, after);
         if is_opening && side == Buy {
             for follower in &self.setup.followers {
                 let account = &follower.account;
@@ -207,18 +279,26 @@ impl World {
     /// other copies.
     fn is_uncovered(&self, copy: &Copy, others: &[Copy]) -> bool {
         let (on, is_call) = series(&copy.key.instrument.0);
-        if !self.missed.contains(&(copy.follower.clone(), on)) && !self.is_one_coming(copy) {
+        let account = &copy.follower;
+        let is_missed =
+            self.missed.contains(&(account.clone(), on)) || self.is_lacking(account, on);
+        if !is_missed && !self.is_one_coming(copy) {
             return false;
         }
-        let is_like = |name: &str| series(name) == (on, is_call);
-        let own = |row: &&Copy| row.follower == copy.follower && is_like(&row.key.instrument.0);
+        self.free_units(account, (on, is_call), others) < copy.units
+    }
+
+    /// Bought units that cover nothing yet, or below 0 the sold ones without cover.
+    fn free_units(&self, account: &AccountId, kind: (&str, bool), others: &[Copy]) -> i64 {
+        let is_like = |name: &str| series(name) == kind;
+        let own = |row: &&Copy| row.follower == *account && is_like(&row.key.instrument.0);
         let others: Vec<&Copy> = others.iter().filter(own).collect();
         let leaves = |name: &str| {
             let mut exits = others.iter().filter(|row| !is_entry(row));
             exits.any(|row| row.key.instrument.0 == name)
         };
         let held = self.held.iter();
-        let held = held.filter(|((account, name), _)| *account == copy.follower && is_like(name));
+        let held = held.filter(|((of, name), _)| of == account && is_like(name));
         let units: i64 = held
             .map(|((_, name), units)| match *units > 0 && leaves(name) {
                 true => 0,
@@ -228,7 +308,7 @@ impl World {
         let sells = others
             .iter()
             .filter(|row| is_entry(row) && row.side == Sell);
-        units - sells.map(|row| row.units).sum::<i64>() < copy.units
+        units - sells.map(|row| row.units).sum::<i64>()
     }
 
     /// Before an exit runs, the entries of its position are ended.
@@ -244,6 +324,12 @@ impl World {
         for copy in ended {
             self.book = settle_part(&self.book, &copy, 0).0;
         }
+    }
+
+    fn size(&self, copy: &Copy) -> &Size {
+        let mut followers = self.setup.followers.iter();
+        let follower = followers.find(|row| row.account == copy.follower);
+        &follower.unwrap().size
     }
 
     /// Settles the oldest copy that waits.
@@ -262,7 +348,7 @@ impl World {
         let is_uncovered =
             copy.side == Sell && is_entry(&copy) && self.is_uncovered(&copy, &others);
         let found = match is_entry(&copy) {
-            true => cover_of(&self.book, &copy, &known(None), today),
+            true => cover_of(&self.book, &copy, self.size(&copy), &known(None), today),
             false => Cover::Enough,
         };
         if is_uncovered && self.is_one_coming(&copy) {
@@ -274,7 +360,7 @@ impl World {
         prop_assert!(found != Cover::OnItsWay);
         prop_assert!(found != Cover::Unknown);
         if is_entry(&copy) {
-            let half_known = cover_of(&self.book, &copy, &known(hidden), today);
+            let half_known = cover_of(&self.book, &copy, self.size(&copy), &known(hidden), today);
             prop_assert!(!is_uncovered || half_known != Cover::Enough, "{}", copy.id);
         }
         let tenths = if is_uncovered { 0 } else { tenths };

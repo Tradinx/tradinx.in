@@ -10,6 +10,7 @@
 
 mod behind;
 mod cause;
+mod cover;
 mod late;
 mod stop;
 #[cfg(test)]
@@ -31,6 +32,7 @@ pub use behind::{
 };
 use cause::cause_and_units;
 pub use cause::Cause;
+pub use cover::cover_missing;
 pub use late::{is_explained_now, late, own_units, units_left, Late};
 pub use stop::{of_a_start, of_a_stop, started};
 pub use texts::{gone_unseen, too_much, units_at, Sale, TooMany};

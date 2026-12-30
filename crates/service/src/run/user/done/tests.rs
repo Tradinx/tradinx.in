@@ -55,7 +55,7 @@ fn each_kind_is_done_or_says_why_not() {
     let asked = |part: Alert| asks(&saved(part), &Says::Gone).map(units_of);
     let of = |kind, units| asked(part(kind, units));
     use AlertKind::*;
-    for kind in [StillOpen, DailyLoss, LoginNeeded, FeedLost] {
+    for kind in [StillOpen, DailyLoss, LoginNeeded, FeedLost, CoverMissing] {
         assert_eq!(of(kind, None), Err(DoneError::ClosesItself), "{kind:?}");
     }
     assert_eq!(of(PositionChanged, None), Err(DoneError::AsksForTheLead));

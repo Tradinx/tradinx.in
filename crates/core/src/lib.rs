@@ -32,6 +32,7 @@ mod setup;
 mod step;
 mod still_held;
 mod types;
+mod uncovered;
 
 pub use average::on_average_changed;
 pub use book::{
@@ -44,7 +45,9 @@ pub use catch_up::{catch_up, CatchUp};
 pub use closes::{is_new_close, with_close_seen};
 pub use contract::{before_late, is_over, on_expired, with_expired, with_expiry, with_multiplier};
 pub use copy::{Copy, CopyKind, CopyState, ExitTry, Refused, StillOpen};
-pub use cover::{contracts_to_cover, cover_of, Contracts, Cover, MissedCover, OptionContract};
+pub use cover::{
+    contracts_to_cover, cover_of, is_same_series, Contracts, Cover, MissedCover, OptionContract,
+};
 pub use daily_loss::{resume, stop_for_loss};
 pub use doubt::{closable, on_exit_dropped, on_exit_failed, on_exit_unknown, owed_units, InDoubt};
 pub use entry::{
@@ -70,3 +73,4 @@ pub use setup::{validate, Follower, FollowerState, Halt, Setup, SetupError, Setu
 pub use step::{on_lead_order, Step};
 pub use still_held::StillHeld;
 pub use types::{AccountId, InstrumentId, OrderState, PositionKey, Product, Segment, Side};
+pub use uncovered::{contracts_of_sold, uncovered, InAccount, Uncovered};
