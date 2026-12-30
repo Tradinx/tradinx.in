@@ -26,10 +26,16 @@ pub struct SetupInput {
 pub struct FollowerInput {
     pub account: String,
     pub size: Size,
-    pub max_lots: u32,
-    pub daily_loss: Decimal,
-    pub max_delay_secs: u32,
-    pub max_gap_pct: Decimal,
+    /// None: no limit. It must be said, so that nobody loses a limit by leaving it out.
+    /// The same for the next three.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub max_lots: Option<u32>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub daily_loss: Option<Decimal>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub max_delay_secs: Option<u32>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub max_gap_pct: Option<Decimal>,
     pub segments: Vec<SegmentName>,
     pub products: Vec<ProductName>,
 }

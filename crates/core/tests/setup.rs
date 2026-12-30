@@ -37,7 +37,7 @@ fn starting_limits_match_the_design() {
     let f = Follower::with_starting_limits(acc("F1"), Size::FixedLots(1));
     assert_eq!(
         (f.max_lots, f.daily_loss, f.max_delay_secs, f.max_gap_pct),
-        (20, dec!(10000), 10, dec!(1))
+        (Some(20), Some(dec!(10000)), Some(10), Some(dec!(1)))
     );
     assert_eq!(
         f.segments,
@@ -134,7 +134,10 @@ fn zero_multiplier_and_zero_lots_are_refused() {
 
 #[test]
 fn gap_must_be_above_0_and_at_most_10() {
-    let check = |max_gap_pct| validate(&with_follower(|f| Follower { max_gap_pct, ..f }), &[]);
+    let check = |gap| {
+        let max_gap_pct = Some(gap);
+        validate(&with_follower(|f| Follower { max_gap_pct, ..f }), &[])
+    };
     assert_eq!(check(dec!(0)), Err(SetupError::BadLimit));
     assert_eq!(check(dec!(-1)), Err(SetupError::BadLimit));
     assert_eq!(check(dec!(10.01)), Err(SetupError::BadLimit));
@@ -142,20 +145,52 @@ fn gap_must_be_above_0_and_at_most_10() {
     assert_eq!(check(dec!(10)), Ok(()));
 }
 
+fn without_limits(follower: Follower) -> Follower {
+    Follower {
+        max_lots: None,
+        daily_loss: None,
+        max_delay_secs: None,
+        max_gap_pct: None,
+        ..follower
+    }
+}
+
+#[test]
+fn no_limit_at_all_is_allowed() {
+    assert_eq!(validate(&with_follower(without_limits), &[]), Ok(()));
+}
+
+/// Something that is gone from the store must not turn a limit off.
+#[test]
+fn a_saved_follower_must_say_that_it_has_no_limit() {
+    let follower = Follower::with_starting_limits(acc("F1"), Size::FixedLots(1));
+    let saved = serde_json::to_value(without_limits(follower)).unwrap();
+    let read = |saved: &serde_json::Value| serde_json::from_value::<Follower>(saved.clone());
+    assert_eq!(read(&saved).unwrap().max_lots, None);
+    for name in ["max_lots", "daily_loss", "max_delay_secs", "max_gap_pct"] {
+        let mut without = saved.clone();
+        without.as_object_mut().unwrap().remove(name).unwrap();
+        assert!(read(&without).is_err(), "{name}");
+    }
+}
+
 #[test]
 fn zero_limits_are_refused() {
     let broken = [
-        with_follower(|f| Follower { max_lots: 0, ..f }),
         with_follower(|f| Follower {
-            daily_loss: dec!(0),
+            max_lots: Some(0),
             ..f
         }),
         with_follower(|f| Follower {
-            daily_loss: dec!(-1),
+            daily_loss: Some(dec!(0)),
             ..f
         }),
         with_follower(|f| Follower {
-            max_delay_secs: 0,
+            daily_loss: Some(dec!(-1)),
+            ..f
+        }),
+        with_follower(|f| Follower {
+            max_delay_secs: Some(0),
             ..f
         }),
     ];

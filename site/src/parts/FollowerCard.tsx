@@ -27,7 +27,7 @@ export function FollowerCard({ setup, follower, onChanged }: CardProps) {
         <Stat label="Net P&L"><Pnl amount={follower.pnlToday} /></Stat>
         <Stat label="Open">{openSum(follower.open)}</Stat>
       </dl>
-      {follower.state === 'lossStop' && <p>The {wholeRupees(follower.dailyLoss)} daily loss stop was hit. Exits are still copied.</p>}
+      {follower.state === 'lossStop' && <p>The {follower.dailyLoss !== null && `${wholeRupees(follower.dailyLoss)} `}daily loss stop was hit. Exits are still copied.</p>}
       {needsLogin && <p><b>Broker login needed.</b> Until then nothing is copied here, exits included.</p>}
       {follower.leftOut !== null && <p>{follower.leftOut}</p>}
       {(setup.state === 'on' || setup.state === 'paused') && <FollowerButtons setup={setup} follower={follower} onChanged={onChanged} />}

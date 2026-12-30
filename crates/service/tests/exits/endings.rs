@@ -129,6 +129,18 @@ async fn nothing_is_sent_after_the_market_has_closed() {
     assert_eq!(room.desk.held("F1").await, 75);
 }
 
+#[tokio::test]
+async fn a_paper_account_is_exited_after_the_market_has_closed() {
+    let mut room = Room::holding("closed_paper", &["F1"], 75).await;
+    trades_options(&room);
+    room.desk.use_broker("F1", Some("paper"));
+    room.desk.jump(6 * 60 * 60).await;
+    room.restart();
+    let exit = room.sell("2", 75).await.remove(0);
+    assert_eq!(end(&exit), (CopyState::Copied, 75, 75));
+    assert_eq!(room.desk.held("F1").await, 0);
+}
+
 /// Between two tries. The repeats of a clear refusal end with the market.
 #[tokio::test]
 async fn no_try_follows_after_the_market_has_closed() {

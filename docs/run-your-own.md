@@ -151,6 +151,8 @@ Everything else about a follower can be left out. Then it has these values:
 | `segments` | A list of `"intraday_stocks"`, `"futures"`, `"options"` | all three |
 | `products` | A list of `"mis"`, `"carryforward"`, `"delivery"`, `"mtf"` | the first two |
 
+The four limits `max_lots`, `daily_loss`, `max_delay_secs` and `max_gap_pct` are optional. Write `null` for one that you do not want, for example `"max_lots": null`. Without `max_gap_pct`, entries go out at the market price.
+
 Give the file to TradinX:
 
 ```sh
@@ -191,7 +193,7 @@ Leave this running in a second terminal, and trade in the lead:
 docker compose exec tradinx tradinx copies --follow
 ```
 
-Each line is one order for one follower: when, which setup, which account, what, and what became of it. `copied` is good. `skipped` and `refused` come with the reason. Entries are only copied while the market is open, so in the evening each one is `skipped`. Ctrl-C ends the watching and nothing else. When TradinX itself is stopped, the watching ends too. Without `--follow` it shows the newest copies and ends.
+Each line is one order for one follower: when, which setup, which account, what, and what became of it. `copied` is good. `skipped` and `refused` come with the reason. Paper accounts get copies at any hour. An account with real money only gets them while its market is open, so in the evening each one is `skipped` there. Ctrl-C ends the watching and nothing else. When TradinX itself is stopped, the watching ends too. Without `--follow` it shows the newest copies and ends.
 
 ## 9. Alerts
 

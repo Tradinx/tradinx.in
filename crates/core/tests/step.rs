@@ -7,7 +7,7 @@ use rust_decimal_macros::dec;
 use tradinx_core::{
     holds_other_side, on_copy_ended, on_lead_order, Book, Copy, CopyKind, CopyState, Exiting,
     Follower, FollowerState, LeadOrder, OrderState, Part, Seen, SetupState, Share, Side, Size,
-    SkipReason, Step, Waiting,
+    SkipReason, Step, Waiting, AT_MARKET,
 };
 use Side::{Buy, Sell};
 
@@ -74,7 +74,7 @@ fn long(units: i64) -> Book {
 #[test]
 fn one_lead_buy_gives_one_entry_per_follower() {
     let wide = Follower {
-        max_gap_pct: dec!(2),
+        max_gap_pct: Some(dec!(2)),
         ..follower("G", Size::FixedLots(3))
     };
     let setup = setup(&[f(times(dec!(0.5))), wide]);
@@ -404,9 +404,26 @@ fn a_late_price_is_given_out_only_to_a_waiting_entry() {
 }
 
 #[test]
+fn without_a_price_limit_entries_go_out_at_the_market_price() {
+    let mut setup = one_to_one();
+    setup.followers[0].max_gap_pct = None;
+    let priced = order("A", Buy, 1);
+    let not_priced = LeadOrder {
+        average_price: None,
+        ..priced.clone()
+    };
+    for order in [priced, not_priced] {
+        let step = step(&lead_holds(0), &setup, &order);
+        assert_eq!(reasons(&step), [None]);
+        let limit = Some(AT_MARKET);
+        assert_eq!(step.copies[0].kind, CopyKind::Entry { limit });
+    }
+}
+
+#[test]
 fn a_limit_of_zero_is_skipped_as_no_price() {
     let mut setup = one_to_one();
-    setup.followers[0].max_gap_pct = dec!(100);
+    setup.followers[0].max_gap_pct = Some(dec!(100));
     let (book, sale, no_tick) = (lead_holds(0), order("A", Sell, 1), dec!(0));
     let at = conditions(&setup);
     let step = on_lead_order(&book, &setup, &sale, no_tick, OWN_APP, Seen::Live, &at);
@@ -441,7 +458,7 @@ fn a_reversal_waits_for_a_full_exit_from_an_earlier_step() {
 
 fn at_most(max_lots: u32) -> tradinx_core::Setup {
     setup(&[Follower {
-        max_lots,
+        max_lots: Some(max_lots),
         ..f(times(dec!(1)))
     }])
 }

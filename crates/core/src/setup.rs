@@ -48,11 +48,18 @@ pub struct Follower {
     pub size: Size,
     pub segments: BTreeSet<Segment>,
     pub products: BTreeSet<Product>,
-    pub max_lots: u32,
-    pub daily_loss: Decimal,
-    pub max_delay_secs: u32,
-    /// Percent of the price that the lead got. It is never less than one tick.
-    pub max_gap_pct: Decimal,
+    /// None: no limit. The same for the next three. A saved follower in which one is
+    /// missing cannot be read: that is not the same as no limit.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub max_lots: Option<u32>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub daily_loss: Option<Decimal>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub max_delay_secs: Option<u32>,
+    /// Percent of the price that the lead got. It is never less than one tick. Without
+    /// it, entries go out at the market price.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub max_gap_pct: Option<Decimal>,
     pub state: FollowerState,
 }
 
@@ -94,10 +101,10 @@ impl Follower {
             size,
             segments: BTreeSet::from([Segment::IntradayStocks, Segment::Futures, Segment::Options]),
             products: BTreeSet::from([Product::Mis, Product::Carryforward]),
-            max_lots: STARTING_MAX_LOTS,
-            daily_loss: Decimal::from(STARTING_DAILY_LOSS),
-            max_delay_secs: STARTING_MAX_DELAY_SECS,
-            max_gap_pct: Decimal::from(STARTING_MAX_GAP_PCT),
+            max_lots: Some(STARTING_MAX_LOTS),
+            daily_loss: Some(Decimal::from(STARTING_DAILY_LOSS)),
+            max_delay_secs: Some(STARTING_MAX_DELAY_SECS),
+            max_gap_pct: Some(Decimal::from(STARTING_MAX_GAP_PCT)),
             state: FollowerState::On,
         }
     }
@@ -209,12 +216,16 @@ fn check_follower(follower: &Follower) -> Result<(), SetupError> {
     if !is_size_valid {
         return Err(SetupError::BadSize);
     }
-    let is_gap_valid = follower.max_gap_pct > Decimal::ZERO
-        && follower.max_gap_pct <= Decimal::from(HIGHEST_GAP_PCT);
+    let highest = Decimal::from(HIGHEST_GAP_PCT);
+    let is_gap_valid = follower
+        .max_gap_pct
+        .is_none_or(|gap| gap > Decimal::ZERO && gap <= highest);
     if !is_gap_valid
-        || follower.max_lots == 0
-        || follower.daily_loss <= Decimal::ZERO
-        || follower.max_delay_secs == 0
+        || follower.max_lots == Some(0)
+        || follower
+            .daily_loss
+            .is_some_and(|loss| loss <= Decimal::ZERO)
+        || follower.max_delay_secs == Some(0)
     {
         return Err(SetupError::BadLimit);
     }

@@ -63,7 +63,7 @@ pub fn key(instrument: &str) -> PositionKey {
 pub fn setup(id: &str, lead: &str, followers: &[&str]) -> Setup {
     let follower = |name: &&str| Follower {
         // The next start gets the lease of a killed one only a while later.
-        max_delay_secs: 60,
+        max_delay_secs: Some(60),
         ..Follower::with_starting_limits(account(name), Size::Multiplier(dec!(1)))
     };
     Setup {

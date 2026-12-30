@@ -19,7 +19,7 @@ const ORDERS: usize = 100;
 
 fn setup(followers: usize) -> Setup {
     let follower = |i| Follower {
-        max_lots: 100_000,
+        max_lots: Some(100_000),
         ..Follower::with_starting_limits(
             AccountId(format!("account-{i:020}")),
             Size::Multiplier(Decimal::ONE),

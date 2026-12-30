@@ -27,7 +27,7 @@ async fn without_a_token(name: &str, followers: &[&str]) -> Desk {
 #[tokio::test]
 async fn an_entry_that_gets_too_old_during_a_refresh_is_not_sent() {
     let desk = without_a_token("slow_refresh", &["F1", "F2"]).await;
-    desk.change_setup(|setup| setup.followers[1].max_delay_secs = 60)
+    desk.change_setup(|setup| setup.followers[1].max_delay_secs = Some(60))
         .await;
     let copies = desk.buy(75).await;
     let gate = Gate::new();
@@ -94,9 +94,9 @@ async fn an_entry_that_gets_too_old_while_it_is_saved_is_not_sent() {
     let names = ["F1", "F2", "F3"];
     let desk = Desk::new("slow_save", &names).await;
     desk.change_setup(|setup| {
-        setup.followers[0].max_delay_secs = 5;
+        setup.followers[0].max_delay_secs = Some(5);
         for row in &mut setup.followers[1..] {
-            row.max_delay_secs = 60;
+            row.max_delay_secs = Some(60);
         }
     })
     .await;

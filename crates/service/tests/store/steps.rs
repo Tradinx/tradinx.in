@@ -306,7 +306,7 @@ async fn a_step_and_a_change_of_the_setup_at_the_same_moment_take_turns() {
     let mut setup = running();
     for round in 0..15_i64 {
         let mut changed = setup.clone();
-        changed.followers[0].max_lots = 100 + round as u32;
+        changed.followers[0].max_lots = Some(100 + round as u32);
         let step = step(&book, &format!("f{round}"), round);
         let (saved, change) = tokio::join!(
             db.store

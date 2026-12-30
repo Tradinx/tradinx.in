@@ -225,7 +225,7 @@ async fn started_again(house: &House, service: Service) -> Service {
 /// From now on Cirrus knows only what F1 holds now. The last trade there is long ago.
 async fn shows_the_old_position(house: &House) {
     house
-        .change_setup(|setup| setup.followers[0].max_delay_secs = 10)
+        .change_setup(|setup| setup.followers[0].max_delay_secs = Some(10))
         .await;
     house.pass_with_looks(120).await;
     house.fake().lag_positions("F1");
@@ -273,7 +273,7 @@ async fn an_entry_goes_when_the_positions_cannot_be_read() {
     house.looked_at().await;
     house.fake().lag_positions("F1");
     house
-        .change_setup(|setup| setup.followers[0].max_delay_secs = 60)
+        .change_setup(|setup| setup.followers[0].max_delay_secs = Some(60))
         .await;
     let code = "service_unavailable";
     house

@@ -143,7 +143,7 @@ async fn an_address_that_does_not_answer_is_tried_again() {
 #[tokio::test]
 async fn a_group_that_gets_smaller_before_a_repeat_is_sent_alone() {
     let desk = Desk::new("smaller_group", &["F1", "F2", "F3"]).await;
-    desk.change_setup(|setup| setup.followers[0].max_delay_secs = 1)
+    desk.change_setup(|setup| setup.followers[0].max_delay_secs = Some(1))
         .await;
     let copies = desk.buy(75).await;
     refuse(&desk, "rate_limited", 2);

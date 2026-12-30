@@ -15,7 +15,7 @@ const address = (): string => window.location.pathname + window.location.search
 export type Place = { path: string; query: URLSearchParams }
 
 export function usePlace(): Place {
-  const now = useSyncExternalStore(subscribe, address)
+  const now = useSyncExternalStore(subscribe, address, () => PATHS.home)
   return useMemo(() => {
     const [path = '/', query = ''] = now.split('?')
     return { path, query: new URLSearchParams(query) }

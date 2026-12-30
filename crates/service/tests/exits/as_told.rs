@@ -302,7 +302,7 @@ async fn what_was_told_stays_while_the_follower_still_gets_exits() {
         let before = room.text_of(kind).await;
         assert!(before.contains("by itself"), "{before}");
 
-        let change = |setup: &mut Setup| setup.followers[0].max_lots += 1;
+        let change = |setup: &mut Setup| setup.followers[0].max_lots = Some(99);
         room.desk.change_setup(change).await;
 
         assert_eq!(room.text_of(kind).await, before);

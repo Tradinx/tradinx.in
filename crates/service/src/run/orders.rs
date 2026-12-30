@@ -45,7 +45,7 @@ pub fn lead_order(order: &OrderData) -> Result<LeadOrder, OddOrder> {
         order_id: number.map(|number| lead_order_id(day(order.created_at), number)),
         key: PositionKey {
             instrument: order.instrument_token.clone(),
-            product: product(order.product)?,
+            product: product_of(order)?,
         },
         side: side(order.side)?,
         state: order.state,
@@ -74,6 +74,16 @@ pub(super) fn product(product: ProductCode) -> Result<Product, OddOrder> {
         ProductCode::Delivery => Ok(Product::Delivery),
         ProductCode::Mtf => Ok(Product::Mtf),
         ProductCode::Other => Err(OddOrder::Product),
+    }
+}
+
+/// For a stock, carrying it forward is a delivery, and that is how its position is
+/// listed.
+pub(super) fn product_of(order: &OrderData) -> Result<Product, OddOrder> {
+    let is_stock = segment(order.instrument_type.as_deref()) == Some(Segment::IntradayStocks);
+    match product(order.product)? {
+        Product::Carryforward if is_stock => Ok(Product::Delivery),
+        product => Ok(product),
     }
 }
 

@@ -73,7 +73,7 @@ async fn a_follower_that_still_holds_the_other_side_is_left_out() {
 async fn an_entry_above_the_maximum_is_left_out() {
     let desk = Desk::new("maximum", &["F1", "F2"]).await;
     let copies = desk.buy(150).await;
-    desk.change_setup(|setup| setup.followers[0].max_lots = 1)
+    desk.change_setup(|setup| setup.followers[0].max_lots = Some(1))
         .await;
     let sent = desk.send(&copies).await;
     assert_only_the_second_is_sent(&desk, SkipReason::MaxLots, sent).await;
@@ -83,7 +83,7 @@ async fn an_entry_above_the_maximum_is_left_out() {
 #[tokio::test]
 async fn an_entry_that_is_too_late_is_left_out() {
     let desk = Desk::new("too_late", &["F1", "F2"]).await;
-    desk.change_setup(|setup| setup.followers[1].max_delay_secs = 11)
+    desk.change_setup(|setup| setup.followers[1].max_delay_secs = Some(11))
         .await;
     let copies = desk.buy(75).await;
     desk.world.time.pass(11);

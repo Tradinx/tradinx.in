@@ -228,6 +228,10 @@ fn login_answers() -> [Sample; 2] {
 /// What we send, as the client writes it.
 pub fn requests() -> Vec<Sample> {
     let entry = crate::common::entry("F1", 75, dec!(103.35));
+    let at_market = tradinx_cirrus::EntryOrder {
+        price: None,
+        ..entry.clone()
+    };
     let exit = crate::common::exit("F1", 75);
     let body = |schema, text: String| {
         let value = serde_json::from_str::<Value>(&text).expect("body");
@@ -236,7 +240,7 @@ pub fn requests() -> Vec<Sample> {
     vec![
         body(
             "PlaceOrdersRequest",
-            place_body(&[entry]).expect("place body"),
+            place_body(&[entry, at_market]).expect("place body"),
         ),
         body("ExitRequest", exit_body(&exit).expect("exit body")),
         body("StreamAuth", auth_message(&Secret::new("x"))),
@@ -323,7 +327,7 @@ pub fn enum_values() -> Vec<(&'static str, Vec<Value>)> {
             values([P::Mis, P::Carryforward, P::Delivery, P::Mtf]),
         ),
         ("OrderState", order_states()),
-        ("OrderType", values(["LIMIT"])),
+        ("OrderType", values(["LIMIT", "MARKET"])),
         ("EventType", values([HOLIDAY, SPECIAL_SESSION])),
         ("SnapshotKind", values([ORDERS, POSITIONS])),
         ("PortfolioKind", values([POSITIONS])),

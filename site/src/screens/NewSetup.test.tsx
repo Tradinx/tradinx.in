@@ -125,9 +125,21 @@ test('wrong limits do not go on', async () => {
   const { user } = openPage('/new-setup')
   await toSizes(user)
   await press(user, 'Continue')
-  await user.clear(await screen.findByRole('textbox', { name: /Daily loss stop/ }))
-  await screen.findByText('A number above 0')
+  const loss = await screen.findByRole('textbox', { name: /Daily loss stop/ })
+  await user.clear(loss)
+  await user.type(loss, '0')
+  await screen.findByText('A number above 0, or empty')
   expect(await isDisabled('Continue')).toBe(true)
+})
+
+test('a setup can go without any limit', async () => {
+  const { user } = openPage('/new-setup')
+  await toSizes(user)
+  await press(user, 'Continue')
+  await screen.findByText('All limits are optional.')
+  for (const field of screen.getAllByRole('textbox', { name: /optional/ })) await user.clear(field)
+  await press(user, 'Continue')
+  await screen.findByText('No limits')
 })
 
 test('practice trades that become real ones are named', async () => {

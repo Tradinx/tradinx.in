@@ -9,7 +9,7 @@ use super::super::entries::answer::merged;
 use super::super::entries::matching::{
     filled_of, is_over, newest_rows, open_order, price_of, OpenOrder,
 };
-use super::super::orders::product;
+use super::super::orders::product_of;
 use super::answer::{then, Then};
 use crate::india;
 
@@ -115,7 +115,7 @@ pub fn is_of(copy: &Copy, row: &OrderData) -> bool {
 pub fn is_same_order(copy: &Copy, row: &OrderData) -> bool {
     row.account == copy.follower
         && row.instrument_token == copy.key.instrument
-        && product(row.product).ok() == Some(copy.key.product)
+        && product_of(row).ok() == Some(copy.key.product)
         && is_side(copy, row)
 }
 

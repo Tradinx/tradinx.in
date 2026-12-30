@@ -32,6 +32,20 @@ async fn an_entry_waits_for_the_price_of_the_lead() {
     assert_eq!(desk.orders_of("F1")[0].price, LIMIT);
 }
 
+/// Cirrus takes a limit of 0 as an order at the market price.
+#[tokio::test]
+async fn without_a_price_limit_an_entry_does_not_wait_for_the_price() {
+    let desk = Desk::new("any_price", &["F1"]).await;
+    desk.change_setup(|setup| setup.followers[0].max_gap_pct = None)
+        .await;
+    let copies = desk.step(&without_a_price()).await.copies;
+    let sent = desk.send(&copies).await;
+    assert_eq!(states(&sent), [CopyState::Sent], "{:?}", sent[0].message);
+    assert_eq!(desk.orders_of("F1")[0].price, PRICE);
+    let body = &desk.requests()[0].body;
+    assert!(body.contains(r#""order_type":"MARKET""#), "{body}");
+}
+
 /// The service stopped after the price was saved and before the entry had it.
 #[tokio::test]
 async fn after_a_restart_the_price_comes_from_the_book() {

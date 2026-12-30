@@ -10,7 +10,7 @@ use crate::types::AccountId;
 
 impl Follower {
     pub(crate) fn has_lost_its_limit(&self, day_pnl: Decimal) -> bool {
-        day_pnl <= -self.daily_loss
+        self.daily_loss.is_some_and(|loss| day_pnl <= -loss)
     }
 
     fn with_state(&self, state: FollowerState) -> Follower {

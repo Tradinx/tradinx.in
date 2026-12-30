@@ -420,7 +420,7 @@ fn units_left_over_are_exited_when_a_flat_lead_opens_again() {
 #[test]
 fn units_left_over_do_not_count_against_the_maximum() {
     let mut setup = one_to_one();
-    setup.followers[0].max_lots = 3;
+    setup.followers[0].max_lots = Some(3);
     let fits = step(&left_long(), &setup, &done("C", Buy, 5));
     let reasons: Vec<_> = fits.copies.iter().map(|copy| copy.reason).collect();
     assert_eq!(reasons, [None, None]);
@@ -453,17 +453,17 @@ fn a_first_open_gives_no_exit() {
 #[test]
 fn an_entry_is_dropped_when_the_exit_before_it_made_no_room() {
     let mut setup = one_to_one();
-    setup.followers[0].max_lots = 3;
+    setup.followers[0].max_lots = Some(3);
     let step = step(&left_long(), &setup, &done("C", Buy, 5));
     let [exit, entry] = &step.copies[..] else {
         panic!("{:?}", step.copies);
     };
     let (gone, _, _) = settle_part(&step.book, exit, 10);
-    assert!(is_within_maximum(&gone, entry, 3));
+    assert!(is_within_maximum(&gone, entry, Some(3)));
     // Refused again: 3 held and 3 more would be 6.
     let (stays, _, _) = settle_part(&step.book, exit, 0);
-    assert!(!is_within_maximum(&stays, entry, 3));
-    assert!(is_within_maximum(&stays, entry, 6));
+    assert!(!is_within_maximum(&stays, entry, Some(3)));
+    assert!(is_within_maximum(&stays, entry, Some(6)));
 }
 
 #[test]
@@ -472,16 +472,22 @@ fn only_earlier_entries_count_just_before_sending() {
     let second = step(&first.book, &one_to_one(), &done("B", Buy, 2));
     let fits = |copy, most| is_within_maximum(&second.book, copy, most);
     assert_eq!(
-        (fits(&first.copies[0], 3), fits(&first.copies[0], 2)),
+        (
+            fits(&first.copies[0], Some(3)),
+            fits(&first.copies[0], Some(2))
+        ),
         (true, false)
     );
     assert_eq!(
-        (fits(&second.copies[0], 5), fits(&second.copies[0], 4)),
+        (
+            fits(&second.copies[0], Some(5)),
+            fits(&second.copies[0], Some(4))
+        ),
         (true, false)
     );
     let other = Copy {
         follower: account("G"),
         ..second.copies[0].clone()
     };
-    assert!(fits(&other, 2));
+    assert!(fits(&other, Some(2)));
 }

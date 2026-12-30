@@ -156,7 +156,12 @@ const sizeWords = ({ size }: FollowerDraft): string => (size.by === 'fixedLots' 
 const names = <T,>(all: [T, string][], chosen: T[]): string => all.filter(([item]) => chosen.includes(item)).map(([, text]) => text).join(', ')
 const kindWords = (rules: Rules): string => `${names(SEGMENTS, rules.segments)}. ${names(PRODUCTS, rules.products)}.`
 const limitWords = (rules: Rules): string =>
-  `${lotsText(rules.maxLots)} open, ${wholeRupees(rules.dailyLoss)} daily loss, ${rules.maxDelaySecs} seconds late, ${rules.maxGapPct}% price move`
+  [
+    rules.maxLots && `${lotsText(rules.maxLots)} open`,
+    rules.dailyLoss && `${wholeRupees(rules.dailyLoss)} daily loss`,
+    rules.maxDelaySecs && `${rules.maxDelaySecs} seconds late`,
+    rules.maxGapPct && `${rules.maxGapPct}% price move`,
+  ].filter(Boolean).join(', ') || 'No limits'
 
 export function MoneyNotice({ draft, accounts }: Pick<StepProps, 'draft' | 'accounts'>) {
   const isPaper = (id: string | null) => accounts.find((row) => row.id === id)?.isPaper === true

@@ -32,7 +32,7 @@ async fn a_save_that_fails_makes_nobody_forget_a_loss() {
     turn_on_again(&house, &service).await;
     let mut next = setup("S2", "L2", &["F2"]);
     limited(&mut next);
-    next.followers[0].daily_loss = dec!(400);
+    next.followers[0].daily_loss = Some(dec!(400));
     house.add(&next).await;
     house.turn_on(&service, "S2").await;
     house.lead_of("L1", OTHER, Side::Buy, 75);

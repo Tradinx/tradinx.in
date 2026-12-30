@@ -6,8 +6,6 @@ import { Loading } from './basics.tsx'
 
 type AnyLive = Live<unknown>
 
-/** Later than this, the values are named as old, also while an answer may still come. */
-const OLD_MS = 20_000
 const TICK_MS = 1000
 
 const NO_ANSWER = 'TradinX does not answer.'
@@ -23,10 +21,10 @@ export const LoadFailed = ({ live }: { live: AnyLive }) => (
   </div>
 )
 
-/** Says how old the values of the page are when no new ones come. */
+/** Says how old the values of the page are when no new ones come. How old they are alone says nothing: some are seldom asked for. */
 export function OldValues({ lives }: { lives: AnyLive[] }) {
   const now = useNow(TICK_MS)
-  const old = lives.filter((live) => live.at !== null && (live.failure !== null || now - live.at > OLD_MS))
+  const old = lives.filter((live) => live.at !== null && live.failure !== null)
   if (old.length === 0) return null
   const at = Math.min(...old.map((live) => live.at ?? now))
   const answered = old.find((live) => live.failure?.isAnswered)?.failure

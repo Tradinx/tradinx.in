@@ -48,6 +48,9 @@ async fn the_accounts_say_whether_they_could_follow() {
     let mut house = House::new("ctl_accounts", &["F1"]).await;
     house.paper_only = true;
     let ready = FakeAccount::ready;
+    for account in ["L1", "F1"] {
+        house.change_account(account, |row| row.broker = Some("paper".into()));
+    }
     for account in [
         FakeAccount {
             broker: Some("zerodha".into()),
@@ -58,10 +61,14 @@ async fn the_accounts_say_whether_they_could_follow() {
             ..ready("R2")
         },
         FakeAccount {
+            broker: Some("paper".into()),
             status: "login_required",
             ..ready("P1")
         },
-        ready("P2"),
+        FakeAccount {
+            broker: Some("paper".into()),
+            ..ready("P2")
+        },
     ] {
         house.fake().add_account(USER, account);
     }
@@ -129,7 +136,7 @@ async fn a_setup_file_is_created_changed_and_refused_with_the_field() {
     assert_eq!(used.field.as_deref(), Some("followers[0].account"));
     let saved = house.store().setup(USER, "S2").await.unwrap().unwrap();
     assert_eq!(saved.state, SetupState::Off);
-    assert_eq!(saved.followers[0].max_lots, 6);
+    assert_eq!(saved.followers[0].max_lots, Some(6));
 }
 
 #[tokio::test]
@@ -227,6 +234,7 @@ async fn a_follower_that_gets_no_entries_is_shown() {
     for paper_only in [true, false] {
         let mut house = House::new(&format!("ctl_left_{paper_only}"), &["F1"]).await;
         house.paper_only = paper_only;
+        house.change_account("F1", |row| row.broker = Some("paper".into()));
         let service = house.start().await;
         in_charge(&service).await;
         let office = Office::open(&house, &service);

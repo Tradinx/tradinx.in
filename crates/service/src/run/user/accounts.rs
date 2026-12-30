@@ -10,7 +10,7 @@ use tradinx_core::{AccountId, Seen, SetupState};
 
 use super::super::entries::take_orders;
 use super::super::login::with_login;
-use super::super::paper::is_paper;
+use super::super::paper::{is_paper, read_accounts};
 use super::rows::oldest_first;
 use super::state::{Report, UserLoop};
 use super::texts;
@@ -85,9 +85,7 @@ impl UserLoop {
         (self.looked_at_accounts, self.is_looking_at_accounts) = (Some(now), true);
         let ctx = self.ctx.clone();
         self.aside(Report::Accounts(None), async move {
-            let cirrus = &ctx.cirrus;
-            let read = with_login(&ctx, |token| async move { cirrus.accounts(&token).await });
-            let views = read.await.inspect_err(|error| {
+            let views = read_accounts(&ctx).await.inspect_err(|error| {
                 tracing::warn!(%error, "the accounts were not read");
             });
             Report::Accounts(views.ok())

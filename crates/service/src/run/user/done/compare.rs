@@ -7,7 +7,7 @@ use tradinx_cirrus::OrderData;
 use tradinx_core::{AccountId, Book, PositionKey};
 
 use super::super::super::exits::{behind, new_net};
-use super::super::super::orders::product;
+use super::super::super::orders::product_of;
 use super::super::super::Ctx;
 use super::super::numbers::Unfit;
 use super::super::state::UserLoop;
@@ -52,7 +52,7 @@ pub fn position_of<'a>(
 /// More fills since a position was read mean that it is an old one.
 pub fn filled(ctx: &Ctx, account: &AccountId, key: &PositionKey) -> i64 {
     let is_own = |row: &OrderData| {
-        row.instrument_token == key.instrument && product(row.product).ok() == Some(key.product)
+        row.instrument_token == key.instrument && product_of(row).ok() == Some(key.product)
     };
     let orders = ctx.known.orders(account).into_iter();
     orders.filter(is_own).map(|row| row.filled_qty).sum()

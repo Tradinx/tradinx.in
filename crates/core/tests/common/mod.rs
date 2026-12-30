@@ -65,7 +65,7 @@ pub fn times(multiplier: Decimal) -> Size {
 
 pub fn follower(name: &str, size: Size) -> Follower {
     Follower {
-        max_lots: 1_000,
+        max_lots: Some(1_000),
         ..Follower::with_starting_limits(account(name), size)
     }
 }

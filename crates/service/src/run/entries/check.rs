@@ -30,6 +30,8 @@ pub struct Checked {
     market: Option<Market>,
     /// Of days that are not like others.
     days: Known,
+    /// It trades at any hour.
+    is_paper: bool,
     /// The lead does not hold what its orders say.
     is_unclear: bool,
     /// Those that say whether it is a sold option without its cover.
@@ -71,6 +73,7 @@ impl Checked {
             book,
             market: market.cloned(),
             days: known(ctx),
+            is_paper: ctx.papers.is_listed(&copy.follower),
             is_unclear: ctx.unclear.has(&copy.setup_id, &copy.key.instrument),
             contracts,
         })
@@ -100,9 +103,9 @@ impl Checked {
             instrument: Some(&self.copy.key.instrument),
             market: self.market.as_ref(),
         };
-        match is_told_later || is_open(of, Purpose::Entry, at, &self.days) {
+        match is_told_later || self.is_paper || is_open(of, Purpose::Entry, at, &self.days) {
             true => Ok(()),
-            // Cirrus could keep the order for the next day.
+            // The broker could keep the order for the next day.
             false => Err(SkipReason::MarketClosed),
         }
     }

@@ -43,7 +43,7 @@ async fn a_setup_is_made_changed_and_kept_with_its_name() {
     // A command changes it and knows no name.
     let saved = house.store().setup(USER, &id).await.unwrap().unwrap();
     let mut other = saved.clone();
-    other.followers[0].max_lots = 7;
+    other.followers[0].max_lots = Some(7);
     service.runner.apply(USER, &other).await.unwrap();
     let path = format!("/v1/setups/{id}");
     let shown = site.get(&path).await.done();
@@ -79,6 +79,28 @@ async fn a_setup_from_before_there_were_names_is_shown_with_its_id() {
     rows.update_many(doc! {}, no_name).await.unwrap();
     assert_eq!(site.setup("S1").await["name"], "S1");
     assert_eq!(site.get("/v1/setups").await.done()[0]["name"], "S1");
+}
+
+#[tokio::test]
+async fn every_limit_can_be_left_open_but_none_can_be_forgotten() {
+    let (house, _service, site) = off("api_no_limits", &["F1"]).await;
+    let (lead, follower) = linked(&house, &site).await;
+    let names = ["maxLots", "dailyLoss", "maxDelaySecs", "maxGapPct"];
+    let mut wanted = input("Mine", &lead, &[&follower]);
+    for name in names {
+        let mut without = wanted.clone();
+        let row = without["followers"][0].as_object_mut().unwrap();
+        row.remove(name).unwrap();
+        let answer = site.ask("POST", "/v1/setups", Some(without)).await;
+        assert_eq!(answer.status, 400, "{name}");
+        wanted["followers"][0][name] = Value::Null;
+    }
+    let answer = site.ask("POST", "/v1/setups", Some(wanted)).await;
+    let id = answer.done()["id"].as_str().unwrap().to_string();
+    let setup = site.setup(&id).await;
+    for name in names {
+        assert_eq!(setup["followers"][0][name], Value::Null, "{name}");
+    }
 }
 
 #[tokio::test]
@@ -214,7 +236,7 @@ async fn a_change_of_an_older_version_changes_nothing() {
     let old = site.change_on("S1", &wanted("B", 9), first).await;
     assert_eq!((old.status, old.reason().as_str()), (409, "changed"));
     assert_eq!(site.setup("S1").await["name"], "A");
-    assert_eq!(house.setup().await.followers[0].max_lots, 3);
+    assert_eq!(house.setup().await.followers[0].max_lots, Some(3));
 
     // Only the name is a change too.
     let renamed = site.change_on("S1", &wanted("C", 3), second.clone()).await;
@@ -226,7 +248,7 @@ async fn a_change_of_an_older_version_changes_nothing() {
         .await;
     assert_eq!(site.setup("S1").await["version"], third);
     let mut other = house.setup().await;
-    other.followers[0].max_lots = 7;
+    other.followers[0].max_lots = Some(7);
     service.runner.apply(USER, &other).await.unwrap();
     let old = site.change_on("S1", &wanted("D", 5), third).await;
     assert_eq!((old.status, old.reason().as_str()), (409, "changed"));
@@ -289,7 +311,7 @@ async fn a_follower_that_is_paused_or_stopped_stays_so_when_limits_change() {
     let changed = site.change("S1", &wanted).await.done();
     assert_eq!(shown(&changed), states);
     let saved = house.setup().await.followers;
-    assert!(saved.iter().all(|row| row.max_lots == 3));
+    assert!(saved.iter().all(|row| row.max_lots == Some(3)));
     assert_eq!(saved[1].state, FollowerState::Stopped);
     assert_eq!(saved[2].state, FollowerState::Paused { until });
 }

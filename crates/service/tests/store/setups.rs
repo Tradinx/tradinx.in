@@ -153,7 +153,7 @@ async fn a_form_from_an_old_view_changes_nothing() {
     let stop = db.store.change_setup(USER, &seen, &stopped).await;
     assert_eq!(stop, Ok(()));
     let mut form = seen.clone();
-    form.followers[0].max_lots = 7;
+    form.followers[0].max_lots = Some(7);
 
     let changed = db.store.change_setup(USER, &seen, &form).await;
     let deleted = db.delete_setup(USER, &seen, true).await;
@@ -174,7 +174,7 @@ async fn every_save_of_a_setup_gives_it_another_version() {
     assert_eq!(read().await, None);
     let first = setup("S1", "L", &["F"]);
     let mut changed = first.clone();
-    changed.followers[0].max_lots = 7;
+    changed.followers[0].max_lots = Some(7);
     db.store.create_setup(USER, &first).await.unwrap();
     let (saved, created) = read().await.unwrap();
     assert_eq!(
@@ -216,7 +216,7 @@ async fn two_changes_from_the_same_view_never_both_win() {
     for round in 1..=10 {
         let with_lots = |lots| {
             let mut changed = seen.clone();
-            changed.followers[0].max_lots = lots;
+            changed.followers[0].max_lots = Some(lots);
             changed
         };
         let (one, two) = (with_lots(100 + round), with_lots(200 + round));

@@ -21,7 +21,7 @@ fn tomorrow() -> NaiveDate {
 /// F and G, that stop at a loss of 1000.
 fn two(state: FollowerState) -> Setup {
     let one = |name| Follower {
-        daily_loss: dec!(1000),
+        daily_loss: Some(dec!(1000)),
         state: state.clone(),
         ..follower(name, times(dec!(1)))
     };

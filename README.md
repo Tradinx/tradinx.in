@@ -1,8 +1,31 @@
+<p align="center"><img src="site/public/icon.svg" width="96" height="96" alt="TradinX logo"></p>
+
 # TradinX
 
-TradinX copies trades between one person's own broker accounts, using a broker's public API.
+**Free, open source copy trading for your own broker accounts.** Trade in one account, and TradinX places the same trade in all your others.
 
-TradinX is new software. When you copy to real accounts, begin with one lot and one follower, and look at the first orders yourself in your broker's app.
+Use it at **[tradinx.in](https://tradinx.in)**, or [run your own](docs/run-your-own.md).
+
+![TradinX: trade in one account, copy it to the rest](site/public/share.png)
+
+## What it does
+
+- **Copies fills, not clicks.** You trade where you always do, also in your broker's own app. When the order of your lead account fills, the followers get theirs.
+- **A size for each account.** The same lots, half, double or a fixed number.
+- **Copies exits too.** When the lead closes, each follower closes its share of that same trade, and never more than was copied.
+- **Limits when you want them.** Max lots, a daily loss, a longest delay and a price gap. All of them are optional.
+- **Paper accounts.** Try everything without money.
+
+It works with the broker accounts that you have linked in Cirrus, such as Zerodha, Dhan, Upstox, Fyers, Angel One and Kotak Neo, through the public Cirrus API. You log in with Cirrus, and TradinX never sees a broker password.
+
+TradinX is free, with no paid plan. Live broker accounts need Cirrus's normal account fee, and paper accounts do not.
+
+TradinX is new software, and trading can lose money. When you copy to real accounts, begin with one lot and one follower, and look at the first orders yourself in your broker's app.
+
+## What it does not do yet
+
+- Stocks that are held overnight are not copied. Intraday stocks, futures and options are, also those on commodities.
+- An account with real money gets its copies only while its exchange is open. Paper accounts get them at any hour.
 
 ## Run it
 
@@ -31,6 +54,6 @@ The pages are in `site/`, with their own tests. See [site/README.md](site/README
 
 ## Licence
 
-The code is under the GNU AGPL, version 3. See [LICENSE](LICENSE).
+TradinX is free and open source software. The code is under the GNU AGPL, version 3. See [LICENSE](LICENSE).
 
 The TradinX name and logo are not part of the licence.

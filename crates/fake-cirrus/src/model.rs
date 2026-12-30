@@ -23,11 +23,11 @@ pub struct FakeAccount {
 }
 
 impl FakeAccount {
-    /// A paper account that can trade and lead.
+    /// An account with real money that can trade and lead.
     pub fn ready(id: &str) -> Self {
         FakeAccount {
             id: id.into(),
-            broker: Some("paper".into()),
+            broker: Some("some-broker".into()),
             broker_name: None,
             second_broker: None,
             supported: true,

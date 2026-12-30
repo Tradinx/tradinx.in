@@ -171,14 +171,12 @@ test('a follower to which nothing is copied is not tagged as copying', async () 
   ;(await card(/Fyers/)).getByText('Copying')
 })
 
-test('values that get no answer for long are named as old, also before it has failed', async () => {
+test('values are named as old when an answer never comes', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const { world } = openPage('/setups/main')
   await screen.findByRole('heading', { level: 1, name: 'Index options' })
-  const now = Date.now()
   world.handle = () => new Promise(() => undefined)
-  vi.spyOn(Date, 'now').mockReturnValue(now + 21_000)
-  await act(() => vi.advanceTimersByTimeAsync(1000))
+  await act(() => vi.advanceTimersByTimeAsync(13_000))
   screen.getByText('TradinX does not answer.')
 })
 

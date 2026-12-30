@@ -18,6 +18,7 @@ With `npm run dev`, `/fake?scene=problems` changes what the made-up API answers.
 | Name | What |
 |---|---|
 | `VITE_API_URL` | Where the API is. Empty: on the same host as the site. The build adds it to the `Content-Security-Policy` in `dist/_headers`. |
+| `VITE_SITE_URL` | The address of a public site, such as `https://example.com`. With it, search engines can read the front page: `index.html` has its text, `app.html` is for all other pages, and `robots.txt`, `sitemap.xml` and `_redirects` are added. |
 | `VITE_LEGAL_COMPANY` | Who runs this site, for the pages `/terms` and `/privacy`. |
 | `VITE_LEGAL_CONTACT` | Where questions about them go, such as an email address. |
 | `VITE_LEGAL_COURTS` | The city of the courts. |
@@ -32,7 +33,7 @@ The service serves the site itself when `TRADINX_SITE_DIR` names `dist/`, and th
 Another host needs this:
 
 - **Headers.** It sends those in `dist/_headers`. Some hosts read that file themselves.
-- **Addresses.** It answers with `index.html` for each path that is not a file, such as `/setups/1`. For a file in `/assets/` that is not there, it answers 404.
+- **Addresses.** It answers with `index.html`, or `app.html` when there is one, for each path that is not a file, such as `/setups/1`. Some hosts read that from `dist/_redirects`. For a file in `/assets/` that is not there, it answers 404.
 - **One address.** The API lets in only the address in `TRADINX_SITE_URL`, letter by letter. So the host redirects `http://` and `www.` to that one `https://` address, with status 301 and the same path. Opened at another address, the page loads but gets no answers.
 - **The API.** The site is built with it: `VITE_API_URL=https://api.example.com npm run build`. Without that, the site asks its own host.
 - **The service.** On its server, `TRADINX_SITE_DIR=` (empty) makes it serve the API only. `TRADINX_SITE_URL` is the address of the site and `TRADINX_PUBLIC_URL` that of the API. Both must be under the same domain, such as `example.com` and `api.example.com`, or the browser does not send the login.

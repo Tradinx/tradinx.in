@@ -15,7 +15,7 @@ use tradinx_core::{broker_time, AccountId, InstrumentId, PositionKey, Side};
 use super::before_exit::{BeforeExit, LONGEST_LAG};
 use super::entries::joined;
 use super::ids::PREFIX;
-use super::orders::{product, side as side_of};
+use super::orders::{product, product_of, side as side_of};
 use super::others::Others;
 use crate::india;
 
@@ -428,7 +428,7 @@ fn is_own(row: &OrderData, own_app: &str) -> bool {
 }
 
 pub(super) fn is_about(row: &OrderData, key: &PositionKey) -> bool {
-    row.instrument_token == key.instrument && product(row.product).ok() == Some(key.product)
+    row.instrument_token == key.instrument && product_of(row).ok() == Some(key.product)
 }
 
 pub(super) fn with_row(mut rows: Rows, row: &OrderData) -> Rows {

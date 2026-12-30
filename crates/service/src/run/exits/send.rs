@@ -18,6 +18,7 @@ use super::super::hours::Purpose;
 use super::super::known::has_passed;
 use super::super::login::Login;
 use super::super::market::market_of;
+use super::super::paper::ask_after_closing;
 use super::super::Ctx;
 use super::answer::{then, Answer, Asked, Refusal, Then};
 use super::ask::Request;
@@ -124,8 +125,16 @@ impl Sending<'_> {
         {
             return Ok(Round::End(Ending::failed(ASKED_LONG_AGO.into())));
         }
-        let market = market_of(ctx, &copy.key.instrument).await;
-        if !is_open(ctx, &copy.key.instrument, market.as_ref(), Purpose::Exit) {
+        let instrument = &copy.key.instrument;
+        let market = market_of(ctx, instrument).await;
+        ask_after_closing(ctx, instrument, market.as_ref(), Purpose::Exit).await;
+        if !is_open(
+            ctx,
+            &copy.follower,
+            &copy.key.instrument,
+            market.as_ref(),
+            Purpose::Exit,
+        ) {
             return Ok(Round::End(Ending::failed(Refusal::closed().text)));
         }
         // The user can have closed some in between, and then ask for the exit too.

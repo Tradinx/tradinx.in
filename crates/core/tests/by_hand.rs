@@ -138,7 +138,7 @@ fn an_entry_of_the_other_side_is_refused() {
 #[test]
 fn they_count_for_the_maximum() {
     let setup = setup(&[Follower {
-        max_lots: 12,
+        max_lots: Some(12),
         ..follower("F", times(dec!(1)))
     }]);
     let book = taken(&both_hold(), 0);
@@ -147,14 +147,14 @@ fn they_count_for_the_maximum() {
 
     assert_eq!(entry(2).state, CopyState::Pending);
     assert_eq!(entry(3).reason, Some(SkipReason::MaxLots));
-    assert!(is_within_maximum(&book, &entry(2), 12));
-    assert!(!is_within_maximum(&book, &entry(2), 11));
+    assert!(is_within_maximum(&book, &entry(2), Some(12)));
+    assert!(!is_within_maximum(&book, &entry(2), Some(11)));
 }
 
 #[test]
 fn each_account_has_its_own_maximum() {
     let limited = |name: &str| Follower {
-        max_lots: 12,
+        max_lots: Some(12),
         ..follower(name, times(dec!(1)))
     };
     let bought = [ended(order("A", Buy, 10))];

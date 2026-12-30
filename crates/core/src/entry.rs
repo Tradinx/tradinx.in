@@ -99,6 +99,21 @@ pub fn entry_lots(size: &Size, opened_lots_so_far: Decimal, planned: u32) -> u32
     }
 }
 
+/// The limit of an entry that may fill at any price. Cirrus reads a limit of 0 as an
+/// order at the market price.
+pub const AT_MARKET: Decimal = Decimal::ZERO;
+
+/// The worst price the entry may fill at, or `AT_MARKET` without a `gap_pct`. None when
+/// there is no such price, which the caller shows as `NoPrice`.
+pub fn entry_limit(
+    side: Side,
+    fill: Decimal,
+    gap_pct: Option<Decimal>,
+    tick: Decimal,
+) -> Option<Decimal> {
+    gap_pct.map_or(Some(AT_MARKET), |gap| limit_price(side, fill, gap, tick))
+}
+
 /// The worst price the entry may fill at: `gap_pct` percent from the lead's
 /// fill, or one tick where that is more, rounded to a tick inside that gap.
 /// Without the tick a cheap option could only be had at the lead's own price. A
@@ -189,13 +204,17 @@ fn check_allowed(
 }
 
 /// Whether the lead's fill is still recent enough for the follower. A fill with
-/// no known time counts as too old. Checked again just before an entry is sent.
+/// no known time counts as too old, unless there is no limit. Checked again just before
+/// an entry is sent.
 pub fn check_delay(
     follower: &Follower,
     filled_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Result<(), SkipReason> {
-    let longest = TimeDelta::seconds(i64::from(follower.max_delay_secs));
+    let Some(longest) = follower.max_delay_secs else {
+        return Ok(());
+    };
+    let longest = TimeDelta::seconds(i64::from(longest));
     match filled_at {
         Some(at) if now.signed_duration_since(at) <= longest => Ok(()),
         _ => Err(SkipReason::TooLate),
@@ -208,8 +227,16 @@ fn check_limits(
     open_lots: u32,
     conditions: &Conditions,
 ) -> Result<(), SkipReason> {
-    if u64::from(open_lots) + u64::from(lots) > u64::from(follower.max_lots) {
+    let wanted = u64::from(open_lots) + u64::from(lots);
+    if follower
+        .max_lots
+        .is_some_and(|most| wanted > u64::from(most))
+    {
         return Err(SkipReason::MaxLots);
+    }
+    // What it has lost does not matter without a limit.
+    if follower.daily_loss.is_none() {
+        return Ok(());
     }
     if conditions.day_unreadable.contains(&follower.account) {
         return Err(SkipReason::DayUnreadable);

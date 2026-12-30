@@ -1,6 +1,6 @@
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { dialog, openPage, press } from '../testing/page.tsx'
 import { asked } from '../testing/world.ts'
 
@@ -21,11 +21,31 @@ test('accounts that do not load do not look like none', async () => {
   expect(screen.queryByText('No broker accounts yet')).toBeNull()
 })
 
+test('accounts that are seldom asked for are not named as old', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  openPage('/settings')
+  await screen.findByText('Fyers')
+  await act(() => vi.advanceTimersByTimeAsync(120_000))
+  expect(screen.queryByText('TradinX does not answer.')).toBeNull()
+})
+
+test('every limit is optional and says so', async () => {
+  const { user } = openPage('/settings')
+  await screen.findByText('All limits are optional.')
+  const fields = screen.getAllByRole<HTMLInputElement>('textbox', { name: /optional/ })
+  expect(fields).toHaveLength(4)
+  for (const field of fields) await user.clear(field)
+  expect(fields.map((field) => [field.placeholder, field.getAttribute('aria-invalid')])).toEqual(fields.map(() => ['No limit', 'false']))
+  screen.getByText(/^Kept in this browser/)
+})
+
 test('starting limits are kept in this browser and used for a new setup', async () => {
   const { user } = openPage('/settings')
   const lots = await screen.findByRole('textbox', { name: /Max open lots/ })
   await user.clear(lots)
-  await screen.findByText('A whole number above 0')
+  await user.type(lots, '0')
+  await screen.findByText('A whole number above 0, or empty')
+  await user.clear(lots)
   await user.type(lots, '7')
   await user.click(screen.getByRole('link', { name: 'New setup' }))
   await user.click(await screen.findByRole('radio', { name: /Kotak Neo/ }))

@@ -3,6 +3,7 @@
 import type { Account, Follower, FollowerInput, Kinds, Setup, SetupInput, Size } from './api/types.ts'
 import { add, floor, isAbove, isDecimal, multiply } from './decimal.ts'
 
+/** Empty: no limit. */
 export type Limits = { maxLots: string; dailyLoss: string; maxDelaySecs: string; maxGapPct: string }
 export type LimitName = keyof Limits
 export type Rules = Limits & Kinds
@@ -35,17 +36,18 @@ export const isSizeOk = ({ by, amount }: SizeDraft): boolean => (by === 'fixedLo
 
 export type RuleErrors = Partial<Record<keyof Rules, string>>
 
-const NOT_WHOLE = 'A whole number above 0'
-const NOT_POSITIVE = 'A number above 0'
+const NOT_WHOLE = 'A whole number above 0, or empty'
+const NOT_POSITIVE = 'A number above 0, or empty'
 const NONE_CHOSEN = 'Choose at least one'
 
 export function limitErrors({ maxLots, dailyLoss, maxDelaySecs, maxGapPct }: Limits): RuleErrors {
-  const isGapOk = isPositive(maxGapPct) && !isAbove(maxGapPct, HIGHEST_GAP)
+  const isGapOk = (gap: string) => isPositive(gap) && !isAbove(gap, HIGHEST_GAP)
+  const isRight = (text: string, isOk: (text: string) => boolean) => text === '' || isOk(text)
   return {
-    ...(isWhole(maxLots) ? {} : { maxLots: NOT_WHOLE }),
-    ...(isPositive(dailyLoss) ? {} : { dailyLoss: NOT_POSITIVE }),
-    ...(isWhole(maxDelaySecs) ? {} : { maxDelaySecs: NOT_WHOLE }),
-    ...(isGapOk ? {} : { maxGapPct: `Above 0 and at most ${HIGHEST_GAP}` }),
+    ...(isRight(maxLots, isWhole) ? {} : { maxLots: NOT_WHOLE }),
+    ...(isRight(dailyLoss, isPositive) ? {} : { dailyLoss: NOT_POSITIVE }),
+    ...(isRight(maxDelaySecs, isWhole) ? {} : { maxDelaySecs: NOT_WHOLE }),
+    ...(isRight(maxGapPct, isGapOk) ? {} : { maxGapPct: `Above 0 and at most ${HIGHEST_GAP}, or empty` }),
   }
 }
 
@@ -65,11 +67,15 @@ export function previewLots(size: SizeDraft): number {
 const sizeDraft = (size: Size): SizeDraft =>
   'fixedLots' in size ? { by: 'fixedLots', amount: String(size.fixedLots) } : { by: 'multiplier', amount: add(size.multiplier, '0') }
 
+const typed = (limit: number | string | null): string => String(limit ?? '')
+const numberOf = (text: string): number | null => (text === '' ? null : Number(text))
+const amountOf = (text: string): string | null => (text === '' ? null : text)
+
 export const followerDraft = ({ account, size, ...row }: FollowerInput): FollowerDraft => ({
   account,
   size: sizeDraft(size),
   rules: {
-    maxLots: String(row.maxLots), dailyLoss: row.dailyLoss, maxDelaySecs: String(row.maxDelaySecs), maxGapPct: row.maxGapPct,
+    maxLots: typed(row.maxLots), dailyLoss: typed(row.dailyLoss), maxDelaySecs: typed(row.maxDelaySecs), maxGapPct: typed(row.maxGapPct),
     segments: row.segments, products: row.products,
   },
 })
@@ -81,7 +87,7 @@ export const draftOf = (setup: Pick<Setup, 'name' | 'lead' | 'followers'>, rules
 export const followerInput = ({ account, size, rules }: FollowerDraft): FollowerInput => ({
   account,
   size: size.by === 'fixedLots' ? { fixedLots: Number(size.amount) } : { multiplier: size.amount },
-  maxLots: Number(rules.maxLots), dailyLoss: rules.dailyLoss, maxDelaySecs: Number(rules.maxDelaySecs), maxGapPct: rules.maxGapPct,
+  maxLots: numberOf(rules.maxLots), dailyLoss: amountOf(rules.dailyLoss), maxDelaySecs: numberOf(rules.maxDelaySecs), maxGapPct: amountOf(rules.maxGapPct),
   segments: rules.segments, products: rules.products,
 })
 

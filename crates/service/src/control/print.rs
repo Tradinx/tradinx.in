@@ -166,10 +166,33 @@ fn follower_text(row: &FollowerRow) -> String {
         (None, None) => "no size".to_string(),
     };
     format!(
-        "{}: {state}, {size}, at most {} lots open, daily loss {}, at most {} s late, price gap \
-         at most {} %",
-        row.account, row.max_lots, row.daily_loss, row.max_delay_secs, row.max_gap_pct
+        "{}: {state}, {size}, {}, {}, {}, {}",
+        row.account,
+        limit(
+            row.max_lots,
+            |lots| format!("at most {lots} lots open"),
+            "any number of lots open"
+        ),
+        limit(
+            row.daily_loss,
+            |loss| format!("daily loss {loss}"),
+            "no daily loss limit"
+        ),
+        limit(
+            row.max_delay_secs,
+            |secs| format!("at most {secs} s late"),
+            "however late"
+        ),
+        limit(
+            row.max_gap_pct,
+            |gap| format!("price gap at most {gap} %"),
+            "at any price"
+        ),
     )
+}
+
+fn limit<T>(limit: Option<T>, words: impl Fn(T) -> String, none: &str) -> String {
+    limit.map_or_else(|| none.to_string(), words)
 }
 
 pub fn copies(rows: &[CopyRow]) -> Vec<Line> {

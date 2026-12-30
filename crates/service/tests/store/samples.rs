@@ -51,7 +51,7 @@ pub fn full_setup() -> Setup {
     };
     followers[1].state = FollowerState::Stopped;
     followers[1].size = Size::FixedLots(3);
-    followers[2].max_gap_pct = dec!(0.123456789);
+    followers[2].max_gap_pct = Some(dec!(0.123456789));
     Setup {
         state: SetupState::Paused,
         followers,

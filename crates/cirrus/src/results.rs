@@ -17,7 +17,7 @@ fn not_answered(index: usize, order: &EntryOrder, account: usize) -> SliceResult
         status: SliceStatus::Unknown,
         order_id: None,
         message: Some(NOT_ANSWERED.into()),
-        price: order.price,
+        price: order.price.unwrap_or_default(),
         reason: None,
         retry_after_ms: None,
         client_tag: order.client_tag.clone(),

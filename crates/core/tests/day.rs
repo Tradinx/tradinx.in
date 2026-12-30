@@ -70,7 +70,7 @@ fn closes_come(book: &Book, close: Decimal, opened: &BTreeSet<InstrumentId>) -> 
 fn an_old_loss_does_not_stop_a_follower_again() {
     let start = one_to_one();
     let setup = setup(&[Follower {
-        daily_loss: dec!(100),
+        daily_loss: Some(dec!(100)),
         ..start.followers[0].clone()
     }]);
     let losses = |held: &[Held], day| BTreeMap::from([(account("F"), pnl(held, dec!(89), day))]);

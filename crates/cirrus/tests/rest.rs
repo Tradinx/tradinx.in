@@ -19,6 +19,28 @@ fn instrument_id() -> InstrumentId {
 }
 
 #[tokio::test]
+async fn an_entry_without_a_price_goes_out_at_the_market_price_and_one_at_0_does_not() {
+    let fake = fake().await;
+    let client = client(fake.url());
+    let at_0 = entry("F1", 75, dec!(0));
+    let refused = client
+        .place(&token(), "key-1", std::slice::from_ref(&at_0))
+        .await;
+    assert!(refused.is_err());
+    assert!(fake.requests().is_empty());
+
+    let at_market = tradinx_cirrus::EntryOrder {
+        price: None,
+        ..at_0
+    };
+    let results = client.place(&token(), "key-2", &[at_market]).await;
+    assert_eq!(results.unwrap()[0].status, SliceStatus::Accepted);
+    let body = fake.requests().pop().unwrap().body;
+    let wanted = r#""order_type":"MARKET","product":"MIS","quantity":75,"accounts":"#;
+    assert!(body.contains(wanted), "{body}");
+}
+
+#[tokio::test]
 async fn entry_body_is_exact() {
     let fake = fake().await;
 
@@ -61,7 +83,7 @@ async fn prices_are_sent_and_read_as_their_decimal_text() {
 }
 
 #[tokio::test]
-async fn a_market_or_empty_entry_is_never_sent() {
+async fn an_entry_at_0_or_without_units_is_never_sent() {
     let fake = fake().await;
     let cirrus = client(fake.url());
 
@@ -286,7 +308,7 @@ async fn only_the_exact_word_makes_a_paper_account() {
 
     let papers = accounts.iter().filter(|row| row.is_paper());
     let papers: Vec<_> = papers.map(|row| row.account.0.as_str()).collect();
-    assert_eq!(papers, ["A-paper", "F1", "L1"]);
+    assert_eq!(papers, ["A-paper"]);
     let nobody = AccountView {
         broker: None,
         ..accounts[0].clone()

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use rust_decimal::Decimal;
 use tradinx_cirrus::OrderData;
-use tradinx_core::{Copy, CopyKind, OrderState, Refused};
+use tradinx_core::{Copy, CopyKind, OrderState, Refused, AT_MARKET};
 
 /// An order that the broker has and that can still fill.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,7 +240,7 @@ fn average(copy: &Copy, rows: &[&OrderData], filled: i64) -> Option<Decimal> {
         return None;
     }
     let limit = match copy.kind {
-        CopyKind::Entry { limit } => limit,
+        CopyKind::Entry { limit } => limit.filter(|limit| *limit != AT_MARKET),
         CopyKind::Exit { .. } => None,
     };
     let price = |row: &OrderData| price_of(row).or(limit).unwrap_or(row.price);

@@ -156,7 +156,7 @@ impl World {
         let mut followers = self.setup.followers.iter();
         let follower = followers.find(|f| f.account == copy.follower).unwrap();
         let lots = held + waiting + copy.units / copy.lot_size;
-        let is_over = lots > i64::from(follower.max_lots);
+        let is_over = lots > follower.max_lots.map_or(i64::MAX, i64::from);
         prop_assert_eq!(is_skipped, is_over, "{} would make {} lots", copy.id, lots);
         Ok(())
     }
@@ -396,7 +396,10 @@ impl World {
                 .filter(|row| row.account == follower.account)
                 .map(|row| row.units.abs() / row.lot_size)
                 .sum();
-            prop_assert!(lots <= i64::from(follower.max_lots), "{lots} lots");
+            prop_assert!(
+                lots <= follower.max_lots.map_or(i64::MAX, i64::from),
+                "{lots} lots"
+            );
         }
         Ok(())
     }

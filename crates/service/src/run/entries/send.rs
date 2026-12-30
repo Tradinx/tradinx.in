@@ -14,11 +14,11 @@ use chrono::{DateTime, Utc};
 use futures_util::future::{join, join_all};
 use tradinx_core::{Copy, CopyKind, CopyState, Secret, SkipReason};
 
-use super::super::hours::Market;
+use super::super::hours::{Market, Purpose};
 use super::super::ids::client_tag;
 use super::super::login::Login;
 use super::super::market::{market_by_now, market_of};
-use super::super::paper::{ask_who_is_paper, may_enter, Since};
+use super::super::paper::{ask_after_closing, ask_who_is_paper, may_enter, Since};
 use super::super::Ctx;
 use super::check::Checked;
 use super::own_units::is_against;
@@ -167,6 +167,7 @@ impl<'a> Sending<'a> {
                     ask_who_is_paper(self.ctx, since).await;
                     let market = market_by_now(self.ctx, &instrument, market).await;
                     let market = market.as_ref();
+                    ask_after_closing(self.ctx, &instrument, market, Purpose::Entry).await;
                     let (ready, late) = self.check_all(left, market, Duration::ZERO, since).await;
                     ended.extend(late);
                     let prepared = Prepared { token, ready };

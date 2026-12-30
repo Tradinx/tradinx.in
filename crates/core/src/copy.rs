@@ -11,7 +11,8 @@ use crate::types::{AccountId, PositionKey, Side};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum CopyKind {
-    /// `limit` is None while the lead's price is not known.
+    /// `limit` is None while the lead's price is not known, and `AT_MARKET` for an
+    /// entry at any price.
     Entry {
         limit: Option<Decimal>,
     },

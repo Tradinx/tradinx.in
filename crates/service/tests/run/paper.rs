@@ -22,10 +22,19 @@ fn use_broker(house: &House, name: &str, broker: Option<&str>) {
     house.change_account(name, |row| row.broker = broker.map(String::from));
 }
 
+/// Only paper accounts may follow, and these have one.
+async fn on_paper(name: &str, followers: &[&str]) -> House {
+    let mut house = House::new(name, followers).await;
+    house.paper_only = true;
+    for follower in followers {
+        use_broker(&house, follower, Some("paper"));
+    }
+    house
+}
+
 #[tokio::test]
 async fn a_real_follower_is_not_turned_on() {
-    let mut house = House::new("paper_real", &["F1", "F2"]).await;
-    house.paper_only = true;
+    let house = on_paper("paper_real", &["F1", "F2"]).await;
     let service = house.start().await;
     in_charge(&service).await;
     for broker in NOT_PAPER {
@@ -48,8 +57,7 @@ async fn a_real_follower_is_not_turned_on() {
 /// Nothing is sent for the lead.
 #[tokio::test]
 async fn the_lead_may_be_a_real_account() {
-    let mut house = House::new("paper_lead", &["F1"]).await;
-    house.paper_only = true;
+    let house = on_paper("paper_lead", &["F1"]).await;
     use_broker(&house, "L1", Some("some-broker"));
     let service = house.start().await;
     in_charge(&service).await;
@@ -66,6 +74,7 @@ async fn a_setting_changed_while_the_setup_is_on_stops_real_entries() {
         let (mut house, service) = House::holding(&name, &["F1", "F2"], 75).await;
         service.stop().await;
         use_broker(&house, "F1", broker);
+        use_broker(&house, "F2", Some("paper"));
         house.paper_only = true;
         let service = house.start().await;
         in_charge(&service).await;
@@ -92,8 +101,7 @@ async fn a_setting_changed_while_the_setup_is_on_stops_real_entries() {
 }
 
 async fn paper_house(name: &str) -> (House, Service) {
-    let mut house = House::new(name, &["F1"]).await;
-    house.paper_only = true;
+    let house = on_paper(name, &["F1"]).await;
     let service = house.start().await;
     in_charge(&service).await;
     house.turn_on(&service, "S1").await;
@@ -143,8 +151,7 @@ async fn an_account_that_has_become_a_real_one_gets_exits_only() {
 /// The entry of a second fill waits to know who has a paper account.
 #[tokio::test]
 async fn an_exit_does_not_wait_for_the_accounts() {
-    let mut house = House::new("paper_exit", &["F1"]).await;
-    house.paper_only = true;
+    let mut house = on_paper("paper_exit", &["F1"]).await;
     house.timings.papers_wait = Duration::from_secs(60);
     let service = house.start().await;
     in_charge(&service).await;
@@ -165,9 +172,11 @@ async fn an_exit_does_not_wait_for_the_accounts() {
 
 #[tokio::test]
 async fn a_follower_with_two_rows_is_not_turned_on() {
-    let mut house = House::new("paper_rows", &["F1"]).await;
-    house.paper_only = true;
-    house.change_account("F1", |row| row.second_broker = Some("some-broker".into()));
+    let house = on_paper("paper_rows", &["F1"]).await;
+    house.change_account("F1", |row| {
+        row.broker = Some("paper".into());
+        row.second_broker = Some("some-broker".into());
+    });
     let service = house.start().await;
     in_charge(&service).await;
     let error = TurnOnError::OnlyPaper(account("F1"));

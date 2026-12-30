@@ -2,6 +2,10 @@ import { vi } from 'vitest'
 import type { Scene } from '../../fake/scenes.ts'
 import { World } from '../../fake/world.ts'
 
+/** The browser gives up a request that is stopped. */
+const stopped = (signal?: AbortSignal | null): Promise<never> =>
+  new Promise((_, fail) => { signal?.addEventListener('abort', () => fail(new DOMException('Stopped', 'AbortError'))) })
+
 /** Lets the page talk to a made-up API without a server. */
 export function startWorld(scene: Scene = 'normal'): World {
   const world = new World(window.location.origin, scene)
@@ -14,7 +18,8 @@ export function startWorld(scene: Scene = 'normal'): World {
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : null
     if (world.state.isAway) throw new TypeError('Failed to fetch')
     const path = url.pathname.replace(/^\/v1/, '')
-    const { status, body: reply, headers } = await world.handle({ method, path, query: url.searchParams, body, origin })
+    const answer = world.handle({ method, path, query: url.searchParams, body, origin })
+    const { status, body: reply, headers } = await Promise.race([answer, stopped(init.signal)])
     return new Response(status === 204 ? null : JSON.stringify(reply), { status, headers: { ...headers } })
   })
   return world

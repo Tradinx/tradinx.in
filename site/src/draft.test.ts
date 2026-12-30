@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { ACCOUNTS, mainSetup } from '../fake/data.ts'
 import type { Account } from './api/types.ts'
 import {
-  commonRules, draftOf, errorsOf, inputOf, isSizeOk, previewLots, STARTING_LIMITS, startingRules, toInput, whyNotFollower, whyNotLead, withFollower,
+  commonRules, draftOf, errorsOf, followerDraft, inputOf, isSizeOk, previewLots, STARTING_LIMITS, startingRules, toInput, whyNotFollower, whyNotLead, withFollower,
 } from './draft.ts'
 
 const setups = [{ id: 'main', name: 'Index options' }]
@@ -23,6 +23,15 @@ test('sizes and limits must be numbers above 0', () => {
   expect(errorsOf(rules)).toEqual({})
   const bad = errorsOf({ ...rules, maxLots: '0', dailyLoss: '-5', maxDelaySecs: '1.5', maxGapPct: '10.1', segments: [], products: [] })
   expect(Object.keys(bad).sort()).toEqual(['dailyLoss', 'maxDelaySecs', 'maxGapPct', 'maxLots', 'products', 'segments'])
+})
+
+test('an empty limit is no limit, all the way to the service and back', () => {
+  const none = { ...rules, maxLots: '', dailyLoss: '', maxDelaySecs: '', maxGapPct: '' }
+  expect(errorsOf(none)).toEqual({})
+  const draft = draftOf(mainSetup('2026-12-24'), rules)
+  const input = toInput({ ...draft, followers: draft.followers.map((row) => ({ ...row, rules: none })) }, 'x')
+  expect(input.followers[0]).toMatchObject({ maxLots: null, dailyLoss: null, maxDelaySecs: null, maxGapPct: null })
+  expect(followerDraft(input.followers[0]!).rules).toEqual(none)
 })
 
 test('a saved setup goes through a draft without a change', () => {

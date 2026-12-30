@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::book::{Book, Exiting, LeadOrder, LeadProgress, Planned, Waiting};
 use crate::copy::{Copy, CopyKind, CopyState};
-use crate::entry::{check_entry, entry_lots, india_date, limit_price, Conditions, SkipReason};
+use crate::entry::{
+    check_entry, entry_limit, entry_lots, india_date, Conditions, SkipReason, AT_MARKET,
+};
 use crate::exit::Share;
 use crate::exposure::{exposure, is_leaving};
 use crate::fills::{late_price, see, Fill, Seen};
@@ -336,9 +338,10 @@ impl<'a> Update<'a> {
             self.conditions,
         )?;
         let Some(price) = fill.price else {
-            return Ok(None);
+            // Any price will do, so there is none to wait for.
+            return Ok(follower.max_gap_pct.is_none().then_some(AT_MARKET));
         };
-        limit_price(self.order.side, price, follower.max_gap_pct, self.tick)
+        entry_limit(self.order.side, price, follower.max_gap_pct, self.tick)
             .map(Some)
             .ok_or(SkipReason::NoPrice)
     }

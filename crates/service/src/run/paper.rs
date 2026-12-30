@@ -1,4 +1,5 @@
-//! Which accounts are paper accounts, for a service that copies to no others.
+//! Which accounts are paper accounts. They trade at any hour, and a service can be
+//! told to copy to no others.
 //! Whatever Cirrus does not call one is an account with real money.
 //!
 //! An account can stop being a paper account at any time. So before the entries
@@ -12,8 +13,10 @@ use std::sync::{Mutex, PoisonError};
 
 use tokio::time::timeout;
 use tradinx_cirrus::{AccountView, CirrusError};
-use tradinx_core::AccountId;
+use tradinx_core::{AccountId, InstrumentId};
 
+use super::calendar::is_market_open;
+use super::hours::{Market, Purpose};
 use super::login::with_login;
 use super::Ctx;
 
@@ -36,6 +39,10 @@ struct Listed {
 #[derive(Clone, Copy)]
 pub struct Since(u64);
 
+impl Since {
+    const EVER: Since = Since(0);
+}
+
 impl Papers {
     pub fn so_far(&self) -> Since {
         Since(self.begun.load(Ordering::SeqCst))
@@ -55,6 +62,11 @@ impl Papers {
         }
     }
 
+    /// Whether the newest list calls it one. False while nothing was read.
+    pub fn is_listed(&self, account: &AccountId) -> bool {
+        self.says(Since::EVER, |listed| listed.paper.contains(account))
+    }
+
     /// False when nothing was read since then.
     fn says(&self, since: Since, look: impl Fn(&Listed) -> bool) -> bool {
         let newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
@@ -72,30 +84,46 @@ pub fn is_paper(views: &[AccountView], account: &AccountId) -> bool {
 }
 
 /// Reads the accounts, and remembers which of them are paper accounts.
-async fn read_accounts(ctx: &Ctx) -> Result<(), CirrusError> {
+pub(super) async fn read_accounts(ctx: &Ctx) -> Result<Vec<AccountView>, CirrusError> {
     let (cirrus, number) = (&ctx.cirrus, ctx.papers.begin());
     let views = with_login(ctx, |token| async move { cirrus.accounts(&token).await }).await?;
     ctx.papers.learn(number, &views);
-    Ok(())
+    Ok(views)
 }
 
 /// Asks who has a paper account, when that matters and nobody has asked since
 /// then. Without an answer in time `may_enter` is false.
 pub async fn ask_who_is_paper(ctx: &Ctx, since: Since) {
-    if !ctx.paper_only {
-        return;
+    if ctx.paper_only {
+        ask_since(ctx, since).await;
     }
+}
+
+/// After closing only paper accounts can trade. Asks who has one when nobody has yet,
+/// for example just after a start.
+pub async fn ask_after_closing(
+    ctx: &Ctx,
+    instrument: &InstrumentId,
+    market: Option<&Market>,
+    purpose: Purpose,
+) {
+    if !is_market_open(ctx, instrument, market, purpose) {
+        ask_since(ctx, Since::EVER).await;
+    }
+}
+
+async fn ask_since(ctx: &Ctx, since: Since) {
     let ask = async {
         let _turn = ctx.papers.turn.lock().await;
         if ctx.papers.says(since, |_| true) {
             return Ok(());
         }
-        read_accounts(ctx).await
+        read_accounts(ctx).await.map(drop)
     };
     match timeout(ctx.timings.papers_wait, ask).await {
         Ok(Ok(())) => {}
-        Ok(Err(error)) => tracing::warn!(%error, "the accounts were not read before an entry"),
-        Err(_) => tracing::warn!("the accounts were not read in time before an entry"),
+        Ok(Err(error)) => tracing::warn!(%error, "the accounts were not read before an order"),
+        Err(_) => tracing::warn!("the accounts were not read in time before an order"),
     }
 }
 

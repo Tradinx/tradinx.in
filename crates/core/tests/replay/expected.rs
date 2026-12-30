@@ -70,7 +70,8 @@ pub fn is_limit_right(
     let (Some(lead), Some(limit)) = (lead, limit) else {
         return lead.is_none() && limit.is_none();
     };
-    let gap = lead * follower.max_gap_pct / Decimal::ONE_HUNDRED;
+    let gap = follower.max_gap_pct.expect("these all have one");
+    let gap = lead * gap / Decimal::ONE_HUNDRED;
     let gap = gap.max(TICK);
     let unused = match side {
         Side::Buy => lead + gap - limit,

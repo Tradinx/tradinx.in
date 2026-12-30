@@ -137,7 +137,14 @@ impl Request<'_> {
 
     /// Why it does not leave now. Nothing is waited for here.
     fn last_look(&self, last: &ExitTry, market: Option<&Market>) -> Option<Refusal> {
-        if !is_open(self.ctx, &self.copy.key.instrument, market, Purpose::Exit) {
+        let copy = self.copy;
+        if !is_open(
+            self.ctx,
+            &copy.follower,
+            &copy.key.instrument,
+            market,
+            Purpose::Exit,
+        ) {
             return Some(Refusal::closed());
         }
         // Cirrus forgets the key some time after this, and would exit again.

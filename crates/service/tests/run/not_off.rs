@@ -131,7 +131,7 @@ async fn no_command_changes_a_setup_that_is_still_being_turned_off() {
     remove(&house).await;
     until_text(&house, NOT_OFF).await;
     let mut other = house.setup().await;
-    other.followers[0].max_lots = 3;
+    other.followers[0].max_lots = Some(3);
 
     let away = ChangeError::NotReady(NotReady::BeingTurnedOff);
     let off = in_time(service.runner.turn_off(USER, "S1", true)).await;

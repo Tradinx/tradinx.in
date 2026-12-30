@@ -337,7 +337,13 @@ impl UserLoop {
             return Some(ExitNowError::LoginNeeded);
         }
         let market = market_now(&self.ctx, &key.instrument);
-        let is_open = is_open(&self.ctx, &key.instrument, market.as_ref(), Purpose::Exit);
+        let is_open = is_open(
+            &self.ctx,
+            account,
+            &key.instrument,
+            market.as_ref(),
+            Purpose::Exit,
+        );
         (!is_open).then_some(ExitNowError::MarketClosed)
     }
 

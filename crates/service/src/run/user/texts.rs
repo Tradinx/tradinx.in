@@ -245,11 +245,12 @@ fn of_the_lead(setup: &Setup, text: String) -> Alert {
 }
 
 pub fn daily_loss(setup: &Setup, follower: &Follower) -> Alert {
+    let of = follower.daily_loss;
+    let of = of.map_or_else(String::new, |loss| format!(" of {}", loss.normalize()));
     let text = format!(
-        "Account {} has reached its daily loss of {} with copied trades. It gets no new copies \
+        "Account {} has reached its daily loss{} with copied trades. It gets no new copies \
          until tomorrow, and its open entries are cancelled. Exits go on.",
-        follower.account.0,
-        follower.daily_loss.normalize()
+        follower.account.0, of
     );
     Alert {
         setup_id: Some(setup.id.clone()),

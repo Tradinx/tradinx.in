@@ -13,11 +13,12 @@ export type Account = {
   inSetup: string | null
 }
 
+/** Null: no limit. */
 export type Limits = {
-  maxLots: number
-  dailyLoss: string
-  maxDelaySecs: number
-  maxGapPct: string
+  maxLots: number | null
+  dailyLoss: string | null
+  maxDelaySecs: number | null
+  maxGapPct: string | null
 }
 
 export type Segment = 'options' | 'futures' | 'stocks'

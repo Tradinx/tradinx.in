@@ -62,7 +62,13 @@ async fn others_have_ended(ctx: &Ctx, rejected: &Copy) {
 async fn give_again(ctx: &Ctx, rejected: &Copy) -> Result<(), StoreError> {
     let instrument = &rejected.key.instrument;
     let market = market_now(ctx, instrument);
-    if !is_open(ctx, instrument, market.as_ref(), Purpose::Exit) {
+    if !is_open(
+        ctx,
+        &rejected.follower,
+        instrument,
+        market.as_ref(),
+        Purpose::Exit,
+    ) {
         return Ok(());
     }
     let (setup_id, account) = (rejected.setup_id.clone(), rejected.follower.clone());

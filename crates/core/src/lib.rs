@@ -51,8 +51,8 @@ pub use cover::{
 pub use daily_loss::{resume, stop_for_loss};
 pub use doubt::{closable, on_exit_dropped, on_exit_failed, on_exit_unknown, owed_units, InDoubt};
 pub use entry::{
-    check_delay, check_entry, check_state, entry_lots, limit_price, Conditions, Exposure,
-    SkipReason,
+    check_delay, check_entry, check_state, entry_limit, entry_lots, limit_price, Conditions,
+    Exposure, SkipReason, AT_MARKET,
 };
 pub use exit::{exit_units, Share};
 pub use exposure::is_within_maximum;

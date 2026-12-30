@@ -81,7 +81,7 @@ async fn nothing_is_changed_for_a_caller_that_has_gone() {
     let first = ask(Some(before.clone()));
     sleep(Duration::from_millis(50)).await;
     let mut other = before.clone();
-    other.followers[0].max_lots = 3;
+    other.followers[0].max_lots = Some(3);
     let gone = [ask(None), ask(Some(other))];
     sleep(Duration::from_millis(50)).await;
     gone.iter().for_each(|asked| asked.abort());
@@ -153,7 +153,7 @@ async fn a_setup_is_created_and_changed_and_stays_off() {
     assert_eq!(apply(&service, &wanted).await, Ok(Applied::Same));
 
     wanted.followers = setup("S2", "L2", &["F3", "F2"]).followers;
-    wanted.followers[0].max_lots = 3;
+    wanted.followers[0].max_lots = Some(3);
     assert_eq!(apply(&service, &wanted).await, Ok(Applied::Changed));
     let changed = saved().await;
     assert_eq!(changed.followers, wanted.followers);
@@ -213,7 +213,7 @@ async fn a_change_at_the_same_time_is_not_lost() {
     let (house, service) = House::on("apply_race", &["F1", "F2"]).await;
     let mut wanted = setup("S1", "L1", &["F1", "F2"]);
     for lots in 1..20 {
-        wanted.followers[0].max_lots = lots;
+        wanted.followers[0].max_lots = Some(lots);
         let before = house.setup().await;
         let mut paused = before.clone();
         paused.followers[1].state = match lots % 2 {
@@ -226,7 +226,7 @@ async fn a_change_at_the_same_time_is_not_lost() {
         );
         assert_eq!(applied, Ok(Applied::Changed));
         let after = house.setup().await;
-        assert_eq!(after.followers[0].max_lots, lots);
+        assert_eq!(after.followers[0].max_lots, Some(lots));
         if saved.is_ok() {
             assert_eq!(after.followers[1].state, paused.followers[1].state);
         }

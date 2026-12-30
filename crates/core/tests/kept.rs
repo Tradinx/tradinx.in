@@ -32,7 +32,7 @@ fn results(rows: &[(&str, Decimal)]) -> Results {
 /// Each follower stops at a loss of 1000.
 fn copying(names: &[&str]) -> Setup {
     let one = |name: &&str| Follower {
-        daily_loss: dec!(1000),
+        daily_loss: Some(dec!(1000)),
         ..follower(name, times(dec!(1)))
     };
     setup(&names.iter().map(one).collect::<Vec<_>>())

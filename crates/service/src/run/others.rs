@@ -10,7 +10,7 @@ use tradinx_cirrus::OrderData;
 use tradinx_core::{broker_time, PositionKey, Side};
 
 use super::known::{before_snapshot, fills_heard, with_row, Rows};
-use super::orders::{product, side as side_of};
+use super::orders::{product_of, side as side_of};
 use crate::india;
 
 #[derive(Clone, Default)]
@@ -56,7 +56,7 @@ impl Others {
             let at = self.at(row, now);
             side_of(row.side).ok() == Some(side)
                 && row.instrument_token == key.instrument
-                && product(row.product).ok() == Some(key.product)
+                && product_of(row).ok() == Some(key.product)
                 && at >= since
                 && india::day(at) == india::day(now)
         };

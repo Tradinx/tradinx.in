@@ -37,9 +37,9 @@ pub fn buys(house: &House, lead: &str) {
 
 pub fn limited(setup: &mut Setup) {
     for follower in &mut setup.followers {
-        follower.daily_loss = LIMIT;
+        follower.daily_loss = Some(LIMIT);
         // Less than a tick, so everybody pays at most one tick more than the lead.
-        follower.max_gap_pct = dec!(0.01);
+        follower.max_gap_pct = Some(dec!(0.01));
     }
 }
 
@@ -95,7 +95,7 @@ async fn move_to_another_setup(house: &House, service: &Service) {
 async fn daily_loss_pauses_until_tomorrow() {
     let (house, mut service) = holding("loss", &["F1", "F2"]).await;
     house
-        .change_setup(|setup| setup.followers[1].daily_loss = dec!(5000))
+        .change_setup(|setup| setup.followers[1].daily_loss = Some(dec!(5000)))
         .await;
     house.price(dec!(87));
     house.looked_at().await;
@@ -324,7 +324,7 @@ async fn an_entry_sees_what_was_kept_right_after_a_start() {
     house.looked_at().await;
     service.stop().await;
     house
-        .change_setup(|setup| setup.followers[0].daily_loss = dec!(500))
+        .change_setup(|setup| setup.followers[0].daily_loss = Some(dec!(500)))
         .await;
     house.lead_of("L1", OTHER, Side::Buy, 75);
 
@@ -395,7 +395,7 @@ async fn an_entry_right_after_a_new_start_sees_what_was_lost_before() {
     turn_off(&house).await;
     no_look_ends(&house).await;
     turn_on_again(&house, &service).await;
-    let lower = |setup: &mut Setup| setup.followers[0].daily_loss = dec!(500);
+    let lower = |setup: &mut Setup| setup.followers[0].daily_loss = Some(dec!(500));
     house.change_setup(lower).await;
 
     house.lead_of("L1", OTHER, Side::Buy, 75);

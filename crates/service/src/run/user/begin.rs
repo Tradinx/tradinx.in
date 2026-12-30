@@ -19,6 +19,7 @@ use tradinx_core::{AccountId, InstrumentId, LeadOrder};
 use super::super::known::{nets_of, Nets};
 use super::super::login::with_login;
 use super::super::orders::lead_order;
+use super::super::paper::read_accounts;
 use super::super::Ctx;
 use super::state::UserLoop;
 use crate::india;
@@ -287,7 +288,7 @@ pub(super) async fn read_lead(ctx: &Ctx, lead: &AccountId) -> LeadRead {
     let cirrus = &ctx.cirrus;
     let positions = |token| async move { cirrus.positions(&token, lead).await };
     let positions = with_login(ctx, positions).await;
-    let accounts = with_login(ctx, |token| async move { cirrus.accounts(&token).await }).await;
+    let accounts = read_accounts(ctx).await;
     let orders = with_login(
         ctx,
         |token| async move { cirrus.orders(&token, lead).await },

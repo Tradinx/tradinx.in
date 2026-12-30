@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
-import { LoginLink } from '../links.tsx'
+import { QUESTIONS, TITLE } from '../about.ts'
+import { LoginLink, RepoLink } from '../links.tsx'
 import { Brand } from '../parts/basics.tsx'
 import { LegalLinks } from '../parts/Legal.tsx'
 import { PATHS, usePlace } from '../route.tsx'
@@ -37,29 +38,39 @@ export function Home() {
   const login = query.get('login') ?? ''
   const ending = Object.hasOwn(LOGIN_ENDS, login) && LOGIN_ENDS[login]
   useEffect(() => {
-    document.title = 'TradinX'
+    document.title = TITLE
   }, [])
   return (
     <div className="home">
-      <header className="home-top"><Brand to={PATHS.home} /><LoginLink className="btn solid" next={PATHS.overview} /></header>
+      <header className="home-top"><Brand to={PATHS.home} /><nav aria-label="Main"><RepoLink>GitHub</RepoLink><LoginLink className="btn solid" next={PATHS.overview} /></nav></header>
       <main tabIndex={-1}>
         {ending && <p className="notice bad" role="alert">{ending}</p>}
         <section className="hero">
           <div>
+            <p className="kicker">Free and open source</p>
             <h1>Trade in one account. Copy it to the rest.</h1>
             <p>Pick one of your own accounts as lead. When its order fills, TradinX places the same trade in your other accounts, in the size you set for each.</p>
-            <LoginLink className="btn solid big" next={PATHS.overview} />
-            <p className="price"><b>TradinX is free.</b> Live broker accounts need Cirrus’s normal account fee. Paper accounts do not.</p>
+            <div className="hero-buttons"><LoginLink className="btn solid big" next={PATHS.overview} /><RepoLink className="btn big">See the code on GitHub</RepoLink></div>
+            <p className="price"><b>TradinX is free, with no paid plan.</b> Live broker accounts need Cirrus’s normal account fee. Paper accounts do not.</p>
           </div>
           <figure><FanOut /><figcaption>NIFTY 29 Dec 26200 CE, sample trade</figcaption></figure>
         </section>
         <section className="facts">
           <div><h2>Trade from anywhere</h2><p>Orders placed in your broker’s own app are copied too. TradinX does not need to stay open.</p></div>
-          <div><h2>Each account has its own size</h2><p>Half, double or a fixed number of lots, with a max size and a daily loss stop for every account.</p></div>
+          <div><h2>Each account has its own size</h2><p>Half, double or a fixed number of lots, with an optional max size and daily loss stop for every account.</p></div>
           <div><h2>Exits are copied too</h2><p>When the lead closes a trade, every follower closes its share of that same trade. Never more than was copied.</p></div>
         </section>
+        <section className="open">
+          <h2>Free to use, open to read</h2>
+          <p>Every line of TradinX is open source, under the GNU AGPL. Look at how your orders are placed, suggest a change, or run your own copy on your own server.</p>
+          <RepoLink className="btn solid">TradinX on GitHub</RepoLink>
+        </section>
+        <section className="asked">
+          <h2>Questions</h2>
+          {QUESTIONS.map(([question, answer]) => <div key={question}><h3>{question}</h3><p>{answer}</p></div>)}
+        </section>
       </main>
-      <footer className="home-foot"><span>Followers trade after the lead’s fill, so prices can differ slightly. Trading can lose money.</span><LegalLinks /><span>TradinX</span></footer>
+      <footer className="home-foot"><span>Followers trade after the lead’s fill, so prices can differ slightly. Trading can lose money.</span><LegalLinks /><span>TradinX, free and open source. <RepoLink>GitHub</RepoLink></span></footer>
     </div>
   )
 }

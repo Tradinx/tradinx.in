@@ -2,7 +2,7 @@
 
 use futures_util::future::join_all;
 use rust_decimal::Decimal;
-use tradinx_core::{limit_price, Book, Copy, CopyKind, CopyState, SkipReason};
+use tradinx_core::{entry_limit, Book, Copy, CopyKind, CopyState, SkipReason};
 
 use super::super::Ctx;
 use super::save::{find, skip, Tries};
@@ -88,7 +88,7 @@ async fn price_once(
         skip(ctx, &copy, SkipReason::FollowerStopped).await;
         return Ok(None);
     };
-    let Some(limit) = limit_price(copy.side, price, follower.max_gap_pct, tick) else {
+    let Some(limit) = entry_limit(copy.side, price, follower.max_gap_pct, tick) else {
         skip(ctx, &copy, SkipReason::NoPrice).await;
         return Ok(None);
     };

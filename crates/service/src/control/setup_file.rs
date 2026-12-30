@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use rust_decimal::Decimal;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use tradinx_core::{
     validate, AccountId, Follower, Product, Segment, Setup, SetupError, SetupState, Size,
 };
@@ -60,10 +60,24 @@ pub(crate) struct Row {
     pub fixed_lots: Option<u32>,
     pub segments: Option<Vec<SegmentName>>,
     pub products: Option<Vec<ProductName>>,
-    pub max_lots: Option<u32>,
-    pub daily_loss: Option<Decimal>,
-    pub max_delay_secs: Option<u32>,
-    pub max_gap_pct: Option<Decimal>,
+    /// `null` means no limit. The same for the next three.
+    #[serde(default, deserialize_with = "given")]
+    pub max_lots: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "given")]
+    pub daily_loss: Option<Option<Decimal>>,
+    #[serde(default, deserialize_with = "given")]
+    pub max_delay_secs: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "given")]
+    pub max_gap_pct: Option<Option<Decimal>>,
+}
+
+/// Tells a `null` from a field that was left out.
+fn given<'de, D, T>(from: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(from).map(Some)
 }
 
 #[derive(Clone, Copy, Deserialize)]

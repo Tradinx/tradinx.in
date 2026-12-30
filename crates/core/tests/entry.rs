@@ -365,9 +365,22 @@ fn max_lots_counts_open_and_new() {
     assert_eq!(case.check(), Ok(()));
     case.lots = 2;
     assert_eq!(case.check(), Err(SkipReason::MaxLots));
-    case.follower.max_lots = u32::MAX;
+    case.follower.max_lots = Some(u32::MAX);
     case.open_lots = u32::MAX;
     assert_eq!(case.check(), Err(SkipReason::MaxLots));
+}
+
+#[test]
+fn without_limits_nothing_is_too_much_or_too_late() {
+    let mut case = Case::passing().filled_at(None).with_pnl(dec!(-9999999));
+    (case.lots, case.open_lots) = (u32::MAX, u32::MAX);
+    assert_eq!(case.check(), Err(SkipReason::TooLate));
+    case.follower.max_delay_secs = None;
+    assert_eq!(case.check(), Err(SkipReason::MaxLots));
+    case.follower.max_lots = None;
+    assert_eq!(case.check(), Err(SkipReason::DailyLoss));
+    case.follower.daily_loss = None;
+    assert_eq!(case.check(), Ok(()));
 }
 
 #[test]

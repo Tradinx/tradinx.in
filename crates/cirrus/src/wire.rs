@@ -15,7 +15,7 @@ mod stream;
 pub use orders::*;
 pub use stream::*;
 
-/// A limit order to open a position, placed in each of `accounts`.
+/// An order to open a position, placed in each of `accounts`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EntryOrder {
     pub instrument_token: InstrumentId,
@@ -23,7 +23,8 @@ pub struct EntryOrder {
     pub product: Product,
     /// Units, not lots.
     pub quantity: i64,
-    pub price: Decimal,
+    /// The worst one it may fill at. None: at the market price, which Cirrus protects.
+    pub price: Option<Decimal>,
     pub accounts: Vec<AccountId>,
     pub client_tag: Option<String>,
 }
@@ -58,14 +59,16 @@ fn product_name(product: Product) -> &'static str {
 /// The body of `POST /v1/orders`.
 pub fn place_body(orders: &[EntryOrder]) -> serde_json::Result<String> {
     #[derive(Serialize)]
+    struct Price(#[serde(with = "number")] Decimal);
+    #[derive(Serialize)]
     struct Order<'a> {
         instrument_token: &'a InstrumentId,
         side: &'static str,
         order_type: &'static str,
         product: &'static str,
         quantity: i64,
-        #[serde(with = "number")]
-        price: Decimal,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        price: Option<Price>,
         accounts: &'a [AccountId],
         #[serde(skip_serializing_if = "Option::is_none")]
         client_tag: Option<&'a str>,
@@ -77,10 +80,10 @@ pub fn place_body(orders: &[EntryOrder]) -> serde_json::Result<String> {
     let orders = orders.iter().map(|order| Order {
         instrument_token: &order.instrument_token,
         side: side_name(order.side),
-        order_type: "LIMIT",
+        order_type: order.price.map_or("MARKET", |_| "LIMIT"),
         product: product_name(order.product),
         quantity: order.quantity,
-        price: order.price,
+        price: order.price.map(Price),
         accounts: &order.accounts,
         client_tag: order.client_tag.as_deref(),
     });

@@ -16,7 +16,7 @@ use super::super::entries::feed::read_order_rows;
 use super::super::entries::matching::{filled_of, is_over};
 use super::super::entries::save::{find, Tries};
 use super::super::login::with_login;
-use super::super::orders::product;
+use super::super::orders::product_of;
 use super::super::Ctx;
 use super::count::{count_exit, save_known};
 use super::position::ask_to_refresh;
@@ -144,7 +144,7 @@ async fn could_be(ctx: &Ctx, exit: &Copy, row: &OrderData) -> Result<bool, Store
     };
     let other_app = |app: &str| app != ctx.own_app;
     let is_other = row.instrument_token != exit.key.instrument
-        || product(row.product).is_ok_and(|product| product != exit.key.product)
+        || product_of(row).is_ok_and(|product| product != exit.key.product)
         || !is_side(exit, row)
         || row.created_at < last.sent_at - CLOCKS_DIFFER_BY
         || row.client_tag.is_some()

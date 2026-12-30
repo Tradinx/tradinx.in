@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use tradinx_cirrus::{CirrusError, EntryOrder, SliceResult};
-use tradinx_core::{Copy, CopyKind, CopyState, Refused, Secret, SkipReason};
+use tradinx_core::{Copy, CopyKind, CopyState, Refused, Secret, SkipReason, AT_MARKET};
 
 use super::super::gate::Permit;
 use super::super::ids::entry_key;
@@ -219,7 +219,7 @@ fn order(copy: &Copy) -> Option<EntryOrder> {
         side: copy.side,
         product: copy.key.product,
         quantity: copy.units,
-        price,
+        price: (price != AT_MARKET).then_some(price),
         accounts: vec![copy.follower.clone()],
         client_tag: copy.client_tag.clone(),
     })

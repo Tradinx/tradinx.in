@@ -51,7 +51,10 @@ pub(crate) fn exposure(
 /// the entry is sent, like `holds_other_side`, and drop the entry when it is
 /// false: an exit that should have made room did not fill. Everything held
 /// counts, and so do the entries given before this one.
-pub fn is_within_maximum(book: &Book, entry: &Copy, max_lots: u32) -> bool {
+pub fn is_within_maximum(book: &Book, entry: &Copy, max_lots: Option<u32>) -> bool {
+    let Some(max_lots) = max_lots else {
+        return true;
+    };
     let held = book.held.iter().chain(&book.by_hand);
     let held = held.filter(|row| row.account == entry.follower);
     let earlier = book

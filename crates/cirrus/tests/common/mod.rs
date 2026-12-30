@@ -59,7 +59,7 @@ pub fn entry(account: &str, quantity: i64, price: Decimal) -> EntryOrder {
         side: Side::Buy,
         product: Product::Mis,
         quantity,
-        price,
+        price: Some(price),
         accounts: vec![AccountId(account.into())],
         client_tag: Some("tdx-01J...".into()),
     }

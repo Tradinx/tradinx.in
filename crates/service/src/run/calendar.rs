@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
-use tradinx_core::InstrumentId;
+use tradinx_core::{AccountId, InstrumentId};
 
 use super::hours::{self, Market, Open, Purpose};
 use super::market::market_seldom;
@@ -70,8 +70,21 @@ pub fn known(ctx: &Ctx) -> Known {
     }
 }
 
-/// `market` is None when it is not known.
+/// Whether an order of this account can fill now. A paper account trades at any hour.
+/// With real money, a broker could keep an order that comes after closing for the next
+/// day. `market` is None when it is not known.
 pub fn is_open(
+    ctx: &Ctx,
+    account: &AccountId,
+    instrument: &InstrumentId,
+    market: Option<&Market>,
+    purpose: Purpose,
+) -> bool {
+    ctx.papers.is_listed(account) || is_market_open(ctx, instrument, market, purpose)
+}
+
+/// The same for real money.
+pub fn is_market_open(
     ctx: &Ctx,
     instrument: &InstrumentId,
     market: Option<&Market>,

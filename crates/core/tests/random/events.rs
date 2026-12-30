@@ -193,7 +193,7 @@ pub fn any_setup() -> impl Strategy<Value = Setup> {
         let named = list.into_iter().zip(NAMES);
         let followers: Vec<_> = named
             .map(|((size, max_lots, is_paused), name)| Follower {
-                max_lots,
+                max_lots: Some(max_lots),
                 state: if is_paused {
                     FollowerState::Paused { until: None }
                 } else {
@@ -217,7 +217,7 @@ pub fn nets() -> impl Strategy<Value = [i64; 2]> {
 /// A 1x follower with lots of room.
 pub fn copier() -> Setup {
     let follower = Follower {
-        max_lots: u32::MAX,
+        max_lots: Some(u32::MAX),
         ..follower("F", Size::Multiplier(Decimal::ONE))
     };
     setup(&[follower])

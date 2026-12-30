@@ -180,10 +180,11 @@ pub struct FollowerRow {
     pub state: FollowerState,
     pub multiplier: Option<Decimal>,
     pub fixed_lots: Option<u32>,
-    pub max_lots: u32,
-    pub daily_loss: Decimal,
-    pub max_delay_secs: u32,
-    pub max_gap_pct: Decimal,
+    /// None: no limit. The same for the next three.
+    pub max_lots: Option<u32>,
+    pub daily_loss: Option<Decimal>,
+    pub max_delay_secs: Option<u32>,
+    pub max_gap_pct: Option<Decimal>,
     /// Why it gets no entries whatever its state is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<String>,

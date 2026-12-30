@@ -21,7 +21,7 @@ pub fn followers(count: usize) -> Setup {
         ("fixed", Size::FixedLots(3)),
     ];
     let rows = sizes.into_iter().take(count).map(|(name, size)| Follower {
-        max_lots: u32::MAX,
+        max_lots: Some(u32::MAX),
         ..follower(name, size)
     });
     setup(&rows.collect::<Vec<_>>())

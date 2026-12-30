@@ -77,8 +77,11 @@ impl UserLoop {
     }
 
     /// What a lead has filled today proves that its market is open, whatever the
-    /// calendar says.
+    /// calendar says. A paper account trades at any hour, so it proves nothing.
     pub(super) fn prove_open(&self, account: &AccountId) {
+        if self.ctx.papers.is_listed(account) {
+            return;
+        }
         for (instrument, at) in self.rows.filled_on(account, self.ctx.clock.now()) {
             self.ctx.calendar.prove(&instrument, at);
         }

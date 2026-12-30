@@ -43,9 +43,9 @@ fn check_order_id(id: &str) -> Result<(), CirrusError> {
     }
 }
 
-/// A limit of 0 is sent on as a market order, so it is never sent.
+/// Cirrus takes a limit of 0 as a market order, so nobody gets one by mistake.
 fn check_entry(order: &EntryOrder) -> Result<(), CirrusError> {
-    if order.price <= Decimal::ZERO {
+    if order.price.is_some_and(|price| price <= Decimal::ZERO) {
         return Err(invalid("the price must be above 0"));
     }
     if order.quantity <= 0 {

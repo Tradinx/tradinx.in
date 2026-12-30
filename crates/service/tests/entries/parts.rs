@@ -127,7 +127,7 @@ async fn an_order_that_the_broker_splits_is_added_up() {
     ] {
         let desk = Desk::new(name, &["F1"]).await;
         desk.fake().script(Behaviour::RestUnfilled);
-        desk.change_setup(|setup| setup.followers[0].max_lots = 100)
+        desk.change_setup(|setup| setup.followers[0].max_lots = Some(100))
             .await;
         let sent = desk.sent(825).await;
         desk.snapshot("F1").await;
@@ -162,7 +162,7 @@ async fn an_order_that_the_broker_splits_is_added_up() {
 #[tokio::test]
 async fn a_split_never_takes_back_what_has_filled() {
     let desk = Desk::new("split_partly", &["F1"]).await;
-    desk.change_setup(|setup| setup.followers[0].max_lots = 100)
+    desk.change_setup(|setup| setup.followers[0].max_lots = Some(100))
         .await;
     desk.fake().script(Behaviour::RestUnfilled);
     let sent = desk.sent(825).await;

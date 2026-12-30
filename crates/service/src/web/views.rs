@@ -222,9 +222,9 @@ fn settings(row: &Follower, look: &Look) -> FollowerInput {
             Size::FixedLots(lots) => setup_input::Size::FixedLots(lots),
         },
         max_lots: row.max_lots,
-        daily_loss: row.daily_loss.normalize(),
+        daily_loss: row.daily_loss.map(|loss| loss.normalize()),
         max_delay_secs: row.max_delay_secs,
-        max_gap_pct: row.max_gap_pct.normalize(),
+        max_gap_pct: row.max_gap_pct.map(|gap| gap.normalize()),
         segments: row.segments.iter().copied().map(Into::into).collect(),
         products: row.products.iter().filter_map(ProductName::of).collect(),
     }

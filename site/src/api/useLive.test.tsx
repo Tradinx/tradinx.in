@@ -36,6 +36,17 @@ test('the_last_values_stay_with_their_age_when_the_api_is_away', async () => {
   expect(result.current).toMatchObject({ value: 'closed', failure: null })
 })
 
+test('what is seldom asked for is asked again soon after a failure', async () => {
+  const ask = vi.fn(async () => 'open')
+  const { result } = renderHook(() => useLive('a', ask, 300 * SECOND))
+  await wait(0)
+  ask.mockImplementationOnce(async () => { throw failure() })
+  await wait(300 * SECOND)
+  expect(result.current.failure).not.toBeNull()
+  await wait(5 * SECOND)
+  expect(result.current).toMatchObject({ value: 'open', failure: null })
+})
+
 test('a_hidden_page_asks_nothing', async () => {
   const ask = vi.fn(async () => 1)
   renderHook(() => useLive('a', ask, 5 * SECOND))

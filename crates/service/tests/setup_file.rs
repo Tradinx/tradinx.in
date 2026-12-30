@@ -48,6 +48,18 @@ fn refusal(text: &str) -> FileError {
 }
 
 #[test]
+fn null_means_no_limit() {
+    let limits = ["max_lots", "daily_loss", "max_delay_secs", "max_gap_pct"];
+    let mut file = file();
+    let first = file["followers"][0].as_object_mut().unwrap();
+    first.extend(limits.map(|name| (name.to_string(), Value::Null)));
+    let setup = read("user-a", &file.to_string(), &[]).unwrap();
+    let row = &setup.followers[0];
+    assert_eq!((row.max_lots, row.max_delay_secs), (None, None));
+    assert_eq!((row.daily_loss, row.max_gap_pct), (None, None));
+}
+
+#[test]
 fn a_file_becomes_a_setup_that_is_off() {
     let setup = read("user-a", &file().to_string(), &[]).unwrap();
 
@@ -57,10 +69,10 @@ fn a_file_becomes_a_setup_that_is_off() {
         size: Size::FixedLots(2),
         segments: BTreeSet::from([Segment::Options]),
         products: BTreeSet::from([Product::Mis]),
-        max_lots: 4,
-        daily_loss: dec!(2500.5),
-        max_delay_secs: 5,
-        max_gap_pct: dec!(0.1),
+        max_lots: Some(4),
+        daily_loss: Some(dec!(2500.5)),
+        max_delay_secs: Some(5),
+        max_gap_pct: Some(dec!(0.1)),
         state: FollowerState::On,
     };
     let expected = Setup {
