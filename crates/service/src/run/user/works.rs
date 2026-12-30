@@ -58,8 +58,12 @@ impl UserLoop {
             let is_of_today = day == india::day(self.ctx.clock.now());
             match told {
                 Some(row) if india::day(row.first_at) <= day => {}
+                // The user has marked it as done.
+                None if is_of_today && self.ctx.failures.is_saved() => {}
                 None if is_of_today => {
-                    store.raise_alert(user, &texts::copying_stopped()).await?;
+                    let alert = texts::copying_stopped();
+                    let raise = store.raise_alert_since(user, &alert, Some(since));
+                    raise.await?;
                 }
                 // The alert would say that it began today, or it was saved only after
                 // midnight and does.

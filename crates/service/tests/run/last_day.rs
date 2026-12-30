@@ -7,7 +7,7 @@ use mongodb::bson::doc;
 use rust_decimal_macros::dec;
 use tokio::time::sleep;
 use tradinx::alerts::AlertKind;
-use tradinx::run::{DeleteError, Deleted, NotReady};
+use tradinx::run::{ChangeError, DeleteError, Deleted, NotReady, TurnOnError};
 use tradinx_core::{FollowerState, Setup, SetupState, Side};
 use tradinx_fake_cirrus::Behaviour;
 
@@ -52,7 +52,10 @@ async fn a_setup_that_is_on_is_not_deleted() {
         let without_price = Vec::new();
         assert_eq!(
             house.delete(&service, "S1").await,
-            Deleted { without_price }
+            Deleted {
+                without_price,
+                day_unreadable: Vec::new()
+            }
         );
     }
     assert_eq!(house.store().setups(USER).await, Ok(Vec::new()));
@@ -102,7 +105,13 @@ async fn whose_loss_is_not_known_is_said() {
     let deleted = house.delete(&service, "S1").await;
 
     let without_price = vec![account("F1")];
-    assert_eq!(deleted, Deleted { without_price });
+    assert_eq!(
+        deleted,
+        Deleted {
+            without_price,
+            day_unreadable: Vec::new()
+        }
+    );
 }
 
 /// F1 left S1 when it had lost 600. What its units lost after that is not of the
@@ -234,8 +243,39 @@ async fn a_deletion_that_takes_long_is_answered_and_goes_on() {
     let without_price = Vec::new();
     assert_eq!(
         house.delete(&service, "S1").await,
-        Deleted { without_price }
+        Deleted {
+            without_price,
+            day_unreadable: Vec::new()
+        }
     );
+}
+
+/// The setup waits for the same database, and is on after that or not. Whoever asks
+/// again is told.
+#[tokio::test]
+async fn other_requests_that_take_long_are_answered_too() {
+    let mut house = House::new("last_slow_others", &["F1"]).await;
+    house.timings.turn_on = Duration::from_secs(2);
+    let service = house.start().await;
+    in_charge(&service).await;
+    let wanted = house.setup().await;
+    let slow = doc! { "blockConnection": true, "blockTimeMS": 3_000 };
+    let turn = house.world.db.fail("alwaysOn", "find", slow).await;
+    let runner = service.runner.clone();
+    let on = tokio::spawn(async move { runner.turn_on(USER, "S1", true).await });
+    let runner = service.runner.clone();
+    let off = tokio::spawn(async move { runner.turn_off(USER, "S1", true).await });
+    let runner = service.runner.clone();
+    let applied = tokio::spawn(async move { runner.apply(USER, &wanted).await });
+    sleep(Duration::from_millis(100)).await;
+
+    house.world.time.pass(2);
+
+    assert_eq!(in_time(off).await.unwrap(), Err(ChangeError::GoesOn));
+    assert_eq!(in_time(applied).await.unwrap(), Err(ChangeError::GoesOn));
+    house.world.time.pass(10);
+    assert_eq!(in_time(on).await.unwrap(), Err(TurnOnError::GoesOn));
+    house.world.db.stop_failing(turn).await;
 }
 
 async fn is_there(house: &House) -> bool {

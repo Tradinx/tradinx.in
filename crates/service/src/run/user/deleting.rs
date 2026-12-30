@@ -20,6 +20,8 @@ pub struct Deleted {
     /// Followers with open units that nobody knows a price of. What these have
     /// lost today does not count for the daily loss.
     pub without_price: Vec<AccountId>,
+    /// The same for followers whose day cannot be read.
+    pub day_unreadable: Vec<AccountId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +29,9 @@ pub enum DeleteError {
     /// It cannot be done now.
     NotReady(NotReady),
     NotOff,
+    /// The access was removed, and the setup could not be saved as off yet. The user
+    /// has nothing to do for that.
+    NotOffYet,
     /// Copied units are still open, and nobody would exit them any more. The user
     /// must know that first.
     HoldsCopied,
@@ -41,6 +46,12 @@ impl fmt::Display for DeleteError {
         match self {
             DeleteError::NotReady(why) => why.fmt(f),
             DeleteError::NotOff => write!(f, "Turn the setup off first."),
+            DeleteError::NotOffYet => write!(
+                f,
+                "This service is still trying to save the setup as turned off, because the \
+                 access to Cirrus was removed. It copies and exits nothing meanwhile. Ask again \
+                 in a minute."
+            ),
             DeleteError::HoldsCopied => write!(
                 f,
                 "This setup still counts copied units as open. Once it is deleted, nothing knows \
@@ -96,7 +107,7 @@ impl UserLoop {
     }
 
     /// Also when the feed has not said it yet.
-    async fn has_no_access(&self) -> bool {
+    pub(super) async fn has_no_access(&self) -> bool {
         self.is_out || self.ctx.tokens.get(&self.ctx.user).await == Err(TokenError::AccessRemoved)
     }
 
@@ -105,10 +116,14 @@ impl UserLoop {
         let Some(setup) = store.setup(&user, &request.setup_id).await? else {
             return Ok(Deleted {
                 without_price: Vec::new(),
+                day_unreadable: Vec::new(),
             });
         };
         if setup.state != SetupState::Off {
-            return Err(DeleteError::NotOff);
+            return Err(match self.ctx.removed.is_not_off(&setup.id) {
+                true => DeleteError::NotOffYet,
+                false => DeleteError::NotOff,
+            });
         }
         let last = self.last_day(&setup).await?;
         // Right after a start the prices are still on their way. Without an
@@ -122,6 +137,7 @@ impl UserLoop {
             days,
             changed,
             without_price,
+            day_unreadable,
         } = last;
         let last = LastDays {
             book_version,
@@ -137,6 +153,9 @@ impl UserLoop {
         let delete = self.ctx.delete_setup(&setup, request.user_knows, &last);
         delete.await?;
         self.daily.days = Some((date, days));
-        Ok(Deleted { without_price })
+        Ok(Deleted {
+            without_price,
+            day_unreadable,
+        })
     }
 }

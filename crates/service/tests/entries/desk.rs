@@ -278,6 +278,7 @@ impl Desk {
             logged_in: followers.map(|row| row.account.clone()).collect(),
             day_pnl: BTreeMap::new(),
             day_unreadable: BTreeSet::new(),
+            unclear: BTreeSet::new(),
         };
         let book = self.book().await;
         let step = on_lead_order(&book, &setup, order, TICK, "app", Seen::Live, &conditions);

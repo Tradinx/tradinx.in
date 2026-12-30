@@ -85,6 +85,7 @@ impl Case {
                 logged_in: BTreeSet::from([account()]),
                 day_pnl: BTreeMap::new(),
                 day_unreadable: BTreeSet::new(),
+                unclear: BTreeSet::new(),
             },
         }
     }
@@ -173,11 +174,22 @@ fn limit_never_passes_the_gap() {
 }
 
 #[test]
-fn a_gap_smaller_than_a_tick_stays_inside_it() {
-    assert_eq!(
-        limit_price(Buy, dec!(102.33), dec!(0.01), dec!(0.05)),
-        Some(dec!(102.30))
-    );
+fn a_gap_is_at_least_one_tick() {
+    let limit = |side, fill| limit_price(side, fill, dec!(1), dec!(0.05));
+    assert_eq!(limit(Buy, dec!(2)), Some(dec!(2.05)));
+    assert_eq!(limit(Sell, dec!(2)), Some(dec!(1.95)));
+    // And not one more: 102.33 is an average of several fills.
+    let tight = limit_price(Buy, dec!(102.33), dec!(0.01), dec!(0.05));
+    assert_eq!(tight, Some(dec!(102.35)));
+    assert_eq!(limit(Buy, dec!(0.05)), Some(dec!(0.10)));
+    assert_eq!(limit(Sell, dec!(0.05)), Some(dec!(0.05)));
+}
+
+#[test]
+fn nothing_is_bought_a_tick_above_no_price() {
+    for fill in [dec!(0), dec!(-0.01)] {
+        assert_eq!(limit_price(Buy, fill, dec!(1), dec!(0.05)), None);
+    }
 }
 
 #[test]
@@ -220,7 +232,6 @@ fn a_sell_limit_is_at_least_one_tick() {
 
 #[test]
 fn a_limit_of_zero_or_less_is_no_limit() {
-    assert_eq!(limit_price(Buy, dec!(0.04), dec!(1), dec!(0.05)), None);
     assert_eq!(limit_price(Buy, dec!(0), dec!(1), dec!(0)), None);
     assert_eq!(limit_price(Sell, dec!(1), dec!(100), dec!(0)), None);
     assert_eq!(limit_price(Sell, dec!(1), dec!(200), dec!(0)), None);
@@ -244,9 +255,10 @@ fn checks_run_in_the_design_order() {
     case.follower.products.clear();
     case.holds_other_side = true;
     case.conditions.day_unreadable.insert(account());
+    case.conditions.unclear.insert(instrument("I1"));
     case.lots = 100;
 
-    let fixes: [Fix; 10] = [
+    let fixes: [Fix; 11] = [
         (SkipReason::SetupPaused, |c| c.setup.state = SetupState::On),
         (SkipReason::FollowerPaused, |c| {
             c.follower.state = FollowerState::On
@@ -261,6 +273,9 @@ fn checks_run_in_the_design_order() {
             c.follower.products.insert(Product::Mis);
         }),
         (SkipReason::TooLate, |c| c.fill.at = Some(now())),
+        (SkipReason::LeadPositionUnclear, |c| {
+            c.conditions.unclear = [instrument("I2")].into()
+        }),
         (SkipReason::HoldsOtherSide, |c| c.holds_other_side = false),
         (SkipReason::MaxLots, |c| c.lots = 1),
         (SkipReason::DayUnreadable, |c| {
@@ -498,6 +513,7 @@ fn start_day_counts_carried_units_from_the_previous_close() {
                 left: dec!(100),
                 base: dec!(220),
                 is_close: true,
+                is_unknown: false,
             }),
             ..held("I1", 100, dec!(100), dec!(0))
         }

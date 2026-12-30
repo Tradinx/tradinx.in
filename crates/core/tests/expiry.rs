@@ -285,6 +285,38 @@ fn an_order_that_is_heard_late_does_not_make_new_units_old() {
     assert_eq!(parts(&heard_again(&book)), (5, 0));
 }
 
+/// The lead holds -3 of the new contract, and the old 3 make the book flat with it. A
+/// night later the broker corrects the old order from 3 to 4, and only then the last
+/// day of the old contract is heard.
+#[test]
+fn a_night_does_not_forget_when_a_flat_contract_was_traded() {
+    let old = |filled| ended(order(&id_of(today()), Buy, filled));
+    let new = ended(order(&format!("{}8", id_of(tomorrow())), Sell, 3));
+    let book = run(&lead_holds(0), &one_to_one(), &[old(3), new]);
+    assert_eq!(net(&book, &i1()), 0);
+    let now = tomorrow() + Days::new(1);
+    let book = run(&prune(&book, now), &one_to_one(), &[old(4)]);
+
+    let known = with_expiry(&book, &instrument(), today(), now);
+
+    let after = with_expired(&known, now);
+    assert_eq!((parts(&after), net(&after, &i1())), ((1, 0), 1));
+    // So the user is asked to compare.
+    assert!(!is_over(&after, &instrument()));
+    assert_eq!(lead_differs(&after, &[(i1(), -3)]).len(), 1);
+}
+
+/// It is heard on that day itself, and the lead held the units before the start.
+#[test]
+fn a_last_day_that_is_heard_on_that_day_ends_units_from_before_the_start() {
+    let book = Book::begin("S1", &[], &[(i1(), 4)]);
+    let left = |heard_on| {
+        let known = with_expiry(&book, &instrument(), today(), heard_on);
+        net(&with_expired(&known, tomorrow()), &i1())
+    };
+    assert_eq!([left(today()), left(tomorrow())], [0, 4]);
+}
+
 /// Nobody was there on its last day, and nobody had heard of that before.
 #[test]
 fn a_contract_that_ended_while_nobody_looked_is_over() {

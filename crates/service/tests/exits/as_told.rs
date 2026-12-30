@@ -17,12 +17,11 @@ use crate::still_open::{old_order, refuse_cancels, sold_by_hand};
 
 const HELD_BACK: &str = "75 units of I1 in account F1 are still to be exited, and an order of an \
                          earlier exit that is still open at the broker can close them. Cancel it \
-                         in your broker's app. The units are then exited by themselves, so do not \
-                         exit them as well.";
+                         in your broker's app. After that the next exit follows by itself, so do \
+                         not exit them as well.";
 
-const OFF_FIRST: &str = "But make sure first that the setup is turned off: this service does not \
-                         see what you exit, and would otherwise exit as many again later, also \
-                         units of your own.";
+const DONE_FIRST: &str =
+    "then choose \"Done\" instead: nothing here exits them any more after that";
 
 /// F1 holds 75 of the user's own. The exit of 75 copied ones has waited for the
 /// open order of an earlier exit until it gave up.
@@ -58,7 +57,7 @@ async fn units_that_were_held_back_are_not_said_to_be_exited_after_a_stop() {
 
     let text = room.text_of(AlertKind::ExitNeeded).await;
     assert!(text.contains("nothing exits them now"), "{text}");
-    assert!(!text.contains("exited by themselves"), "{text}");
+    assert!(!text.contains("by itself"), "{text}");
 }
 
 /// The next exit waits for its second try when the order is seen open. So the
@@ -109,7 +108,7 @@ async fn units_exited_by_hand_are_exited_once_with_the_setup_off() {
         room.fake().script(REFUSED);
         room.sell("2", 75).await;
         let text = names(&room, AlertKind::ExitNeeded, 75).await;
-        assert!(text.contains(OFF_FIRST), "{text}");
+        assert!(text.contains(DONE_FIRST), "{text}");
 
         if is_off {
             let off = |setup: &mut Setup| setup.state = SetupState::Off;
@@ -236,7 +235,7 @@ async fn what_was_told_changes_as_soon_as_the_follower_gets_no_exits() {
         for left in ["failed", "held_back", "in_doubt"] {
             let (room, kind) = left_open(&format!("{left}:{what}")).await;
             let (before, kinds) = (room.text_of(kind).await, room.alert_kinds().await);
-            assert!(before.contains("by themselves"), "{before}");
+            assert!(before.contains("by itself"), "{before}");
 
             room.desk.change_setup(change).await;
 
@@ -245,7 +244,7 @@ async fn what_was_told_changes_as_soon_as_the_follower_gets_no_exits() {
             for word in ["by themselves", "by itself"] {
                 assert!(!after.contains(word), "{after}");
             }
-            assert!(after.contains(OFF_FIRST), "{after}");
+            assert!(after.contains("hoose \"Done\""), "{after}");
             assert_eq!(room.alert_kinds().await, kinds, "none is new");
         }
     }
@@ -270,11 +269,11 @@ async fn what_was_told_changes_back_when_the_follower_gets_exits_again() {
             assert!(!text.contains(old), "{text}");
         }
         let when = match kind {
-            AlertKind::UnknownResult => "the units are exited by themselves",
+            AlertKind::UnknownResult => "the next exit follows by itself",
             _ => "They go with a later one",
         };
         assert!(text.contains(when), "{text}");
-        assert!(text.contains(OFF_FIRST), "{text}");
+        assert!(text.contains("hoose \"Done\""), "{text}");
         assert_eq!(room.alert_kinds().await, kinds, "none is new");
     }
 }
@@ -301,7 +300,7 @@ async fn what_was_told_stays_while_the_follower_still_gets_exits() {
     for left in ["failed", "held_back", "in_doubt"] {
         let (room, kind) = left_open(&format!("{left}:stays")).await;
         let before = room.text_of(kind).await;
-        assert!(before.contains("by themselves"), "{before}");
+        assert!(before.contains("by itself"), "{before}");
 
         let change = |setup: &mut Setup| setup.followers[0].max_lots += 1;
         room.desk.change_setup(change).await;
@@ -327,7 +326,7 @@ async fn an_exit_that_fails_after_a_stop_is_not_said_to_be_tried_again() {
 
     let text = names(&room, AlertKind::ExitNeeded, 75).await;
     assert!(text.contains("nothing exits them now"), "{text}");
-    assert!(!text.contains("by themselves"), "{text}");
+    assert!(!text.contains("by itself"), "{text}");
 }
 
 /// Cirrus has the request already when the user stops the exits, and carries it out

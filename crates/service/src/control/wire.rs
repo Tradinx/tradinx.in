@@ -57,6 +57,9 @@ pub enum Answer {
     TurnedOn {
         /// Followers that get no entries until they are logged in.
         not_logged_in: Vec<String>,
+        /// Followers whose loss of today from before this does not count.
+        #[serde(default)]
+        loss_not_kept: Vec<String>,
     },
     TurnedOff {
         was_on: bool,

@@ -1,13 +1,16 @@
 //! When an order can still fill today. Cirrus could keep one that is sent after
-//! closing for the next day, so nothing is sent then. Holidays need no list,
-//! because the lead cannot fill on one.
+//! closing for the next day, so nothing is sent then.
 //!
-//! All hours are in the table below, in India time. The start belongs to them
-//! and the end does not.
+//! The usual hours are in the table below, in India time. The start belongs to
+//! them and the end does not. `special` knows the days that are different.
+
+use std::collections::BTreeSet;
 
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc, Weekday};
 use tradinx_cirrus::InstrumentRow;
+use tradinx_core::InstrumentId;
 
+use super::special::{Contract, Known, Place};
 use crate::india::local;
 
 const STOCKS: Hours = Hours::new((9, 15), (15, 30));
@@ -20,6 +23,9 @@ const COMMODITIES: Hours = Hours::new((9, 0), (17, 0));
 const LATE_COMMODITIES: Hours = Hours::new((9, 0), (23, 55));
 /// The same while the US is on summer time.
 const LATE_COMMODITIES_IN_SUMMER: Hours = Hours::new((9, 0), (23, 30));
+
+/// The second session of MCX begins.
+pub(super) const EVENING: NaiveTime = time((17, 0));
 
 /// The underlying symbols of the late commodities.
 const LATE_UNDERLYINGS: [&str; 19] = [
@@ -77,14 +83,15 @@ impl From<InstrumentRow> for Market {
     }
 }
 
-/// `market` is None when Cirrus did not say what the instrument is.
-pub fn is_open(market: Option<&Market>, purpose: Purpose, now: DateTime<Utc>) -> bool {
-    let local = local(now);
-    if matches!(local.weekday(), Weekday::Sat | Weekday::Sun) {
-        return false;
+/// The market is None when Cirrus did not say what the instrument is.
+pub fn is_open(of: Contract<'_>, purpose: Purpose, now: DateTime<Utc>, known: &Known) -> bool {
+    if known.is_proven(of, now) {
+        return true;
     }
-    let possible = possible_hours(market, local.date());
-    let mut is_open = possible.iter().map(|hours| hours.has(local.time()));
+    let local = local(now);
+    let possible = possible_hours(of.market, local.date()).into_iter();
+    let mut is_open =
+        possible.map(|line| line.1.has(local.time()) && known.is_usual(of, line, now));
     match purpose {
         Purpose::Entry => is_open.all(|is_open| is_open),
         Purpose::Exit => is_open.any(|is_open| is_open),
@@ -93,28 +100,53 @@ pub fn is_open(market: Option<&Market>, purpose: Purpose, now: DateTime<Utc>) ->
 
 /// True once the market has opened on this day, also after it has closed. When it
 /// is not known which one that is, the latest opening of those possible counts.
-pub fn has_opened(market: Option<&Market>, now: DateTime<Utc>) -> bool {
+pub fn has_opened(of: Contract<'_>, now: DateTime<Utc>, known: &Known) -> bool {
     let local = local(now);
-    if matches!(local.weekday(), Weekday::Sat | Weekday::Sun) {
-        return false;
-    }
-    let mut possible = possible_hours(market, local.date()).into_iter();
-    possible.all(|hours| hours.start <= local.time())
+    let mut possible = possible_hours(of.market, local.date()).into_iter();
+    known.was_proven(of, now)
+        || possible.all(|line| line.1.start <= local.time() && known.is_usual(of, line, now))
+}
+
+/// What is open for certain: a place, or a contract in which a lead has just
+/// filled on a day that is not like others.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Open {
+    Place(Place),
+    Contract(InstrumentId),
+}
+
+/// Something new in it means that a market has opened.
+pub fn open_now(now: DateTime<Utc>, known: &Known) -> BTreeSet<Open> {
+    let time = local(now).time();
+    let is_open =
+        |line: &(Place, Hours)| line.1.has(time) && known.is_usual(Contract::default(), *line, now);
+    let places = PLACES.into_iter().filter(is_open);
+    let places = places.map(|(place, _)| Open::Place(place));
+    let proofs = known.proofs.iter().map(|proof| &proof.instrument);
+    let is_proven = |instrument: &&InstrumentId| {
+        let of = Contract {
+            instrument: Some(instrument),
+            market: None,
+        };
+        known.is_proven(of, now)
+    };
+    let proven = proofs.filter(is_proven).cloned().map(Open::Contract);
+    places.chain(proven).collect()
 }
 
 /// True once the market may have closed on this day.
 pub fn has_closed(market: Option<&Market>, now: DateTime<Utc>) -> bool {
     let local = local(now);
     let mut possible = possible_hours(market, local.date()).into_iter();
-    possible.any(|hours| hours.end <= local.time())
+    possible.any(|(_, hours)| hours.end <= local.time())
 }
 
-fn possible_hours(market: Option<&Market>, day: NaiveDate) -> Vec<Hours> {
+fn possible_hours(market: Option<&Market>, day: NaiveDate) -> Vec<(Place, Hours)> {
     market.map_or_else(any_hours, |market| market.possible_hours(day))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Hours {
+pub(super) struct Hours {
     start: NaiveTime,
     end: NaiveTime,
 }
@@ -127,7 +159,7 @@ impl Hours {
         }
     }
 
-    fn has(&self, time: NaiveTime) -> bool {
+    pub(super) fn has(&self, time: NaiveTime) -> bool {
         (self.start..self.end).contains(&time)
     }
 }
@@ -139,30 +171,57 @@ const fn time((hour, minute): (u32, u32)) -> NaiveTime {
     }
 }
 
+const PLACES: [(Place, Hours); 5] = [
+    (Place::Nse, STOCKS),
+    (Place::Bse, STOCKS),
+    (Place::NseCurrencies, CURRENCIES),
+    (Place::BseCurrencies, CURRENCIES),
+    (Place::Mcx, LATE_COMMODITIES),
+];
+
 /// The shortest and the longest hours that there are.
-fn any_hours() -> Vec<Hours> {
-    vec![STOCKS, LATE_COMMODITIES]
+fn any_hours() -> Vec<(Place, Hours)> {
+    vec![
+        (Place::Nse, STOCKS),
+        (Place::Bse, STOCKS),
+        (Place::Mcx, LATE_COMMODITIES),
+    ]
 }
 
 impl Market {
     /// One, or more when what is known fits more than one line of the table.
-    fn possible_hours(&self, day: NaiveDate) -> Vec<Hours> {
-        match self.exchange.as_str() {
-            "NSE" | "BSE" if self.is_contract() => self.contract_hours(day),
-            "NSE" | "BSE" if self.kind.is_some() => vec![STOCKS],
-            "NSE" | "BSE" => vec![STOCKS, CONTRACTS],
-            "NFO" | "BFO" => self.contract_hours(day),
-            "CDS" | "BCD" => vec![CURRENCIES],
-            "MCX" => self.commodity_hours(day),
-            _ => any_hours(),
+    fn possible_hours(&self, day: NaiveDate) -> Vec<(Place, Hours)> {
+        let Some(place) = Place::of(&self.exchange) else {
+            return any_hours();
+        };
+        let hours = self.hours_of(place, day).into_iter();
+        hours.map(|hours| (place, hours)).collect()
+    }
+
+    fn hours_of(&self, place: Place, day: NaiveDate) -> Vec<Hours> {
+        match place {
+            Place::NseCurrencies | Place::BseCurrencies => vec![CURRENCIES],
+            Place::Mcx => self.commodity_hours(day),
+            Place::Nse | Place::Bse if self.is_contract() => self.contract_hours(day),
+            Place::Nse | Place::Bse if self.kind.is_some() => vec![STOCKS],
+            Place::Nse | Place::Bse => vec![STOCKS, CONTRACTS],
         }
+    }
+
+    /// The same exchange and segment.
+    pub(super) fn is_traded_with(&self, other: &Market) -> bool {
+        let place = |market: &Market| Place::of(&market.exchange);
+        place(self).is_some()
+            && place(self) == place(other)
+            && self.is_contract() == other.is_contract()
     }
 
     /// The exchange alone does not tell: Cirrus also lists contracts on `NSE`
     /// and `BSE`.
     fn is_contract(&self) -> bool {
         let is_kind = |kind: &str| kind.starts_with("FUT") || kind.starts_with("OPT");
-        self.expiry.is_some() || self.kind.as_deref().is_some_and(is_kind)
+        let has_stocks = matches!(self.exchange.as_str(), "NSE" | "BSE");
+        !has_stocks || self.expiry.is_some() || self.kind.as_deref().is_some_and(is_kind)
     }
 
     fn contract_hours(&self, day: NaiveDate) -> Vec<Hours> {

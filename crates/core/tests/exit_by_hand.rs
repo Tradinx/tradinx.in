@@ -6,8 +6,8 @@ use common::hand::*;
 use common::*;
 use tradinx_core::{
     done_by_hand, exit_by_hand, on_copy_ended, on_exit_dropped, on_exit_failed, on_exit_unknown,
-    on_units_gone, plan_exit, take_lead_position, units_due, units_too_many, Book, CatchUp, Copy,
-    NotYet, Side,
+    on_units_gone, plan_exit, plan_exit_within, take_lead_position, units_due, units_too_many,
+    Book, CatchUp, Copy, NotYet, Side,
 };
 use Side::{Buy, Sell};
 
@@ -65,6 +65,30 @@ fn a_second_press_gives_no_second_exit() {
     assert_eq!(press(&both_hold()), None);
     let other = |book: &Book| exit_by_hand(book, &account("G"), &i1(), "x", now());
     assert_eq!(other(&book), None);
+}
+
+/// The account holds fewer. The others are not in the exit, and stay as they were.
+#[test]
+fn an_exit_takes_no_more_than_the_account_holds() {
+    let (given, exit) = press(&four_and_six()).unwrap();
+    let within = |lot_size, most| {
+        let exit = Copy {
+            lot_size,
+            ..exit.clone()
+        };
+        let (book, units) = plan_exit_within(&given, &exit, most);
+        (units, open(&book, &one_to_one()))
+    };
+    for (lot_size, most, units) in [(1, 9, 6), (1, 6, 6), (1, 4, 4), (3, 5, 3), (3, 2, 0)] {
+        let (planned, open) = within(lot_size, most);
+        assert_eq!(planned, units, "{most} in lots of {lot_size}");
+        assert_eq!((open.exiting, open.left), (units, 6 - units));
+    }
+    let (book, units) = plan_exit_within(&given, &exit, 4);
+    let exit = Copy { units, ..exit };
+    let ended = on_copy_ended(&fill(&book, &exit, 4), &exit.id);
+    assert_eq!((parts(&ended), left(&ended)), ((4, 2), 2));
+    assert_eq!(asked(&ended), CatchUp::Nothing);
 }
 
 /// It may have sold them. Neither the user nor a rule sells them again.

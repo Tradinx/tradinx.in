@@ -59,7 +59,7 @@ pub fn lead_order(order: &OrderData) -> Result<LeadOrder, OddOrder> {
     })
 }
 
-fn side(side: OrderSide) -> Result<Side, OddOrder> {
+pub fn side(side: OrderSide) -> Result<Side, OddOrder> {
     match side {
         OrderSide::Buy => Ok(Side::Buy),
         OrderSide::Sell => Ok(Side::Sell),

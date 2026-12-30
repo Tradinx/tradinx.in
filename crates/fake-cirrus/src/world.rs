@@ -7,6 +7,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use tradinx_core::{OrderState, Product, Side};
 
+use crate::calendar::Calendar;
 use crate::control::broker_id;
 use crate::model::{FakeAccount, FakeInstrument, FakeOrder, Recorded, Split};
 use crate::oauth::{OAuth, Tokens};
@@ -17,6 +18,8 @@ use crate::stream::Streams;
 
 /// How long an answer is remembered under its key.
 const KEY_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// So many refused calls of one address in a minute, and Cirrus takes none any more.
+const MOST_REFUSED: usize = 30;
 
 pub struct Key {
     pub fingerprint: String,
@@ -46,6 +49,7 @@ pub struct World {
     /// Account ID to its user and the account.
     pub accounts: BTreeMap<String, (String, FakeAccount)>,
     pub instruments: BTreeMap<String, FakeInstrument>,
+    pub calendar: Calendar,
     pub orders: Vec<FakeOrder>,
     pub positions: Positions,
     /// The positions of accounts that Cirrus only reads when it is asked to, as
@@ -69,6 +73,11 @@ pub struct World {
     /// The time of day, when the test has its own.
     pub clock: Option<Box<dyn Fn() -> DateTime<Utc> + Send>>,
     pub streams: Streams,
+    /// How many calls were refused because of their login.
+    pub refused_calls: usize,
+    /// True when Cirrus stops after too many of them. For a test the minute never
+    /// ends.
+    pub counts_refused_calls: bool,
     sequence: u64,
 }
 
@@ -115,6 +124,10 @@ impl World {
             ..instrument
         };
         self.instruments.insert(instrument.id.clone(), instrument);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.counts_refused_calls && self.refused_calls >= MOST_REFUSED
     }
 
     pub fn user_of(&self, token: &str) -> Option<&String> {
@@ -214,6 +227,16 @@ impl World {
 
     pub fn time_of_day(&self) -> DateTime<Utc> {
         self.clock.as_ref().map_or_else(Utc::now, |clock| clock())
+    }
+
+    /// An instrument whose price is of now. The time stays away when the feed has never
+    /// said it.
+    pub fn price_now(&mut self, instrument: &str) -> &mut FakeInstrument {
+        let now = self.time_of_day();
+        let found = self.instruments.get_mut(instrument);
+        let found = found.expect("a known instrument");
+        found.ltp_at = found.ltp_at.map(|_| now);
+        found
     }
 
     /// The broker makes two orders out of this one. The first keeps the tag,

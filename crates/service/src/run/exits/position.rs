@@ -11,10 +11,10 @@
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use tradinx_core::Copy;
+use tradinx_core::{AccountId, Copy, PositionKey};
 
 use super::super::entries::feed::read_orders;
-use super::super::known::nets_of;
+use super::super::known::{nets_of, Nets};
 use super::super::login::with_login;
 use super::super::Ctx;
 use super::told::nothing_left_behind;
@@ -30,6 +30,8 @@ pub const LOOK_EVERY: Duration = Duration::from_millis(250);
 const LONGEST_READ: TimeDelta = TimeDelta::seconds(2);
 /// The positions of a broker can be behind its orders for this long.
 const POSITIONS_LAG: TimeDelta = TimeDelta::seconds(5);
+
+type Place<'a> = (&'a AccountId, &'a PositionKey);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Proof {
@@ -52,33 +54,68 @@ fn is_turned(copy: &Copy, net: i64) -> bool {
     net.signum() == copy.side.sign()
 }
 
-/// Reads the position until it is certainly from after the last fill.
+/// Whether an exit can close units of the user now.
 pub async fn prove(ctx: &Ctx, copy: &Copy) -> Proof {
-    let Some(filled_at) = last_fill(ctx, copy).await else {
-        return Proof::None;
-    };
+    match net_now(ctx, copy).await {
+        None => Proof::None,
+        Some(net) if is_turned(copy, net) => Proof::Turned,
+        Some(_) => Proof::NotTurned,
+    }
+}
+
+/// Reads the position until it is certainly from after the last fill. None when
+/// nobody can say.
+pub async fn net_now(ctx: &Ctx, copy: &Copy) -> Option<i64> {
+    let net = net_of(ctx, (&copy.follower, &copy.key), false).await?;
+    if net == 0 {
+        end_left_behind(ctx, copy).await;
+    }
+    Some(net)
+}
+
+/// The same for somebody who has just traded in another app: the broker is asked
+/// again, whatever is known.
+pub async fn new_net(ctx: &Ctx, account: &AccountId, key: &PositionKey) -> Option<i64> {
+    net_of(ctx, (account, key), true).await
+}
+
+async fn net_of(ctx: &Ctx, place: Place<'_>, is_asked_anew: bool) -> Option<i64> {
+    let filled_at = last_fill(ctx, place).await?;
+    let nets = nets_since(ctx, place.0, filled_at, is_asked_anew).await?;
+    Some(nets.get(place.1).copied().unwrap_or(0))
+}
+
+/// All positions of the follower, read from the broker after the last try of this
+/// exit was sent.
+pub async fn nets_since_try(ctx: &Ctx, copy: &Copy) -> Option<Nets> {
+    let sent_at = copy.tries.last()?.sent_at;
+    nets_since(ctx, &copy.follower, sent_at, false).await
+}
+
+async fn nets_since(
+    ctx: &Ctx,
+    account: &AccountId,
+    since: DateTime<Utc>,
+    is_asked_anew: bool,
+) -> Option<Nets> {
     let began = ctx.clock.steady();
+    let mut first = None;
     // The time of the position after which a new one was asked for last.
     let mut asked_after = None;
     loop {
-        let (read_at, net) = read(ctx, copy).await;
-        if read_at.is_some_and(|at| at - filled_at > LONGEST_READ) {
-            if net == 0 {
-                end_left_behind(ctx, copy).await;
-            }
-            return match is_turned(copy, net) {
-                true => Proof::Turned,
-                false => Proof::NotTurned,
-            };
+        let (read_at, nets) = read(ctx, account).await;
+        let is_new = !is_asked_anew || read_at > *first.get_or_insert(read_at);
+        if is_new && read_at.is_some_and(|at| at - since > LONGEST_READ) {
+            return Some(nets);
         }
         if asked_after != Some(read_at) {
             asked_after = Some(read_at);
             // The answer can take long, and the new position can be there
             // before it.
-            tokio::spawn(refresh(ctx.clone(), copy.clone()));
+            tokio::spawn(refresh(ctx.clone(), account.clone()));
         }
         if ctx.clock.steady().saturating_sub(began) >= LONGEST_LOOK {
-            return Proof::None;
+            return None;
         }
         ctx.clock.pause(READ_EVERY).await;
     }
@@ -91,48 +128,45 @@ async fn end_left_behind(ctx: &Ctx, copy: &Copy) {
     }
 }
 
-/// The position as Cirrus has it, and when that was read from the broker.
-async fn read(ctx: &Ctx, copy: &Copy) -> (Option<DateTime<Utc>>, i64) {
-    let (cirrus, account) = (&ctx.cirrus, &copy.follower);
+/// The positions as Cirrus has them, and when they were read from the broker.
+async fn read(ctx: &Ctx, account: &AccountId) -> (Option<DateTime<Utc>>, Nets) {
+    let cirrus = &ctx.cirrus;
     let call = |token| async move { cirrus.positions(&token, account).await };
     match with_login(ctx, call).await {
-        Ok(Some(positions)) => {
-            let net = nets_of(&positions.data).get(&copy.key).copied();
-            (positions.updated_at, net.unwrap_or(0))
-        }
-        Ok(None) => (None, 0),
+        Ok(Some(positions)) => (positions.updated_at, nets_of(&positions.data)),
+        Ok(None) => (None, Nets::new()),
         Err(error) => {
-            tracing::warn!(copy = copy.id, %error, "the position was not read");
-            (None, 0)
+            tracing::warn!(account = account.0, %error, "the positions were not read");
+            (None, Nets::new())
         }
     }
 }
 
-async fn refresh(ctx: Ctx, copy: Copy) {
-    ask_to_refresh(&ctx, &copy).await;
+async fn refresh(ctx: Ctx, account: AccountId) {
+    ask_to_refresh(&ctx, &account).await;
 }
 
 /// Asks Cirrus to read the account from the broker again. False when it did not
 /// take that.
-pub async fn ask_to_refresh(ctx: &Ctx, copy: &Copy) -> bool {
-    let (cirrus, account) = (&ctx.cirrus, &copy.follower);
+pub async fn ask_to_refresh(ctx: &Ctx, account: &AccountId) -> bool {
+    let cirrus = &ctx.cirrus;
     let ask = |token| async move { cirrus.refresh(&token, account).await };
     let asked = with_login(ctx, ask).await;
     if let Err(error) = &asked {
-        tracing::warn!(copy = copy.id, %error, "the account was not read again");
+        tracing::warn!(account = account.0, %error, "the account was not read again");
     }
     asked.is_ok()
 }
 
 /// When the last fill of the position was. The start of the day when there was
 /// none today, and None when nobody knows.
-async fn last_fill(ctx: &Ctx, copy: &Copy) -> Option<DateTime<Utc>> {
-    let (known, account) = (&ctx.known, &copy.follower);
+async fn last_fill(ctx: &Ctx, (account, key): Place<'_>) -> Option<DateTime<Utc>> {
+    let known = &ctx.known;
     if !known.has_order_book(account) && !read_orders(ctx, account).await {
         return None;
     }
     let now = ctx.clock.now();
-    let filled_at = known.last_fill(account, &copy.key, now);
+    let filled_at = known.last_fill(account, key, now);
     Some(filled_at.unwrap_or_else(|| india::midnight(now)))
 }
 
@@ -140,7 +174,7 @@ async fn last_fill(ctx: &Ctx, copy: &Copy) -> Option<DateTime<Utc>> {
 /// the last try was sent.
 pub async fn is_long_after_fill(ctx: &Ctx, copy: &Copy) -> bool {
     let sent_at = copy.tries.last().map(|last| last.sent_at);
-    let filled_at = last_fill(ctx, copy).await;
+    let filled_at = last_fill(ctx, (&copy.follower, &copy.key)).await;
     let times = sent_at.zip(filled_at);
     times.is_some_and(|(sent_at, filled_at)| sent_at - filled_at > POSITIONS_LAG)
 }

@@ -45,7 +45,6 @@ fn over(copy: &Copy, now: &BookNow) -> AlertChanges {
     let too_many = TooMany {
         certain: copy.closed_too_many,
         maybe: maybe_too_many(copy, units, held),
-        are_uncounted: !now.is_current,
         has_setup: now.has_setup,
     };
     let solved = Solved {
@@ -118,10 +117,9 @@ mod tests {
         assert!(!is_over(&known, today()));
     }
 
-    fn now(book: &Book, is_current: bool) -> BookNow {
+    fn now(book: &Book) -> BookNow {
         BookNow {
             book: book.clone(),
-            is_current,
             has_setup: true,
         }
     }
@@ -144,21 +142,19 @@ mod tests {
             let all = TooMany {
                 certain: 5,
                 maybe: may_be,
-                are_uncounted: false,
                 has_setup: true,
             };
-            assert_eq!(
-                over(&copy, &now(&book, true)).raised,
-                [too_much(&copy, all)]
-            );
-            let of_an_earlier_book = TooMany {
-                are_uncounted: true,
-                ..all
+            let told = over(&copy, &now(&book)).raised;
+            assert_eq!(told, [too_much(&copy, all)]);
+            // The book has counted the 5.
+            let known = Copy {
+                known_too_many: 5,
+                ..copy
             };
-            let told = over(&copy, &now(&book, false)).raised;
-            assert_eq!(told, [too_much(&copy, of_an_earlier_book)]);
+            let told = over(&known, &now(&book)).raised;
+            assert_eq!(told[0].uncounted, may_be);
         }
         let flat = Book::begin("S1", &[], &[]);
-        assert_eq!(over(&lost(75), &now(&flat, true)).raised, []);
+        assert_eq!(over(&lost(75), &now(&flat)).raised, []);
     }
 }

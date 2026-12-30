@@ -2,6 +2,7 @@
 //! port of this machine and follows the rules of the real API that the copier
 //! relies on. All its state is in one `World`.
 
+mod calendar;
 mod control;
 mod exit;
 mod feed;
@@ -124,6 +125,17 @@ impl FakeCirrus {
     /// This token stops working, and the streams it opened end.
     pub fn revoke_token(&self, token: &str) {
         self.world().revoke(token);
+    }
+
+    /// From now on Cirrus takes no call any more once it has refused too many.
+    pub fn count_refused_calls(&self) {
+        self.world().counts_refused_calls = true;
+    }
+
+    /// How many calls were refused so far because of their login. A stream that was
+    /// closed for it is one.
+    pub fn refused_calls(&self) -> usize {
+        self.world().refused_calls
     }
 
     /// Adds an account of that user, or replaces the one with the same ID.

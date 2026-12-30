@@ -12,7 +12,7 @@ use crate::world::{DAY, HOUR};
 /// The lead and F1 have bought 75 of the new contract. The broker has taken the
 /// 75 of the old one out, the book has not, and Cirrus still says the last day of
 /// the old one.
-async fn old_and_new(name: &str) -> (House, Service) {
+pub async fn old_and_new(name: &str) -> (House, Service) {
     let (house, service) = House::at_night(name, &["F1"]).await;
     house.lead(Side::Buy, 75);
     house.until_held("F1", 75).await;
@@ -26,10 +26,17 @@ async fn old_and_new(name: &str) -> (House, Service) {
     // Monday, 10:00 in India.
     house.world.time.pass(2 * DAY + 10 * HOUR);
     let service = house.start().await;
-    house.looked_at().await;
+    in_charge(&service).await;
+    // Soon after that the lead is asked about, and then nothing of it is copied.
+    house.pass_with_looks(3).await;
     house.lead(Side::Buy, 75);
-    until_counted(&house, 150).await;
-    assert_eq!((house.held("F1").await, house.position("F1")), (150, 75));
+    // No time passes, because an entry that waits for too long is not sent.
+    house
+        .until("F1 has not copied it", || async {
+            house.held("F1").await == 150 && house.open_copies().await.is_empty()
+        })
+        .await;
+    assert_eq!((counted(&house).await, house.position("F1")), (150, 75));
     let change = |found: &mut FakeInstrument| found.expiry = Some("2027-01-15".into());
     house.fake().change_instrument(INSTRUMENT, change);
     let service = again(&house, service).await;

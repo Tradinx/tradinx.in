@@ -9,13 +9,15 @@
 //! An alert about 0 units ends what was told about them.
 
 mod behind;
-mod beside;
 mod cause;
 mod late;
 mod stop;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod text_tests;
 mod texts;
+mod total;
 mod words;
 
 use tradinx_core::{
@@ -24,17 +26,17 @@ use tradinx_core::{
 };
 
 pub use behind::{
-    closed_after_stop, closed_late, of_an_earlier_exit, of_named_units, of_the_book_before,
-    of_units_beyond,
+    closed_after_stop, closed_late, due_behind, of_an_earlier_exit, of_named_units,
+    of_the_book_before, of_units_beyond,
 };
-pub use beside::{bare, told_apart};
 use cause::cause_and_units;
 pub use cause::Cause;
-pub use late::{late, own_units, units_left, Late};
+pub use late::{is_explained_now, late, own_units, units_left, Late};
 pub use stop::{of_a_start, of_a_stop, started};
-pub use texts::{too_much, units_at, Sale, TooMany};
+pub use texts::{gone_unseen, too_much, units_at, Sale, TooMany};
 use texts::{Left, Place};
-pub use words::{off_first, CANCEL_AND_EXIT, EXITED, EXITED_SOME, SOLD, UNSEEN};
+pub use total::{bare, in_all};
+pub use words::{off_first, SOLD, UNSEEN};
 
 use crate::alerts::{About, Alert, AlertKind};
 
@@ -119,11 +121,6 @@ fn places<'a>(book: &'a Book, open: &'a [Alert]) -> Vec<Place<'a>> {
     places
 }
 
-/// True when the units of this alert were sold. Only its text says that.
-fn names_sold(alert: &Alert) -> bool {
-    alert.text.contains(SOLD)
-}
-
 fn place<'a>(
     setup_id: &'a str,
     account: &'a AccountId,
@@ -153,9 +150,13 @@ fn of_place(
     let doubted: i64 = units.in_doubt.iter().map(|(_, units)| *units).sum();
     let copied = copied_units(book, place.account, place.key).abs();
     let most = copied - doubted - units.exiting;
+    // All that was named goes with the exit that the user has just asked for.
+    let is_asked = news.is_some_and(|news| *news.cause == Cause::Asked);
     let causes = (
         news.map(|news| news.cause),
-        named.and_then(|named| named.cause.as_ref().zip(named.units)),
+        named
+            .filter(|_| !is_asked)
+            .and_then(|named| named.cause.as_ref().zip(named.units)),
     );
     let is_copying = setup.is_some_and(|setup| setup.is_copying(place.account));
     let place = Place {
@@ -189,9 +190,13 @@ fn is_change(alert: &Alert, open: &[Alert]) -> bool {
     }
 }
 
-/// True when one takes the place of the other.
+/// True when one takes the place of the other. One book after the other can leave
+/// units behind, some of them bought and some sold. Those never add up.
 pub(crate) fn is_about_the_same(one: &Alert, other: &Alert) -> bool {
     let is_same = match one.kind.about() {
+        _ if one.kind == AlertKind::LeftBehind && one.is_sold != other.is_sold => false,
+        // Units that no book has may be told beside those that one has.
+        _ if one.is_worked_out() != other.is_worked_out() => false,
         About::Copy => one.copy_id == other.copy_id && one.setup_id == other.setup_id,
         About::Setup => one.setup_id == other.setup_id,
         About::Account => true,

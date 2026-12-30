@@ -18,6 +18,9 @@ fn of(kind: AlertKind, name: Option<&str>, text: &str) -> Alert {
         units: None,
         cause: None,
         unsaved: Vec::new(),
+        is_sold: false,
+        lead_holds: None,
+        uncounted: 0,
     }
 }
 

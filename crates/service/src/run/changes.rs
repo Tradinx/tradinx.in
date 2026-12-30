@@ -3,7 +3,7 @@
 
 use tradinx_core::Setup;
 
-use super::user::{Applied, Apply, ChangeError, How, Request, TurnOff, TurnedOff};
+use super::user::{Applied, Apply, ChangeError, How, NotReady, Request, TurnOff, TurnedOff};
 use super::{Now, Runner};
 use crate::store::SavedSetup;
 
@@ -26,8 +26,7 @@ impl Runner {
                 answer,
             })
         };
-        let answer = self.ask(user, request).await;
-        answer.unwrap_or_else(|why| Err(ChangeError::NotReady(why)))
+        changed(self.ask_in_time(user, request).await)
     }
 
     /// True for a setup that counts as off, although it could not be saved as that
@@ -86,7 +85,14 @@ impl Runner {
                 answer,
             })
         };
-        let answer = self.ask(user, request).await;
-        answer.unwrap_or_else(|why| Err(ChangeError::NotReady(why)))
+        changed(self.ask_in_time(user, request).await)
+    }
+}
+
+fn changed<T>(answer: Result<Option<Result<T, ChangeError>>, NotReady>) -> Result<T, ChangeError> {
+    match answer {
+        Ok(Some(answer)) => answer,
+        Ok(None) => Err(ChangeError::GoesOn),
+        Err(why) => Err(ChangeError::NotReady(why)),
     }
 }

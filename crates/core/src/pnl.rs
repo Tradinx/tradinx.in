@@ -14,7 +14,7 @@ use crate::types::{AccountId, InstrumentId};
 /// has booked nothing yet and counts from the previous close. While that is not
 /// known it counts from the last price that was, so that an old loss does not
 /// count again. A price of 0 is not known. With neither it keeps its old base
-/// price.
+/// price, and counts for nothing until one of them comes. Call it again then.
 ///
 /// A row that holds nothing stays on its day, so that it is seen when that is
 /// over. Its next fill starts its new day.
@@ -24,11 +24,18 @@ pub fn start_day(
     last_prices: &BTreeMap<InstrumentId, Decimal>,
     today: NaiveDate,
 ) -> Book {
-    book.with_rows(|row| match row.units {
-        0 => row.clone(),
-        _ => {
-            let close = known(previous_closes, row);
-            row.started(today, close, known(last_prices, row))
+    book.with_rows(|row| {
+        let (close, last_price) = (known(previous_closes, row), known(last_prices, row));
+        let row = match row.units {
+            0 => row.clone(),
+            _ => row.started(today, close, last_price),
+        };
+        let unknown = row.carried.as_ref().filter(|_| !row.has_known_base());
+        match (unknown, close.or(last_price)) {
+            (Some(carried), Some(base)) if row.day == today => {
+                row.with_base(carried, base, close.is_some())
+            }
+            _ => row,
         }
     })
 }
@@ -49,7 +56,7 @@ pub fn with_closes(
         let is_final = |carried: &Carried| carried.is_close && opened.contains(&row.key.instrument);
         let carried = row.carried.as_ref().filter(|carried| !is_final(carried));
         match (carried, known(previous_closes, row)) {
-            (Some(carried), Some(close)) => row.with_close(carried, close),
+            (Some(carried), Some(close)) => row.with_base(carried, close, true),
             _ => row.clone(),
         }
     })
@@ -92,13 +99,19 @@ impl Held {
                 left: Decimal::from(self.units.abs()),
                 base,
                 is_close: close.is_some(),
+                is_unknown: close.or(last_price).is_none(),
             }),
             ..self.clone()
         }
     }
 
-    fn with_close(&self, carried: &Carried, close: Decimal) -> Held {
-        let change = close - carried.base;
+    /// False while nobody knows from which price its loss of this day counts.
+    pub fn has_known_base(&self) -> bool {
+        !self.carried.as_ref().is_some_and(|row| row.is_unknown)
+    }
+
+    fn with_base(&self, carried: &Carried, base: Decimal, is_close: bool) -> Held {
+        let change = base - carried.base;
         let open = Decimal::from(self.units.abs());
         // The base price is an average over the open units.
         let moved = (change * carried.left).checked_div(open);
@@ -107,8 +120,9 @@ impl Held {
             day_base_price: self.day_base_price + moved.unwrap_or_default(),
             realised_today: self.realised_today - change * sold * self.multiplier,
             carried: Some(Carried {
-                base: close,
-                is_close: true,
+                base,
+                is_close,
+                is_unknown: false,
                 ..carried.clone()
             }),
             ..self.clone()
@@ -191,7 +205,8 @@ fn with_key<K: Ord, V>(map: BTreeMap<K, V>, key: K, value: V) -> BTreeMap<K, V> 
 
 /// One account's profit or loss today: what was booked today plus what the open
 /// units are up or down since their base price. `prices` holds last prices. A
-/// row without a price adds only what is booked.
+/// row without a price adds only what is booked, and one whose base is not known
+/// nothing.
 pub fn day_pnl(
     book: &Book,
     account: &AccountId,
@@ -204,7 +219,7 @@ pub fn day_pnl(
 }
 
 fn booked(row: &Held, today: NaiveDate) -> Decimal {
-    if row.day < today {
+    if row.day < today || !row.has_known_base() {
         Decimal::ZERO
     } else {
         row.realised_today
@@ -213,7 +228,9 @@ fn booked(row: &Held, today: NaiveDate) -> Decimal {
 
 fn open(row: &Held, prices: &BTreeMap<InstrumentId, Decimal>) -> Decimal {
     match prices.get(&row.key.instrument) {
-        Some(last) => Decimal::from(row.units) * (*last - row.day_base_price) * row.multiplier,
-        None => Decimal::ZERO,
+        Some(last) if row.has_known_base() => {
+            Decimal::from(row.units) * (*last - row.day_base_price) * row.multiplier
+        }
+        _ => Decimal::ZERO,
     }
 }

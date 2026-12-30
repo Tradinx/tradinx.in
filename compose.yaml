@@ -8,6 +8,13 @@ services:
     restart: unless-stopped
     # The stop lets everything end that has begun, which takes up to 55 seconds.
     stop_grace_period: 70s
+    # Each connection is a file: 1,000 of visitors, one for the feed of each user,
+    # and those to Cirrus and the database.
+    ulimits:
+      nofile: 65536
+    # A fault in one part must not take the whole computer.
+    mem_limit: 1g
+    pids_limit: 1000
     depends_on:
       mongodb:
         condition: service_healthy
@@ -48,7 +55,7 @@ services:
 
   mongodb:
     # The tests run with the same version.
-    image: mongo:7.0.48
+    image: mongo:7.0.48@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1
     restart: unless-stopped
     # Its log would hide what the start command says about the service.
     attach: false
@@ -57,6 +64,9 @@ services:
     # for this long.
     command: [--replSet, rs, --bind_ip_all, --setParameter, transactionLifetimeLimitSeconds=5]
     user: mongodb
+    # It keeps its own memory well below this.
+    mem_limit: 2g
+    pids_limit: 1000
     environment:
       HOME: /tmp
     # No port and no way out: only the service reaches it.

@@ -5,9 +5,9 @@ use rust_decimal_macros::dec;
 use tradinx::store::{Lease, Saved, StoreError};
 use tradinx_core::{
     AccountId, Book, Carried, Copy, CopyKind, CopyState, ExitTry, Exiting, Expiry, Fill, Follower,
-    FollowerState, Held, InDoubt, InstrumentId, Layer, LeadProgress, Part, Planned, PositionKey,
-    Product, Refused, SeenClose, Setup, SetupState, Share, Side, Size, SkipReason, Step, StillHeld,
-    Waiting,
+    FollowerState, Held, InDoubt, InstrumentId, Layer, LeadProgress, MissedCover, Part, Planned,
+    PositionKey, Product, Refused, SeenClose, Setup, SetupState, Share, Side, Size, SkipReason,
+    Step, StillHeld, Waiting,
 };
 
 use crate::mongo::TestDb;
@@ -79,6 +79,7 @@ fn full_held() -> Held {
             left: dec!(33.333333333333333333333333333),
             base: dec!(119.95),
             is_close: true,
+            is_unknown: false,
         }),
         shares: vec![
             (
@@ -170,6 +171,7 @@ pub fn full_book(setup_id: &str) -> Book {
             side: Side::Buy,
             units: 50,
             lot_size: 25,
+            cover_day: Some(now().date_naive()),
         }],
         exiting: vec![full_exiting()],
         in_doubt: vec![InDoubt {
@@ -195,6 +197,11 @@ pub fn full_book(setup_id: &str) -> Book {
             before: Some(dec!(99.95)),
         }],
         traded: vec![(InstrumentId("I1".to_string()), now().date_naive())],
+        missed_cover: vec![MissedCover {
+            account: account("G"),
+            instrument: InstrumentId("I1".to_string()),
+            day: now().date_naive(),
+        }],
     }
 }
 
@@ -226,7 +233,9 @@ pub fn copy(id: &str) -> Copy {
         never_placed: 0,
         closed_too_many: 0,
         maybe_too_many: 0,
+        known_too_many: 0,
         is_left_behind: false,
+        asked_while: None,
         filled_units: 0,
         average_price: None,
         attempt: 0,

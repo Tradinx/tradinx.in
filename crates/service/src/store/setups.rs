@@ -7,10 +7,9 @@ use mongodb::ClientSession;
 use tradinx_core::{validate, Follower, FollowerState, Setup, SetupState};
 
 use crate::alerts::Alert;
-use crate::open::{bare, holds_copied, of_a_start, of_a_stop, started};
+use crate::open::{holds_copied, of_a_start, of_a_stop, started};
 
 use super::error::{code, DUPLICATE_KEY};
-use super::open::Writer;
 use super::rows::{by_id, AccountRow, BookRow, RowId, SetupRow};
 use super::transaction::{Failure, Work};
 use super::{all, limited, names, Found, Store, StoreError, Unreadable};
@@ -169,6 +168,20 @@ impl Store {
         let find = setups.find_one(by_id(user, setup_id));
         let row = limited(async { find.await }).await?;
         Ok(row.map(|row| row.setup))
+    }
+
+    /// The setup and its version, which is another one after every save of it. Whoever
+    /// changes it for a caller that has seen a version compares the two first, and gives
+    /// this setup to `change_setup` as `before`: then nothing can come in between.
+    pub async fn setup_with_version(
+        &self,
+        user: &str,
+        setup_id: &str,
+    ) -> Result<Option<(Setup, String)>, StoreError> {
+        let setups = self.setup_rows();
+        let find = setups.find_one(by_id(user, setup_id));
+        let row = limited(async { find.await }).await?;
+        Ok(row.map(|row| (row.setup, row.write.to_hex())))
     }
 
     /// Makes sure that the setup is still what the caller read, until this
@@ -390,13 +403,13 @@ impl Work for SaveSetup<'_> {
         let setups = store.setup_rows();
         let replace = setups.replace_one(by_id(user, id), self.row(saved));
         replace.upsert(true).session(&mut *session).await?;
-        let saved = store.alerts_about_units(user, id, session).await?;
-        let open = bare(&saved);
+        let open = store.alerts_about_units(user, id, session).await?;
         let mut changed = of_a_stop(self.after, &open);
         changed.extend(self.of_a_start(store, &open, session).await?);
         let write = self.write;
-        let by = Writer { user, write, now };
-        store.change_units(by, (&saved, &changed), session).await?;
+        store
+            .change_each(user, &changed, write, now, session)
+            .await?;
         store.free_accounts(user, id, session).await?;
         let accounts = store.setup_accounts();
         let insert = accounts.insert_many(self.account_rows()).session(session);

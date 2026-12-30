@@ -13,10 +13,7 @@ fn variables() -> BTreeMap<&'static str, String> {
         ),
         ("TRADINX_CIRRUS_CLIENT_ID", "client-1".to_string()),
         ("TRADINX_CIRRUS_CLIENT_SECRET", "client-pass".to_string()),
-        (
-            "TRADINX_PUBLIC_URL",
-            "https://api.tradinx.example/".to_string(),
-        ),
+        ("TRADINX_PUBLIC_URL", "http://localhost:8080/".to_string()),
         ("TRADINX_SITE_URL", "https://tradinx.example/".to_string()),
         ("TRADINX_TOKEN_KEY", KEY.to_string()),
     ])
@@ -87,6 +84,34 @@ fn own_values_win_over_the_starting_ones() {
     assert_eq!(config.cirrus_api.as_str(), "https://broker.example/");
     let header = config.client_ip_header.unwrap();
     assert_eq!(header.as_str(), "x-real-ip");
+}
+
+/// Behind a proxy all visitors come from one address. One of them could use up the
+/// logins of all, so without the header there is no start.
+#[test]
+fn a_service_that_others_reach_needs_the_header_with_their_address() {
+    let publicly = |url: &str, header: &str| {
+        let mut variables = with("TRADINX_PUBLIC_URL", url);
+        variables.insert("TRADINX_CLIENT_IP_HEADER", header.to_string());
+        read(&variables).map(|config| config.client_ip_header.is_some())
+    };
+    for url in ["https://api.tradinx.example/", "http://192.0.2.7:8080/"] {
+        for unset in ["", "  "] {
+            let error = publicly(url, unset).unwrap_err();
+            assert_eq!(error, ConfigError::NoClientIpHeader);
+            let text = error.to_string();
+            assert!(text.contains("TRADINX_CLIENT_IP_HEADER"), "{text}");
+            assert!(text.contains("TRADINX_PUBLIC_URL"), "{text}");
+        }
+        assert_eq!(publicly(url, "CF-Connecting-IP"), Ok(true));
+    }
+    for url in [
+        "http://127.0.0.1:8080/",
+        "http://[::1]/",
+        "https://localhost/",
+    ] {
+        assert_eq!(publicly(url, ""), Ok(false), "{url}");
+    }
 }
 
 #[test]

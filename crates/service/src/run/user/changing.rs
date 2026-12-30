@@ -47,6 +47,8 @@ pub enum ChangeError {
     /// It is not what the user has seen any more.
     Changed,
     Invalid(SetupError),
+    /// It takes longer than a request may wait. Asking again gives the result.
+    GoesOn,
     Store(StoreError),
 }
 
@@ -81,6 +83,7 @@ impl fmt::Display for ChangeError {
                 "The setup was changed meanwhile. Look at it as it is now before you change it."
             ),
             ChangeError::Invalid(error) => error.fmt(f),
+            ChangeError::GoesOn => write!(f, "This takes longer. Ask again in a minute."),
             ChangeError::Store(StoreError::OtherLead) => write!(
                 f,
                 "A deleted setup with this id had another lead. Choose another id."

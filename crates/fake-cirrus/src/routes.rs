@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{Path, RawQuery, Request, State};
-use axum::http::{header, HeaderMap};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -16,26 +16,28 @@ use url::Url;
 
 use crate::gate::Gate;
 use crate::model::Recorded;
-use crate::reply::{failure, limited, Reply};
+use crate::reply::{failure, limited, oauth_failure, Reply};
 use crate::script::{take, Behaviour, Kind};
 use crate::server::Cut;
 use crate::world::{Key, World};
-use crate::{exit, lock, oauth, orders, place, socket, Shared};
+use crate::{calendar, exit, lock, oauth, orders, place, socket, Shared};
 
 /// Larger bodies are not read.
 const MAX_BODY_BYTES: usize = 1024 * 1024;
+const TOKEN_PATH: &str = "/v1/oauth/token";
 
 pub fn router(world: Shared, base: Url) -> Router {
     let metadata = move || async move { oauth::metadata(&base) };
     Router::new()
         .route("/.well-known/oauth-authorization-server", get(metadata))
-        .route("/v1/oauth/token", post(tokens))
+        .route(TOKEN_PATH, post(tokens))
         .route("/v1/user/profile", get(profile))
         .route("/v1/accounts", get(accounts))
         .route("/v1/instruments/{id}", get(instrument))
         .route("/v1/portfolio/refresh", post(refresh))
         .route("/v1/portfolio/{kind}", get(portfolio))
         .route("/v1/stream", get(socket::open))
+        .route("/v2/market/calendar", get(market_calendar))
         .route("/v1/orders", post(place_orders))
         .route("/v1/orders/{id}", get(order).delete(cancel))
         .route("/v1/positions/exit", post(exit_position))
@@ -52,6 +54,10 @@ async fn record(State(world): State<Shared>, request: Request, next: Next) -> Re
     let Ok(body) = to_bytes(body, MAX_BODY_BYTES).await else {
         return failure("malformed_json", "the body cannot be read", None).into_response();
     };
+    let is_stopped = {
+        let world = lock(&world);
+        world.is_stopped()
+    };
     lock(&world).requests.push(Recorded {
         method: parts.method.to_string(),
         path: parts.uri.path().into(),
@@ -60,7 +66,18 @@ async fn record(State(world): State<Shared>, request: Request, next: Next) -> Re
         idempotency_key: text(&parts.headers, "idempotency-key"),
         body: String::from_utf8_lossy(&body).into_owned(),
     });
-    next.run(Request::from_parts(parts, Body::from(body))).await
+    match (is_stopped, parts.uri.path()) {
+        (true, TOKEN_PATH) => return oauth_failure("slow_down", "too many").into_response(),
+        (true, _) if parts.headers.contains_key(header::AUTHORIZATION) => {
+            return failure("rate_limited", "too many failed attempts", None).into_response();
+        }
+        _ => {}
+    }
+    let response = next.run(Request::from_parts(parts, Body::from(body))).await;
+    if response.status() == StatusCode::UNAUTHORIZED {
+        lock(&world).refused_calls += 1;
+    }
+    response
 }
 
 /// The user of a known token.
@@ -125,6 +142,17 @@ fn query_pairs(query: Option<String>) -> HashMap<String, String> {
     url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
         .into_owned()
         .collect()
+}
+
+/// Not a scripted read: nobody waits for it, so it would take the behaviour
+/// that a test means for another one.
+async fn market_calendar(
+    State(world): State<Shared>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Reply {
+    let query = query_pairs(query);
+    read(&world, &headers, |w, _| calendar::calendar(w, &query))
 }
 
 async fn order(

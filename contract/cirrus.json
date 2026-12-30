@@ -1,5 +1,5 @@
 {
- "date": "2026-12-27",
+ "date": "2026-12-29",
  "error_statuses": {
   "access_denied": 400,
   "account_not_found": 404,
@@ -514,6 +514,80 @@
      }
     }
    }
+  },
+  "/v2/market/calendar": {
+   "get": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "symbols",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "types",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "from",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "to",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "underlying",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Success_CalendarResult"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "schemas": {
@@ -659,6 +733,58 @@
     "last_update_at",
     "protection",
     "warnings"
+   ],
+   "type": "object"
+  },
+  "CalendarEvent": {
+   "properties": {
+    "date": {
+     "type": "string"
+    },
+    "detail": {
+     "type": "object"
+    },
+    "isin": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "known_at": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "period_end": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "purpose": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "status": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "type": {
+     "$ref": "#/components/schemas/EventType"
+    }
+   },
+   "required": [
+    "date",
+    "type",
+    "status"
    ],
    "type": "object"
   },
@@ -935,6 +1061,18 @@
   "ErrorStatus": {
    "enum": [
     "error"
+   ],
+   "type": "string"
+  },
+  "EventType": {
+   "enum": [
+    "results_filed",
+    "results_meeting",
+    "board_meeting",
+    "ex_date",
+    "holiday",
+    "special_session",
+    "expiry"
    ],
    "type": "string"
   },
@@ -2663,6 +2801,53 @@
       "order_id",
       "status",
       "message"
+     ],
+     "type": "object"
+    },
+    "error": {
+     "type": "null"
+    },
+    "status": {
+     "$ref": "#/components/schemas/SuccessStatus"
+    }
+   },
+   "required": [
+    "status",
+    "data",
+    "error"
+   ],
+   "type": "object"
+  },
+  "Success_CalendarResult": {
+   "properties": {
+    "data": {
+     "properties": {
+      "as_of": {
+       "type": "string"
+      },
+      "events": {
+       "items": {
+        "$ref": "#/components/schemas/CalendarEvent"
+       },
+       "type": "array"
+      },
+      "next_cursor": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "sources": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "events",
+      "sources",
+      "as_of"
      ],
      "type": "object"
     },

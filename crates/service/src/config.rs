@@ -9,6 +9,7 @@ use tradinx_core::Secret;
 use url::Url;
 
 use crate::crypto::Sealer;
+use crate::login::is_this_machine;
 
 const DEFAULT_MONGODB_DB: &str = "tradinx";
 const DEFAULT_CIRRUS_API: &str = "https://api.cirrus.trade/";
@@ -58,22 +59,20 @@ impl Config {
         let site_url = "TRADINX_SITE_URL";
         let brokers_url = "TRADINX_BROKERS_URL";
         let token_key = "TRADINX_TOKEN_KEY";
-        let client_ip_header = "TRADINX_CLIENT_IP_HEADER";
+        let mongodb_uri = checked(mongodb_uri, required(mongodb_uri)?, is_mongodb_uri)?;
+        let public_url = web_address(public_url, &required(public_url)?)?;
         Ok(Config {
-            mongodb_uri: checked(mongodb_uri, required(mongodb_uri)?, is_mongodb_uri)?,
+            mongodb_uri,
             mongodb_db: or_default("TRADINX_MONGODB_DB", DEFAULT_MONGODB_DB),
             cirrus_api: web_address(cirrus_api, &or_default(cirrus_api, DEFAULT_CIRRUS_API))?,
             cirrus_client_id: required("TRADINX_CIRRUS_CLIENT_ID")?,
             cirrus_client_secret: Secret::new(required("TRADINX_CIRRUS_CLIENT_SECRET")?),
-            public_url: web_address(public_url, &required(public_url)?)?,
             site_url: web_address(site_url, &required(site_url)?)?,
             brokers_url: web_address(brokers_url, &or_default(brokers_url, DEFAULT_BROKERS_URL))?,
             token_key: checked(token_key, required(token_key)?, is_token_key)?,
             listen: listen(&lookup)?,
-            client_ip_header: read(client_ip_header)
-                .map(|name| name.parse())
-                .transpose()
-                .map_err(|_| ConfigError::Bad(client_ip_header))?,
+            client_ip_header: client_ip_header(&lookup, &public_url)?,
+            public_url,
             paper_only: is_paper_only("TRADINX_PAPER_ONLY", &lookup)?,
             control_socket: control_socket(&lookup),
             record_dir: read("TRADINX_RECORD_DIR").map(PathBuf::from),
@@ -99,6 +98,23 @@ pub fn listen(lookup: impl Fn(&str) -> Option<String>) -> Result<SocketAddr, Con
     let address = lookup(name).filter(|value| !value.trim().is_empty());
     let address = address.unwrap_or_else(|| DEFAULT_LISTEN.to_string());
     address.parse().map_err(|_| ConfigError::Bad(name))
+}
+
+/// Behind a proxy all visitors come from its address. Whoever has a service that
+/// others reach must say where theirs is.
+fn client_ip_header(
+    lookup: impl Fn(&str) -> Option<String>,
+    public_url: &Url,
+) -> Result<Option<HeaderName>, ConfigError> {
+    let name = "TRADINX_CLIENT_IP_HEADER";
+    match lookup(name).filter(|value| !value.trim().is_empty()) {
+        Some(header) => {
+            let header = header.parse().map_err(|_| ConfigError::Bad(name))?;
+            Ok(Some(header))
+        }
+        None if is_this_machine(public_url) => Ok(None),
+        None => Err(ConfigError::NoClientIpHeader),
+    }
 }
 
 /// Real accounts need the exact word `false`. Without a value they are kept out,
@@ -154,6 +170,7 @@ pub enum ConfigError {
     Missing(&'static str),
     Bad(&'static str),
     NotTrueOrFalse(&'static str),
+    NoClientIpHeader,
 }
 
 impl fmt::Display for ConfigError {
@@ -164,6 +181,13 @@ impl fmt::Display for ConfigError {
             ConfigError::NotTrueOrFalse(name) => {
                 write!(f, "The value of {name} must be exactly true or false.")
             }
+            ConfigError::NoClientIpHeader => write!(
+                f,
+                "TRADINX_CLIENT_IP_HEADER is not set, but TRADINX_PUBLIC_URL is not this \
+                 computer. Then one visitor could use up the logins of all. Name the header in \
+                 which the proxy in front sends the address of each visitor: CF-Connecting-IP \
+                 behind a Cloudflare Tunnel."
+            ),
         }
     }
 }

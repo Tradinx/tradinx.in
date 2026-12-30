@@ -34,6 +34,12 @@ pub enum AlertKind {
     PositionChanged,
     /// A late fill closed units that the follower rightly held.
     HoldsLess,
+    /// The account held fewer units than were copied when they were to go. The user has
+    /// closed them, or units of their own on the other side hide them, and then they
+    /// are still open. The setup does not count them any more.
+    HeldFewer,
+    /// The same when orders that TradinX has not placed explain all of them. Not urgent.
+    ClosedElsewhere,
     /// Three cancels did not end an entry. It can still fill.
     StillOpen,
     /// An entry filled after it was given up, and no exit follows, because the
@@ -77,6 +83,8 @@ impl AlertKind {
             | AlertKind::ProtectionLeft
             | AlertKind::ExitedTooMuch
             | AlertKind::LeftBehind
+            | AlertKind::HeldFewer
+            | AlertKind::ClosedElsewhere
             | AlertKind::LeftBehindClosed => About::Copy,
             AlertKind::LoginNeeded
             | AlertKind::AccessRemoved
@@ -110,6 +118,18 @@ pub struct Alert {
     /// an alert is worked out with every save, and one about 0 units is over. None
     /// for all others.
     pub units: Option<i64>,
+    /// True when these units were sold, so the user has to buy them back.
+    #[serde(default)]
+    pub is_sold: bool,
+    /// What the lead holds at the broker, with its sign, for `PositionChanged`.
+    /// Whoever chooses "Done" has seen this number. None for all others.
+    #[serde(default)]
+    pub lead_holds: Option<i64>,
+    /// Units that an order may have closed and that the setup still counts as held,
+    /// for `ExitedTooMuch`. They leave the book when the user says so. 0 for all
+    /// others.
+    #[serde(default)]
+    pub uncounted: i64,
     /// Why nothing closes them.
     pub cause: Option<Cause>,
     /// Orders of the lead that could not be saved, by ID, with their filled
@@ -147,6 +167,8 @@ impl Alert {
 pub struct SavedAlert {
     /// As it was raised last. Its text names all that is still open.
     pub alert: Alert,
+    /// Each of its texts as one, the newest last.
+    pub parts: Vec<Alert>,
     /// All copies that it is still about, the newest last.
     pub copy_ids: Vec<String>,
     /// How often it was raised since it is open.

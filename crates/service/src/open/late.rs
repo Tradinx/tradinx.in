@@ -111,6 +111,13 @@ pub fn own_units(exit: &Copy) -> i64 {
     }
 }
 
+/// True when all units that this exit found gone turn out to have been closed by our own
+/// orders, and that was not known before.
+pub fn is_explained_now(before: &Copy, after: &Copy) -> bool {
+    let is_explained = |exit: &Copy| exit.closed_late >= exit.found_gone;
+    after.found_gone > 0 && is_explained(after) && !is_explained(before)
+}
+
 /// Those of the `units` that an exit is for which nothing has closed.
 pub fn units_left(exit: &Copy, units: i64) -> i64 {
     (units - exit.filled_units - exit.closed_late).max(0)

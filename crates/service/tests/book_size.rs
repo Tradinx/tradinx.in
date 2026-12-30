@@ -80,6 +80,7 @@ fn one_day(book: &Book, setup: &Setup, day: NaiveDate) -> Book {
         logged_in: followers.map(|follower| follower.account.clone()).collect(),
         day_pnl: BTreeMap::new(),
         day_unreadable: BTreeSet::new(),
+        unclear: BTreeSet::new(),
     };
     let morning = start_day(book, &BTreeMap::new(), &Default::default(), day);
     (0..ORDERS).fold(prune(&morning, day), |book, i| {

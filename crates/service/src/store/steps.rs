@@ -4,6 +4,7 @@ use mongodb::ClientSession;
 use tradinx_core::{Book, Copy, Fill, Setup, Step};
 
 use crate::alerts::Alert;
+use crate::open::{Cause, News};
 
 use super::books::{check_book, next};
 use super::open::{Units, Writer};
@@ -137,9 +138,13 @@ impl Work for SaveStep<'_> {
             write: self.write,
             now,
         };
+        let asked = self.copies.iter().find(|copy| copy.asked_while.is_some());
         let units = Units::Book {
             book: &self.book,
-            news: None,
+            news: asked.map(|copy| News {
+                copy,
+                cause: &Cause::Asked,
+            }),
             is_off: false,
         };
         let raised = store.tell_open_units(by, units, session).await?;

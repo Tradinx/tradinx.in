@@ -12,7 +12,9 @@ fn of(instrument: &str) -> KeptPrice {
         instrument: InstrumentId(instrument.into()),
         day: "2027-01-15".parse().unwrap(),
         price: dec!(101.05),
+        seen_on: "2027-01-18".parse().ok(),
         earlier: Some(dec!(99.5)),
+        earlier_seen_on: "2027-01-14".parse().ok(),
     }
 }
 
@@ -44,4 +46,21 @@ async fn prices_that_cannot_be_read_are_like_none() {
     db.store.save_prices("user-a", &[of("I2")]).await.unwrap();
 
     assert_eq!(db.store.prices("user-a").await, Ok(vec![of("I2")]));
+}
+
+/// It did not know on which day a price was seen last.
+#[tokio::test]
+async fn prices_of_an_older_version_can_be_read() {
+    let db = TestDb::new("prices_older").await;
+    db.store.save_prices("user-a", &[of("I1")]).await.unwrap();
+    let rows = db.raw.collection::<Document>("prices");
+    let older = doc! { "$unset": { "prices.0.seen_on": "", "prices.0.earlier_seen_on": "" } };
+    rows.update_one(doc! {}, older).await.unwrap();
+
+    let wanted = KeptPrice {
+        seen_on: None,
+        earlier_seen_on: None,
+        ..of("I1")
+    };
+    assert_eq!(db.store.prices("user-a").await, Ok(vec![wanted]));
 }

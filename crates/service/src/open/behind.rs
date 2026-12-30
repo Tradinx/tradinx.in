@@ -2,13 +2,12 @@
 //! now does not know them, so the alerts and the exits themselves are all there
 //! is.
 
-use tradinx_core::{open_units, Book, Copy, CopyKind, CopyState, Setup, Side};
+use tradinx_core::{open_units, Book, Copy, CopyKind, CopyState, Halt, Side};
 
 use super::late::units_left;
 use super::texts::{too_much, Place, Sale, TooMany};
 use super::{
-    copied_units, is_about_the_same, is_change, is_from_before, names_sold, of_the_book, place,
-    places, Cause,
+    copied_units, is_about_the_same, is_change, is_from_before, of_the_book, place, places, Cause,
 };
 use crate::alerts::{Alert, AlertKind};
 
@@ -70,7 +69,7 @@ pub fn of_the_book_before(before: &Book, open: &[Alert]) -> Vec<Alert> {
             &before.setup_id,
             alert.account.as_ref()?,
             alert.key.as_ref()?,
-            names_sold(alert),
+            alert.is_sold,
         );
         Some(place.behind_in_doubt(alert.copy_id.as_deref()?, alert.units?))
     });
@@ -103,6 +102,12 @@ fn earlier(place: &Place<'_>, open: &[Alert]) -> Behind {
     }
 }
 
+/// Units of the position of this exit that were to be exited when its setup was
+/// turned on again, and that an alert still names.
+pub fn due_behind(exit: &Copy, open: &[Alert]) -> i64 {
+    earlier(&place_of(exit), open).due
+}
+
 /// An exit that no book has has filled `units` that no exit had, see
 /// `super::late`. What was to be exited when the setup was turned on again has one
 /// alert for all. Beyond that it was too much, also while units are left that the
@@ -130,7 +135,6 @@ pub fn of_units_beyond(
     let too_many = TooMany {
         certain: exit.closed_too_many - units.min(told),
         maybe: exit.maybe_too_many,
-        are_uncounted: units > told,
         has_setup,
     };
     let is_over = units > told || unclear > 0;
@@ -141,7 +145,9 @@ pub fn of_units_beyond(
 
 /// An exit of an earlier book has changed. What it did not close is named by an
 /// alert of its own, once it is over.
-pub fn of_an_earlier_exit(before: &Copy, after: &Copy, open: &[Alert]) -> Vec<Alert> {
+///
+/// `sale` says why the book of now does not have its units.
+pub fn of_an_earlier_exit(before: &Copy, after: &Copy, sale: Sale, open: &[Alert]) -> Vec<Alert> {
     let place = place_of(after);
     let new = closed(after) - closed(before);
     let was = behind(before);
@@ -162,7 +168,7 @@ pub fn of_an_earlier_exit(before: &Copy, after: &Copy, open: &[Alert]) -> Vec<Al
         // account was seen empty.
         None => was.unwrap_or(new),
     };
-    let sold = closed_after_all(&place, after, (taken.min(new), Sale::Earlier), open);
+    let sold = closed_after_all(&place, after, (taken.min(new), sale), open);
     is_news.then_some(alert).into_iter().chain(sold).collect()
 }
 
@@ -176,12 +182,13 @@ pub fn closed_late(before: &Copy, after: &Copy) -> i64 {
     closed_as_due(before, after)
 }
 
-/// How many of them any other exit of the book of now has closed although its
-/// follower gets none any more. Its request had left before.
-pub fn closed_after_stop(before: &Copy, after: &Copy, setup: Option<&Setup>) -> i64 {
+/// How many of them any other exit of the book of now has closed although copying was
+/// stopped since it was given, or since the user asked for it. Its request had left
+/// before. `halt` is None when the setup was deleted.
+pub fn closed_after_stop(before: &Copy, after: &Copy, halt: Option<Halt>) -> i64 {
     let is_exit = matches!(after.kind, CopyKind::Exit { .. });
-    let is_copying = setup.is_some_and(|setup| setup.is_copying(&after.follower));
-    if !is_exit || is_copying || before.never_placed > 0 || before.is_written_off {
+    let is_meant = halt.is_some_and(|halt| halt <= after.asked_while.unwrap_or(Halt::No));
+    if !is_exit || is_meant || before.never_placed > 0 || before.is_written_off {
         return 0;
     }
     closed_as_due(before, after)

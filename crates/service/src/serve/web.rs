@@ -2,7 +2,7 @@
 //! says whether this browser is logged in.
 
 use std::io;
-use std::net::{SocketAddr, TcpListener};
+use std::net::TcpListener;
 use std::sync::Arc;
 
 use axum::extract::{RawQuery, State};
@@ -12,6 +12,7 @@ use axum::Router;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use super::connections;
 use crate::login::Login;
 use crate::run::{Health, Runner};
 use crate::web::{self, Api};
@@ -23,8 +24,7 @@ pub async fn while_away(
     ready: CancellationToken,
 ) -> io::Result<()> {
     let away = web::while_away(&site_url).fallback(|| async { StatusCode::SERVICE_UNAVAILABLE });
-    let server = axum::serve(tokio::net::TcpListener::from_std(listener)?, away);
-    server.with_graceful_shutdown(ready.cancelled_owned()).await
+    connections::answer(listener, away, ready).await
 }
 
 /// Until `stop`. Requests that have begun still get their answer.
@@ -38,9 +38,7 @@ pub async fn serve(
         .route("/", get(page).with_state(login.clone()))
         .route("/health", get(health).with_state(runner));
     let router = own.merge(login.routes()).merge(api.router());
-    let router = router.into_make_service_with_connect_info::<SocketAddr>();
-    let server = axum::serve(tokio::net::TcpListener::from_std(listener)?, router);
-    server.with_graceful_shutdown(stop.cancelled_owned()).await
+    connections::answer(listener, router, stop).await
 }
 
 /// 200 while this copy of the service copies. It says no more, because anybody

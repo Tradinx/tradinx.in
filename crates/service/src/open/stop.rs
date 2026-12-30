@@ -5,7 +5,7 @@
 use tradinx_core::{AccountId, Book, Setup};
 
 use super::texts::Left;
-use super::{is_from_before, names_sold, of_the_book, place, Cause, Place};
+use super::{is_from_before, of_the_book, place, Cause, Place};
 use crate::alerts::{Alert, AlertKind};
 
 /// `setup` as it is from now on, and `open` all its open alerts that were worked
@@ -41,7 +41,7 @@ fn after_a_stop(setup: &Setup, alert: &Alert) -> Option<Alert> {
     if setup.is_copying(account) {
         return None;
     }
-    let place: Place<'_> = place(&setup.id, account, key, names_sold(alert));
+    let place: Place<'_> = place(&setup.id, account, key, alert.is_sold);
     match alert.kind {
         AlertKind::ExitNeeded => {
             // The text is the same for units that go only by hand.

@@ -4,7 +4,9 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 
 use crate::book::{Book, Exiting, Held};
-use crate::by_hand::{by_hand_against, closable_by_hand, doubted_beyond, units_by_hand};
+use crate::by_hand::{
+    by_hand_against, closable_by_hand, doubted_beyond, doubted_beyond_by_hand, units_by_hand,
+};
 use crate::copy::{Copy, CopyKind};
 use crate::doubt::closable;
 use crate::exit::OWED_DECIMALS;
@@ -103,8 +105,14 @@ fn open_of_held(
         return OpenUnits::default();
     };
     let all = beyond(book, row, side, shares_of_the_lead(row));
-    let in_doubt = in_doubt(book, row, side, all);
-    let doubt: i64 = in_doubt.iter().map(|(_, units)| *units).sum();
+    let sum = |rows: &[(String, i64)]| rows.iter().map(|(_, units)| *units).sum::<i64>();
+    let of_rules = in_doubt(book, row, side, all);
+    // Those that the rules cannot sell, because an exit of the user may have.
+    let by_hand = doubted_beyond_by_hand(book, account, key, side);
+    let most = all - sum(&of_rules) - closable(book, account, key, side);
+    let by_hand = within(by_hand.into_iter(), most.max(0));
+    let in_doubt = [of_rules, by_hand].concat();
+    let doubt = sum(&in_doubt);
     let owed = (beyond(book, row, side, shares_sum(row)) - doubt).max(0);
     let exits = book.exiting.iter().filter(|exit| !exit.is_by_hand);
     let exits = exits.filter(|exit| is_of(row, &exit.account, &exit.key));

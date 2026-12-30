@@ -210,3 +210,27 @@ fn a_row_that_holds_nothing_has_no_new_day() {
     let start = (row.day, row.realised_today, row.carried.as_ref());
     assert_eq!(start, (day(2), dec!(0), None));
 }
+
+/// Nobody can say what was lost today before the base of the day is known. It is
+/// counted then, also for what was sold meanwhile.
+#[test]
+fn units_that_were_sold_before_their_base_was_known_have_no_known_loss() {
+    let all = traded(&bought(), Side::Sell, 10, dec!(86));
+    let some = traded(&bought(), Side::Sell, 4, dec!(86));
+    assert_eq!(pnl(&all.held, dec!(85), day(1)), dec!(0));
+    assert_eq!(pnl(&some.held, dec!(85), day(1)), dec!(0));
+    let mut rows = all.held.iter().chain(&some.held);
+    assert!(rows.all(|row| !row.has_known_base()));
+
+    let known = |book: &Book| start_day(book, &unknown(), &at(dec!(90)), day(1)).held;
+    let (all, some) = (known(&all), known(&some));
+
+    assert_eq!(pnl(&all, dec!(85), day(1)), dec!(-40));
+    assert_eq!(pnl(&some, dec!(85), day(1)), dec!(-46));
+    assert!(all.iter().chain(&some).all(Held::has_known_base));
+    // Later prices are no base any more, but a close is.
+    let later = start_day(&holding_rows(&some), &unknown(), &at(dec!(70)), day(1));
+    assert_eq!(later.held, some);
+    let closed = closes_come(&later, dec!(91), &open_market());
+    assert_eq!(pnl(&closed, dec!(85), day(1)), dec!(-56));
+}

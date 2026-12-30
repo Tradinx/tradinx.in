@@ -1,23 +1,32 @@
+use chrono::NaiveDate;
 use reqwest::Method;
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 use tradinx_core::{AccountId, InstrumentId, Secret};
 use url::Url;
 
+use crate::budget::{Budget, Need};
 use crate::error::CirrusError;
 use crate::results::{cancel_outcome, check_exit, complete};
 use crate::transport::{send, Call};
 use crate::wire::{
-    exit_body, place_body, AccountList, AccountPositions, AccountView, EntryOrder, ExitOrder,
-    ExitResult, InstrumentRow, OrderBooks, OrderData, Placed, PositionBooks, Profile, Refreshing,
-    SliceResult,
+    exit_body, place_body, AccountList, AccountPositions, AccountView, CalendarEvent, CalendarPage,
+    EntryOrder, ExitOrder, ExitResult, InstrumentRow, OrderBooks, OrderData, Placed, PositionBooks,
+    Profile, Refreshing, SliceResult, HOLIDAY, SPECIAL_SESSION,
 };
 
+/// The most that a page can have. Two months hold far fewer holidays.
+const MOST_EVENTS: &str = "500";
+
 /// The API of one Cirrus address. It holds no token: each call gets one.
+///
+/// When Cirrus has refused a token, or too many calls, some calls are not sent.
+/// Then the error is the one that Cirrus would give. See `Budget`.
 #[derive(Clone, Debug)]
 pub struct Cirrus {
     base: Url,
     http: reqwest::Client,
+    budget: Budget,
 }
 
 fn invalid(why: &str) -> CirrusError {
@@ -45,10 +54,40 @@ fn check_entry(order: &EntryOrder) -> Result<(), CirrusError> {
     Ok(())
 }
 
+/// Cirrus looks at the login before all else but the number of calls.
+fn is_after_the_login(status: u16) -> bool {
+    (400..500).contains(&status) && status != 429
+}
+
 impl Cirrus {
     /// `http` should come from `http_client`.
     pub fn new(base: Url, http: reqwest::Client) -> Self {
-        Cirrus { base, http }
+        Cirrus {
+            base,
+            http,
+            budget: Budget::default(),
+        }
+    }
+
+    /// All that talks to Cirrus from one computer should share one.
+    pub fn with_budget(self, budget: Budget) -> Self {
+        Cirrus { budget, ..self }
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        need: Need,
+        call: Call<'_>,
+    ) -> Result<T, CirrusError> {
+        let mut pass = self.budget.begin(need, Some(call.token)).await?;
+        let result = send(&self.http, call).await;
+        match &result {
+            Ok(_) => pass.taken(),
+            Err(CirrusError::Unauthorized) => pass.refused(),
+            Err(CirrusError::Refused { status, .. }) if is_after_the_login(*status) => pass.taken(),
+            Err(_) => {}
+        }
+        result
     }
 
     fn url(&self, parts: &[&str]) -> Result<Url, CirrusError> {
@@ -60,7 +99,12 @@ impl Cirrus {
         Ok(url)
     }
 
-    async fn get<T: DeserializeOwned>(&self, token: &Secret, url: Url) -> Result<T, CirrusError> {
+    async fn get<T: DeserializeOwned>(
+        &self,
+        need: Need,
+        token: &Secret,
+        url: Url,
+    ) -> Result<T, CirrusError> {
         let call = Call {
             method: Method::GET,
             url,
@@ -68,11 +112,12 @@ impl Cirrus {
             key: None,
             body: None,
         };
-        send(&self.http, call).await
+        self.send(need, call).await
     }
 
     async fn post<T: DeserializeOwned>(
         &self,
+        need: Need,
         token: &Secret,
         key: &str,
         url: Url,
@@ -85,17 +130,26 @@ impl Cirrus {
             key: Some(key),
             body: Some(body.map_err(|e| CirrusError::Invalid(e.to_string()))?),
         };
-        send(&self.http, call).await
+        self.send(need, call).await
     }
 
     /// Says whose token it is.
     pub async fn profile(&self, token: &Secret) -> Result<Profile, CirrusError> {
         let url = self.url(&["v1", "user", "profile"])?;
-        self.get(token, url).await
+        self.get(Need::Exit, token, url).await
     }
 
     pub async fn accounts(&self, token: &Secret) -> Result<Vec<AccountView>, CirrusError> {
-        let list: AccountList = self.get(token, self.url(&["v1", "accounts"])?).await?;
+        self.accounts_for(Need::Read, token).await
+    }
+
+    pub async fn accounts_for(
+        &self,
+        need: Need,
+        token: &Secret,
+    ) -> Result<Vec<AccountView>, CirrusError> {
+        let url = self.url(&["v1", "accounts"])?;
+        let list: AccountList = self.get(need, token, url).await?;
         Ok(list.items)
     }
 
@@ -108,7 +162,24 @@ impl Cirrus {
             return Err(invalid("not an instrument id"));
         }
         let url = self.url(&["v1", "instruments", &id.0])?;
-        self.get(token, url).await
+        self.get(Need::Exit, token, url).await
+    }
+
+    /// The holidays and special sessions from the first of these days to the
+    /// last.
+    pub async fn calendar(
+        &self,
+        token: &Secret,
+        (from, to): (NaiveDate, NaiveDate),
+    ) -> Result<Vec<CalendarEvent>, CirrusError> {
+        let mut url = self.url(&["v2", "market", "calendar"])?;
+        url.query_pairs_mut()
+            .append_pair("types", &format!("{HOLIDAY},{SPECIAL_SESSION}"))
+            .append_pair("from", &from.to_string())
+            .append_pair("to", &to.to_string())
+            .append_pair("limit", MOST_EVENTS);
+        let page: CalendarPage = self.get(Need::Read, token, url).await?;
+        Ok(page.events)
     }
 
     /// One result per slice: each status must be looked at. There is at least
@@ -122,7 +193,9 @@ impl Cirrus {
     ) -> Result<Vec<SliceResult>, CirrusError> {
         orders.iter().try_for_each(check_entry)?;
         let url = self.url(&["v1", "orders"])?;
-        let placed: Placed = self.post(token, key, url, place_body(orders)).await?;
+        let placed: Placed = self
+            .post(Need::Entry, token, key, url, place_body(orders))
+            .await?;
         complete(orders, placed.results)
     }
 
@@ -137,7 +210,8 @@ impl Cirrus {
             return Err(invalid("the quantity must be above 0"));
         }
         let url = self.url(&["v1", "positions", "exit"])?;
-        check_exit(self.post(token, key, url, exit_body(exit)).await?)
+        let exited = self.post(Need::Exit, token, key, url, exit_body(exit));
+        check_exit(exited.await?)
     }
 
     /// Finds an order of today by broker ID, order tag or client tag. None
@@ -152,7 +226,7 @@ impl Cirrus {
         check_order_id(id)?;
         let mut url = self.url(&["v1", "orders", id])?;
         url.query_pairs_mut().append_pair("account", &account.0);
-        match self.get(token, url).await {
+        match self.get(Need::Exit, token, url).await {
             Ok(order) => Ok(Some(order)),
             Err(CirrusError::Refused {
                 status: 404, code, ..
@@ -170,7 +244,7 @@ impl Cirrus {
     ) -> Result<Option<Vec<OrderData>>, CirrusError> {
         let mut url = self.url(&["v1", "portfolio", "orders"])?;
         url.query_pairs_mut().append_pair("account", &account.0);
-        let books: OrderBooks = self.get(token, url).await?;
+        let books: OrderBooks = self.get(Need::Exit, token, url).await?;
         let mut known = books.accounts.into_iter();
         let own = known.find(|book| book.account == *account);
         Ok(own.map(|book| book.data))
@@ -185,7 +259,7 @@ impl Cirrus {
     ) -> Result<Option<AccountPositions>, CirrusError> {
         let mut url = self.url(&["v1", "portfolio", "positions"])?;
         url.query_pairs_mut().append_pair("account", &account.0);
-        let books: PositionBooks = self.get(token, url).await?;
+        let books: PositionBooks = self.get(Need::Exit, token, url).await?;
         let mut known = books.accounts.into_iter();
         Ok(known.find(|book| book.account == *account))
     }
@@ -202,7 +276,7 @@ impl Cirrus {
             key: None,
             body: None,
         };
-        let Refreshing { requested } = send(&self.http, call).await?;
+        let Refreshing { requested } = self.send(Need::Exit, call).await?;
         match requested {
             0 => Err(CirrusError::NoAnswer("no account is read again".into())),
             _ => Ok(()),
@@ -235,6 +309,6 @@ impl Cirrus {
             key: None,
             body: None,
         };
-        cancel_outcome(send(&self.http, call).await?)
+        cancel_outcome(self.send(Need::Exit, call).await?)
     }
 }

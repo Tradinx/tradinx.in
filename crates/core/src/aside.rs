@@ -150,6 +150,7 @@ fn joined(earlier: &Held, new: &Held) -> Held {
                 units: one.units + two.units,
                 left: one.left + two.left,
                 base: average((one.base, one.left), (two.base, two.left)),
+                is_unknown: one.is_unknown || two.is_unknown,
                 ..one.clone()
             }),
             (one, two) => one.clone().or_else(|| two.clone()),

@@ -10,14 +10,6 @@ use crate::failing::two_setups;
 use crate::house::*;
 use crate::lead_position::{change_lead, changed, resting, until_told};
 
-/// Not much slower than the service looks.
-async fn pass_slowly(house: &House, seconds: u64) {
-    for _ in 0..seconds {
-        house.pass(1).await;
-        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-    }
-}
-
 /// A stop order at the broker rests for the whole day, and that is the usual case.
 /// It can also be one that nobody can use.
 #[tokio::test]
@@ -32,9 +24,9 @@ async fn an_order_that_rests_hides_a_flat_lead_for_two_minutes_only() {
 
         change_lead(&house, -75);
 
-        pass_slowly(&house, 100).await;
+        house.pass_with_looks(100).await;
         assert_eq!(changed(&house).await, None);
-        pass_slowly(&house, 40).await;
+        house.pass_with_looks(40).await;
         assert!(changed(&house).await.is_some());
         assert_eq!(house.held("F1").await, 75);
     }
@@ -49,10 +41,18 @@ async fn a_lead_that_trades_on_hides_nothing() {
         let (house, mut service) = House::holding(&name, &["F1"], 75).await;
         change_lead(&house, -missing);
         for side in [Side::Buy, Side::Sell, Side::Buy, Side::Sell, Side::Buy] {
-            pass_slowly(&house, 10).await;
-            house.lead(side, 75);
+            house.pass_with_looks(10).await;
+            let of_today = format!("-{}", house.lead(side, 75));
+            house
+                .until("the order is not counted", || async {
+                    let book = house.book().await.unwrap();
+                    book.lead_orders
+                        .iter()
+                        .any(|(id, _)| id.ends_with(&of_today))
+                })
+                .await;
         }
-        pass_slowly(&house, 5).await;
+        house.pass_with_looks(5).await;
         assert!(changed(&house).await.is_some());
         assert_eq!(service.told(), [AlertKind::PositionChanged]);
     }
@@ -75,20 +75,12 @@ async fn buys_in_slices(every: u64, late: u64) {
     for _ in 0..50 / every {
         house.lead(Side::Buy, 75);
         change_lead(&house, -75);
-        pass_seen(&house, late).await;
+        house.pass_with_looks(late).await;
         change_lead(&house, 75);
-        pass_seen(&house, every - late).await;
+        house.pass_with_looks(every - late).await;
     }
     assert_eq!(changed(&house).await, None, "{every}");
     assert_eq!(service.told(), []);
-}
-
-/// So slowly that the service looks in every second.
-async fn pass_seen(house: &House, seconds: u64) {
-    for _ in 0..seconds {
-        house.pass(1).await;
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-    }
 }
 
 /// The service goes on telling nothing more, and saves the alert when it can.
@@ -97,13 +89,13 @@ async fn a_difference_is_told_once_while_its_alert_cannot_be_saved() {
     let (house, mut service) = House::holding("differs_unsaved", &["F1"], 75).await;
     house.world.db.refuse_inserts("alerts", true).await;
     change_lead(&house, -75);
-    pass_slowly(&house, 60).await;
+    house.pass_with_looks(60).await;
     assert_eq!(service.told(), [AlertKind::PositionChanged]);
 
     house.world.db.refuse_inserts("alerts", false).await;
 
     until_told(&house, true).await;
-    pass_slowly(&house, 10).await;
+    house.pass_with_looks(10).await;
     assert_eq!(service.told(), []);
 }
 
@@ -120,7 +112,7 @@ async fn an_alert_that_cannot_be_saved_hides_no_other_position() {
     };
     for instrument in [INSTRUMENT, OTHER] {
         change(instrument, -25);
-        pass_slowly(&house, 45).await;
+        house.pass_with_looks(45).await;
         assert_eq!(service.told(), [AlertKind::PositionChanged], "{instrument}");
     }
 }
@@ -159,7 +151,7 @@ async fn hides_no_other(name: &str, units: i64) {
         })
     };
     house.pass_until("the other lead is not told", of_l2).await;
-    pass_slowly(&house, 35).await;
+    house.pass_with_looks(35).await;
     let alerts = house.alerts().await;
     let of_s1 = alerts
         .iter()

@@ -96,9 +96,11 @@ impl Desk {
         tokio::spawn(async move {
             let done = desk.begin(&user, &setup_id, leave_open).await;
             done.map_or_else(Answer::Refused, |done| {
-                let not_logged_in = done.not_ready.into_iter().map(|account| account.0);
+                let names =
+                    |rows: Vec<AccountId>| rows.into_iter().map(|account| account.0).collect();
                 Answer::TurnedOn {
-                    not_logged_in: not_logged_in.collect(),
+                    not_logged_in: names(done.not_ready),
+                    loss_not_kept: names(done.loss_not_kept),
                 }
             })
         })

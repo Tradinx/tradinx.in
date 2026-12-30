@@ -12,12 +12,12 @@ use tradinx_core::{
 
 use super::super::hours::has_closed;
 use super::super::market::market_seldom;
+use super::super::unclear;
 use super::differing::Differing;
 use super::state::UserLoop;
 use super::texts;
 use super::today::last_day_of;
 use crate::alerts::{Alert, AlertKind, SavedAlert, Solved};
-use crate::india;
 use crate::store::{Found, StoreError};
 
 /// A fill and the position that it leads to do not arrive together, so a
@@ -44,6 +44,12 @@ impl UserLoop {
         today: NaiveDate,
     ) -> Result<(), StoreError> {
         let before = std::mem::take(&mut self.daily.differs);
+        let unsaved = before.iter().filter(|(_, row)| row.is_unsaved);
+        let unsaved = unsaved.map(|(place, _)| place.clone());
+        let open = unclear::told(alerts.iter().map(|row| &row.alert));
+        self.ctx
+            .unclear
+            .set(open.into_iter().chain(unsaved).collect());
         let told = alerts.iter().map(|row| &row.alert);
         let told: Vec<&Alert> = told
             .filter(|alert| alert.kind == AlertKind::PositionChanged)
@@ -90,7 +96,7 @@ impl UserLoop {
         let is_settled = |key: &PositionKey| self.is_settled(&book, &key.instrument, today);
         let (settled, differs): (Vec<_>, Vec<_>) =
             differs.into_iter().partition(|row| is_settled(&row.key));
-        let due = self.remember(setup, differs, before, today);
+        let due = self.remember(setup, differs, before);
         for alert in told {
             let place = alert.key.clone().map(|key| (setup.id.clone(), key));
             let is_known = place.is_some_and(|place| self.daily.differs.contains_key(&place));
@@ -101,9 +107,10 @@ impl UserLoop {
         for (row, differing) in due {
             let earlier = told.iter().find(|alert| is_about(alert, &row));
             let alert = texts::position_changed(setup, &book, &row);
+            let place = (setup.id.clone(), row.key.clone());
+            self.ctx.unclear.add(place.clone());
             let is_saved = self.tell(alert, earlier.copied(), &differing).await;
             if let Ok(is_saved) = is_saved {
-                let place = (setup.id.clone(), row.key.clone());
                 self.daily.differs.insert(place, differing.told(is_saved));
             }
             self.unless_lost(&setup.id, is_saved.map(|_| ()))?;
@@ -118,9 +125,8 @@ impl UserLoop {
         setup: &Setup,
         differs: Vec<LeadDiffers>,
         before: &Differs,
-        today: NaiveDate,
     ) -> Vec<(LeadDiffers, Differing)> {
-        let (trading, now) = (self.trades_in(&setup.lead, today), self.ctx.clock.steady());
+        let (trading, now) = (self.trades_in(&setup.lead), self.ctx.clock.steady());
         let own = before.iter().filter(|((id, _), _)| *id == setup.id);
         for (place, before) in own {
             let known = Differing::after(Some(before), 0, now);
@@ -185,12 +191,11 @@ impl UserLoop {
         Some(nets.into_iter().collect())
     }
 
-    /// The instruments of which the lead has an order that is not finished. One
-    /// of an earlier day is over as soon as the order book of today was heard.
-    fn trades_in(&self, lead: &AccountId, today: NaiveDate) -> BTreeSet<InstrumentId> {
-        let is_heard_today = self.daily.heard_on.get(lead) == Some(&today);
+    /// The instruments of which the lead has an order that is not finished. One from
+    /// the evening before fills in the morning. One of which nobody says how it ended
+    /// leaves with the next order book.
+    fn trades_in(&self, lead: &AccountId) -> BTreeSet<InstrumentId> {
         let open = self.rows.of(lead).filter(|row| !row.state.is_final());
-        let open = open.filter(|row| !is_heard_today || india::day(row.created_at) == today);
         open.map(|row| row.instrument_token.clone()).collect()
     }
 
@@ -202,7 +207,11 @@ impl UserLoop {
             setup_id: alert.setup_id.clone(),
             copy_id: None,
         };
-        self.ctx.store.solve_alerts(&self.ctx.user, &solved).await
+        self.ctx.store.solve_alerts(&self.ctx.user, &solved).await?;
+        if let Some(place) = unclear::place_of(alert) {
+            self.ctx.unclear.remove(&place);
+        }
+        Ok(())
     }
 }
 

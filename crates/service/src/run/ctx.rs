@@ -4,11 +4,12 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use tokio::sync::{mpsc, Mutex};
 use tradinx_cirrus::Cirrus;
 use tradinx_core::{Book, Setup, SetupState, Step};
 
+use super::calendar::Calendar;
 use super::entries::save::Tries;
 use super::exits::Lanes;
 use super::failures::Failures;
@@ -19,10 +20,11 @@ use super::paper::Papers;
 use super::quotes::Quotes;
 use super::removed::Removed;
 use super::shown::Shown;
+use super::unclear::Unclear;
 use crate::alerts::Alert;
 use crate::clock::Clock;
 use crate::days::Day;
-use crate::store::{CopyChange, LastDays, Lease, Saved, Store, StoreError};
+use crate::store::{CopyChange, DoneChange, LastDays, Lease, Saved, Store, StoreError};
 use crate::tokens::Tokens;
 
 /// The same for all users.
@@ -76,6 +78,9 @@ pub struct Timings {
     /// How long turning a setup on waits until the lead's orders and positions
     /// are of the same moment. Whoever deletes one waits no longer either.
     pub turn_on: Duration,
+    /// The same for "Done" when the lead's position has changed. Somebody waits
+    /// for that in front of a screen.
+    pub take_lead: Duration,
     /// How long a stop waits for requests that have begun.
     pub stop: Duration,
 }
@@ -99,6 +104,7 @@ impl Default for Timings {
             accounts_soon: Duration::from_secs(5),
             feed_lost: Duration::from_secs(120),
             turn_on: Duration::from_secs(120),
+            take_lead: Duration::from_secs(30),
             stop: Duration::from_secs(20),
         }
     }
@@ -121,10 +127,12 @@ pub struct Ctx {
     pub(super) quotes: Arc<Quotes>,
     pub(super) markets: Arc<Markets>,
     pub(super) papers: Arc<Papers>,
+    pub(super) calendar: Arc<Calendar>,
     pub(super) lanes: Arc<Lanes>,
     pub(super) failures: Failures,
     pub(super) removed: Removed,
     pub(super) shown: Shown,
+    pub(super) unclear: Unclear,
     /// Held while it is decided which request of a fill is the first.
     pub(super) first_request: Arc<Mutex<()>>,
 }
@@ -138,10 +146,12 @@ impl Ctx {
             quotes: Arc::default(),
             markets: Arc::default(),
             papers: Arc::default(),
+            calendar: Arc::default(),
             lanes: Arc::default(),
             failures: Failures::default(),
             removed: Removed::default(),
             shown: Shown::default(),
+            unclear: Unclear::default(),
             first_request: Arc::default(),
         }
     }
@@ -162,8 +172,14 @@ impl Ctx {
     /// Saves an alert and tells it. When it cannot be saved, it is still told,
     /// and this is false.
     pub(super) async fn raise(&self, alert: Alert) -> bool {
+        self.raise_since(alert, None).await
+    }
+
+    /// The same for something that began before now.
+    pub(super) async fn raise_since(&self, alert: Alert, since: Option<DateTime<Utc>>) -> bool {
         let (mut tries, mut is_saved) = (Tries::default(), true);
-        while let Err(error) = self.store.raise_alert(&self.user, &alert).await {
+        let (store, user) = (&self.store, &self.user);
+        while let Err(error) = store.raise_alert_since(user, &alert, since).await {
             if !tries.go_on(self, &error).await {
                 tracing::error!(kind = ?alert.kind, %error, "an alert was not saved");
                 is_saved = false;
@@ -227,6 +243,15 @@ impl Ctx {
         Ok(())
     }
 
+    /// Closes an alert of which the user says that it is done, and tells those that
+    /// change with it.
+    pub(super) async fn save_done(&self, change: &DoneChange<'_>) -> Result<(), StoreError> {
+        let _writing = self.gate.write().ok_or(StoreError::LeaseLost)?;
+        let save = self.store.save_done(&self.lease, &self.user, change);
+        save.await?.iter().for_each(|alert| self.tell(alert));
+        Ok(())
+    }
+
     /// Saves what is kept of this day for some accounts.
     pub(super) async fn save_days(&self, date: NaiveDate, days: &[Day]) -> Result<(), StoreError> {
         let _writing = self.gate.write().ok_or(StoreError::LeaseLost)?;
@@ -244,7 +269,9 @@ impl Ctx {
                 .setup
                 .is_some_and(|read| read.state != SetupState::Off)
         {
-            // It was read before that.
+            // It was read before the access was removed, and what the caller has
+            // worked out from it can exit units. The caller reads it again, and
+            // then it counts as off.
             return Err(StoreError::Conflict);
         }
         let change = &CopyChange {

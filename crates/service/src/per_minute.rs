@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 const MINUTE: i64 = 60;
 /// Keeps the memory small when there are very many. Until the next minute no more
 /// are let in, but the known ones are.
-pub const MOST_KNOWN: usize = 10_000;
+const MOST_KNOWN: usize = 10_000;
 
 /// Counts in memory, minute by minute, so it never grows for long.
 pub struct PerMinute<K> {
@@ -51,14 +51,25 @@ impl<K: Eq + Hash> PerMinute<K> {
         *done = done.saturating_add(1);
         *done <= self.most
     }
-
-    #[cfg(test)]
-    pub fn known(&self) -> usize {
-        self.counts.lock().unwrap().done.len()
-    }
 }
 
 /// How long to wait until the next minute begins.
 pub fn seconds_left(now: DateTime<Utc>) -> i64 {
     MINUTE - now.timestamp().rem_euclid(MINUTE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn very_many_do_not_fill_the_memory() {
+        let now = Utc::now();
+        let limit = PerMinute::new(1);
+        for who in 0..MOST_KNOWN {
+            assert!(limit.allows(who, now));
+        }
+        assert!(!limit.allows(MOST_KNOWN, now));
+        assert!(limit.allows(MOST_KNOWN, now + chrono::TimeDelta::minutes(1)));
+    }
 }

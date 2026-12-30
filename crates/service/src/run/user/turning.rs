@@ -3,16 +3,15 @@
 //! them would be copied although it is old, or never be copied at all.
 
 use std::fmt;
-use std::time::Duration;
 
 use tokio::sync::oneshot;
 use tradinx_cirrus::AccountView;
 use tradinx_core::{AccountId, Book, Setup, SetupState};
 
 use super::super::paper::is_paper;
-use super::super::Ctx;
-use super::begin::{has_every_order, read_lead, LeadRead, NotReady, ReadPositions};
-use super::state::{Report, UserLoop};
+use super::begin::{LeadRead, Meant, NotReady, ReadPositions};
+use super::moment::{Not, Reason};
+use super::state::UserLoop;
 use crate::open::holds_copied;
 use crate::store::StoreError;
 
@@ -22,6 +21,10 @@ pub struct TurnedOn {
     /// Followers that Cirrus cannot trade in now. They get no entries until they
     /// are logged in.
     pub not_ready: Vec<AccountId>,
+    /// Followers with units from before of which nobody knows a price, or whose day
+    /// cannot be read. What these have lost today before this does not count for the
+    /// daily loss.
+    pub loss_not_kept: Vec<AccountId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +47,8 @@ pub enum TurnOnError {
     /// Units of the time before are still open, and they would not be copied any
     /// more. The user must know that first.
     HoldsCopied,
+    /// It takes longer than a request may wait. Asking again gives the result.
+    GoesOn,
     Store(StoreError),
 }
 
@@ -53,7 +58,7 @@ impl fmt::Display for TurnOnError {
             TurnOnError::NotReady(why) => why.fmt(f),
             TurnOnError::AccessRemoved => write!(f, "Log in with Cirrus again."),
             TurnOnError::NotFound => write!(f, "The setup does not exist."),
-            TurnOnError::NotOff => write!(f, "The setup is on already."),
+            TurnOnError::NotOff => write!(f, "The setup is on already, or paused. Resume it when it is paused."),
             TurnOnError::TurnedOff => {
                 write!(f, "The setup was turned off before it was on.")
             }
@@ -72,6 +77,7 @@ impl fmt::Display for TurnOnError {
                  any more and never exits them. If you have exited them or want to keep them, turn \
                  it on all the same."
             ),
+            TurnOnError::GoesOn => write!(f, "This takes longer. Ask again in a minute."),
             TurnOnError::Store(error) => error.fmt(f),
         }
     }
@@ -87,168 +93,30 @@ pub struct TurnOn {
     pub answer: oneshot::Sender<Answer>,
 }
 
-pub struct Turning {
-    request: TurnOn,
-    began: Duration,
-    is_reading: bool,
-    read_at: Option<Duration>,
-    /// Why it was not turned on at the last look.
-    why: NotReady,
-    positions: Option<ReadPositions>,
-}
-
-/// Why it is not on yet.
-enum Not {
-    Yet(NotReady),
-    Ever(TurnOnError),
-}
-
-impl From<NotReady> for Not {
-    fn from(why: NotReady) -> Not {
-        Not::Yet(why)
+impl From<NotReady> for TurnOnError {
+    fn from(why: NotReady) -> TurnOnError {
+        TurnOnError::NotReady(why)
     }
 }
 
-impl From<StoreError> for Not {
-    fn from(error: StoreError) -> Not {
+impl Reason for TurnOnError {
+    fn of_the_store(error: StoreError) -> TurnOnError {
         match error {
-            // Each is over with a newer look.
-            StoreError::Conflict | StoreError::OldOrders => Not::Yet(NotReady::LeadIsTrading),
-            StoreError::Unavailable => Not::Yet(NotReady::DatabaseAway),
-            StoreError::NotFound => Not::Ever(TurnOnError::NotFound),
-            error => Not::Ever(TurnOnError::Store(error)),
+            StoreError::NotFound => TurnOnError::NotFound,
+            error => TurnOnError::Store(error),
         }
     }
 }
 
 impl UserLoop {
-    pub(super) async fn on_turn_on(&mut self, request: TurnOn) {
-        // The user may have logged in since the last look.
-        self.look_for_a_login().await;
-        if self.is_out {
-            // Nobody waits for the answer any more when this fails.
-            let _ = request.answer.send(Err(TurnOnError::AccessRemoved));
-            return;
-        }
-        self.turning.push(Turning {
-            request,
-            began: self.ctx.clock.steady(),
-            is_reading: false,
-            read_at: None,
-            why: NotReady::OrdersNotRead,
-            positions: None,
-        });
-        self.read_leads();
-    }
-
-    /// Without an access nothing can come any more that they wait for.
-    pub(super) fn end_turning(&mut self) {
-        for row in std::mem::take(&mut self.turning) {
-            // Nobody waits for the answer any more when this fails.
-            let _ = row.request.answer.send(Err(TurnOnError::AccessRemoved));
-        }
-    }
-
-    /// False when this setup is not being turned on.
-    pub(super) fn end_turning_of(&mut self, setup_id: &str) -> bool {
-        let turning = std::mem::take(&mut self.turning).into_iter();
-        let (ended, others): (Vec<_>, Vec<_>) =
-            turning.partition(|row| row.request.setup_id == setup_id);
-        self.turning = others;
-        let is_one = !ended.is_empty();
-        for row in ended {
-            // Nobody waits for the answer any more when this fails.
-            let _ = row.request.answer.send(Err(TurnOnError::TurnedOff));
-        }
-        is_one
-    }
-
-    /// Those that wait are looked at again, until it takes too long or nobody
-    /// waits for the answer any more.
-    pub(super) async fn go_on_turning(&mut self) -> Result<(), StoreError> {
-        let (now, longest) = (self.ctx.clock.steady(), self.ctx.timings.turn_on);
-        let is_late = |row: &Turning| now.saturating_sub(row.began) >= longest;
-        let turning = std::mem::take(&mut self.turning).into_iter();
-        let turning = turning.filter(|row| !row.request.answer.is_closed());
-        let (late, others): (Vec<_>, Vec<_>) = turning.partition(is_late);
-        self.turning = others;
-        for row in late {
-            let why = match self.is_ready() {
-                true => row.why,
-                false => NotReady::NoFeed,
-            };
-            // Nobody waits for the answer any more when this fails.
-            let _ = row.request.answer.send(Err(TurnOnError::NotReady(why)));
-        }
-        self.read_leads();
-        Ok(())
-    }
-
-    /// Reads need time, so they run beside the loop.
-    fn read_leads(&mut self) {
-        if !self.is_ready() {
-            return;
-        }
-        let (now, every) = (self.ctx.clock.steady(), self.ctx.timings.read_every);
-        let mut ids = Vec::new();
-        for row in &mut self.turning {
-            let is_early = |at: Duration| now.saturating_sub(at) < every;
-            if !row.is_reading && !row.read_at.is_some_and(is_early) {
-                (row.is_reading, row.read_at) = (true, Some(now));
-                ids.push(row.request.setup_id.clone());
-            }
-        }
-        for setup_id in ids {
-            let ctx = self.ctx.clone();
-            let nothing = Report::LeadRead(setup_id.clone(), Box::default());
-            self.aside(nothing, async move {
-                let read = read_setup(&ctx, &setup_id).await;
-                Report::LeadRead(setup_id, Box::new(read))
-            });
-        }
-    }
-
-    pub(super) async fn on_lead_read(
-        &mut self,
-        setup_id: &str,
-        read: LeadRead,
-    ) -> Result<(), StoreError> {
-        let turning = std::mem::take(&mut self.turning);
-        let (now, others): (Vec<_>, Vec<_>) = turning
-            .into_iter()
-            .partition(|row| row.request.setup_id == setup_id);
-        self.turning = others;
-        for mut row in now {
-            let answer = match self.turn_on(&row.request, &read, &mut row.positions).await {
-                Ok(done) => Ok(done),
-                Err(Not::Ever(TurnOnError::Store(error @ StoreError::LeaseLost))) => {
-                    return Err(error)
-                }
-                Err(Not::Ever(error)) => Err(error),
-                Err(Not::Yet(why)) => {
-                    tracing::info!(setup_id, ?why, "a setup is not turned on yet");
-                    self.turning.push(Turning {
-                        is_reading: false,
-                        why,
-                        ..row
-                    });
-                    continue;
-                }
-            };
-            // Nobody waits for the answer any more when this fails.
-            let _ = row.request.answer.send(answer);
-        }
-        Ok(())
-    }
-
     /// Nothing else happens in this loop meanwhile, so no update of the lead is
     /// lost between the book and the setup.
-    async fn turn_on(
+    pub(super) async fn turn_on(
         &mut self,
         request: &TurnOn,
         read: &LeadRead,
         kept: &mut Option<ReadPositions>,
-    ) -> Result<TurnedOn, Not> {
+    ) -> Result<TurnedOn, Not<TurnOnError>> {
         if !self.is_ready() {
             return Err(Not::Yet(NotReady::NoFeed));
         }
@@ -269,41 +137,50 @@ impl UserLoop {
         if !request.user_knows && old.as_ref().is_some_and(holds_copied) {
             return Err(Not::Ever(TurnOnError::HoldsCopied));
         }
-        self.hear_of(&setup.lead)?;
-        let orders = self.orders_to_begin(&setup.lead, read)?;
-        let positions = self.positions_to_keep(&setup.lead, kept.take(), read)?;
-        if !has_every_order(&positions, &setup.lead, read) {
-            *kept = Some(positions);
-            return Err(Not::Yet(self.why_not_every_order(&setup.lead)));
-        }
+        let (orders, nets) = self.one_moment(&setup.lead, read, kept, &Meant::Everything)?;
         if request.answer.is_closed() {
             // Whoever asked has gone, and would not know that it is on.
             return Err(Not::Yet(NotReady::OrdersNotRead));
         }
-        let nets: Vec<_> = positions.into_nets().into_iter().collect();
-        let book = Book::begin(&setup.id, &orders, &nets);
+        let nets: Vec<_> = nets.into_iter().collect();
+        let begun = Book::begin(&setup.id, &orders, &nets);
+        let book = match &old {
+            Some(old) => begun.after(old),
+            None => begun,
+        };
         let version = old.map(|book| book.version);
-        self.end_book(&setup).await?;
+        let loss_not_kept = self.end_book(&setup).await?;
         self.ctx.create_book(&setup, version, &book).await?;
         self.has_new_book(&setup.id);
+        self.ctx.unclear.remove_setup(&setup.id);
         // Only now, or a fill could be copied that is in no book yet.
         let on = Setup {
             state: SetupState::On,
             ..setup.clone()
         };
         store.change_setup(&user, &setup, &on).await?;
-        self.works_again(&setup.id).await;
-        self.leads.insert(setup.lead.clone());
+        Ok(TurnedOn {
+            not_ready: self.is_on_now(&on).await,
+            loss_not_kept,
+        })
+    }
+
+    /// Gives the followers that are not logged in.
+    async fn is_on_now(&mut self, on: &Setup) -> Vec<AccountId> {
+        self.works_again(&on.id).await;
+        self.leads.insert(on.lead.clone());
         let accounts = on.followers.iter().map(|row| row.account.clone());
         self.follow(accounts.clone().collect());
         let not_ready = accounts.filter(|account| !self.is_logged_in(account));
-        Ok(TurnedOn {
-            not_ready: not_ready.collect(),
-        })
+        not_ready.collect()
     }
 }
 
-fn check_accounts(setup: &Setup, accounts: &[AccountView], paper_only: bool) -> Result<(), Not> {
+fn check_accounts(
+    setup: &Setup,
+    accounts: &[AccountView],
+    paper_only: bool,
+) -> Result<(), Not<TurnOnError>> {
     let view = |account: &AccountId| accounts.iter().find(|view| view.account == *account);
     if !view(&setup.lead).is_some_and(AccountView::can_lead) {
         return Err(Not::Ever(TurnOnError::CannotLead));
@@ -319,13 +196,4 @@ fn check_accounts(setup: &Setup, accounts: &[AccountView], paper_only: bool) -> 
         return Err(Not::Ever(error));
     }
     Ok(())
-}
-
-async fn read_setup(ctx: &Ctx, setup_id: &str) -> LeadRead {
-    match ctx.store.setup(&ctx.user, setup_id).await {
-        Ok(Some(setup)) => read_lead(ctx, &setup.lead).await,
-        // Whoever turns it on finds out.
-        Ok(None) => LeadRead::of_no_setup(),
-        Err(_) => LeadRead::default(),
-    }
 }

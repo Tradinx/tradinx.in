@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use tradinx_core::{AccountId, Setup, SetupState};
 
-use super::super::hours::{is_open, Purpose};
+use super::super::calendar::open_now;
 use super::access_back::removals;
 use super::state::UserLoop;
 use super::sweep::is_open_exit;
@@ -18,11 +18,17 @@ impl UserLoop {
         if self.feed.is_none() && !self.is_out {
             self.open_feed();
         }
+        if !self.is_out {
+            self.read_calendar_when_due();
+        }
         if let Err(error) = self.look_at_setups().await {
             tracing::error!(%error, "the setups were not read");
             return match error {
                 // The next look comes soon. Who waits is answered all the same.
-                StoreError::Unavailable => self.go_on_turning().await,
+                StoreError::Unavailable => {
+                    self.go_on_waiting();
+                    Ok(())
+                }
                 error => Err(error),
             };
         }
@@ -35,11 +41,13 @@ impl UserLoop {
             self.ask_again().await;
             self.look_at_the_markets().await;
             self.give_what_is_owed().await?;
+            self.go_on_leaving().await?;
         }
         self.look_at_the_day().await?;
         let is_needed = self.is_copying || !self.running.is_empty();
         self.look_at_the_feed(is_needed).await;
-        self.go_on_turning().await
+        self.go_on_waiting();
+        Ok(())
     }
 
     /// Who leads, and who is followed. An account of an open alert is followed too,
@@ -59,9 +67,10 @@ impl UserLoop {
         self.remember_failing(&told, &found);
         self.tell_unreadable_setups(&found).await;
         self.tell_unreadable_copies(&copies.unreadable, &told).await;
-        let failed = told
-            .into_iter()
-            .filter(|alert| alert.kind == AlertKind::ExitNeeded);
+        // One without units is about some that no exit is for.
+        let failed = alerts.iter().flat_map(|row| &row.parts);
+        let failed =
+            failed.filter(|alert| alert.kind == AlertKind::ExitNeeded && alert.units.is_some());
         let failed = failed.filter_map(|alert| alert.account.clone().zip(alert.key.clone()));
         self.exits_due = open.chain(failed).collect();
         let of_copies = copies.rows.iter().map(|copy| copy.follower.clone());
@@ -83,15 +92,10 @@ impl UserLoop {
 
     /// An exit that waited for a market is asked for when it opens.
     async fn look_at_the_markets(&mut self) {
-        let now = self.ctx.clock.now();
-        let are_open = (
-            is_open(None, Purpose::Exit, now),
-            is_open(None, Purpose::Entry, now),
-        );
-        let has_opened = are_open.0 && !self.were_open.0 || are_open.1 && !self.were_open.1;
-        if has_opened {
+        let open = open_now(&self.ctx);
+        if !open.is_subset(&self.were_open) {
             self.ask_what_is_owed(None).await;
         }
-        self.were_open = are_open;
+        self.were_open = open;
     }
 }

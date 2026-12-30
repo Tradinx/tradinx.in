@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fills::Fill;
 use crate::setup::{Follower, FollowerState, Setup, SetupState, Size};
-use crate::types::{AccountId, Product, Segment, Side};
+use crate::types::{AccountId, InstrumentId, Product, Segment, Side};
 
 /// India is this far ahead of UTC, all year.
 const INDIA_OFFSET_MINUTES: i64 = 5 * 60 + 30;
@@ -35,6 +35,12 @@ pub enum SkipReason {
     BelowOneLot,
     /// Nobody can read what the account has lost today.
     DayUnreadable,
+    /// The lead does not hold what its orders say, and the user was asked to look at
+    /// it.
+    LeadPositionUnclear,
+    /// The follower did not get an option that the lead has bought, and without it the
+    /// loss of this sold one would have no limit.
+    CoverMissed,
     /// There was nothing left to exit.
     AlreadyFlat,
     /// The account holds the other side, which is not from copying.
@@ -57,6 +63,10 @@ pub struct Conditions {
     /// The accounts of which that cannot be said.
     #[serde(default)]
     pub day_unreadable: BTreeSet<AccountId>,
+    /// The contracts of which the lead does not hold what its orders say. What looks
+    /// like an entry can be the way back to flat there.
+    #[serde(default)]
+    pub unclear: BTreeSet<InstrumentId>,
 }
 
 /// What the follower has open already, as far as it matters for a new entry.
@@ -90,11 +100,17 @@ pub fn entry_lots(size: &Size, opened_lots_so_far: Decimal, planned: u32) -> u32
 }
 
 /// The worst price the entry may fill at: `gap_pct` percent from the lead's
-/// fill, rounded to a tick inside that gap. A tick of 0 or less means no
-/// rounding. A sell limit is never below one tick. None when the result is 0
-/// or below, which the caller shows as `NoPrice`.
+/// fill, or one tick where that is more, rounded to a tick inside that gap.
+/// Without the tick a cheap option could only be had at the lead's own price. A
+/// tick of 0 or less means no rounding. A sell limit is never below one tick.
+/// None when the result is 0 or below, which the caller shows as `NoPrice`.
 pub fn limit_price(side: Side, fill: Decimal, gap_pct: Decimal, tick: Decimal) -> Option<Decimal> {
     let gap = fill * gap_pct / Decimal::ONE_HUNDRED;
+    // Nothing is one tick away from a price that is none.
+    let gap = match fill > Decimal::ZERO {
+        true => gap.max(tick),
+        false => gap,
+    };
     let limit = match side {
         Side::Buy => fill + gap,
         Side::Sell => fill - gap,
@@ -124,6 +140,9 @@ pub fn check_entry(
     }
     check_allowed(follower, segment, fill.key.product)?;
     check_delay(follower, fill.at, conditions.now)?;
+    if conditions.unclear.contains(&fill.key.instrument) {
+        return Err(SkipReason::LeadPositionUnclear);
+    }
     if exposure.holds_other_side {
         return Err(SkipReason::HoldsOtherSide);
     }
@@ -144,11 +163,11 @@ pub fn check_state(
         FollowerState::On => Ok(()),
         FollowerState::Paused { until: Some(day) } if india_date(now) >= day => Ok(()),
         FollowerState::Paused { .. } => Err(SkipReason::FollowerPaused),
-        FollowerState::Stopped => Err(SkipReason::FollowerStopped),
+        FollowerState::Stopped | FollowerState::Leaving { .. } => Err(SkipReason::FollowerStopped),
     }
 }
 
-fn india_date(now: DateTime<Utc>) -> NaiveDate {
+pub(crate) fn india_date(now: DateTime<Utc>) -> NaiveDate {
     (now + TimeDelta::minutes(INDIA_OFFSET_MINUTES)).date_naive()
 }
 

@@ -1,6 +1,7 @@
 //! `tradinx serve`: the login page, the API of the site, the health check, the socket
 //! of the commands and the copying, from the start to the stop.
 
+mod connections;
 mod database;
 mod web;
 
@@ -12,7 +13,7 @@ use std::{fmt, io};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
-use tradinx_cirrus::{http_client, Cirrus, FeedTimings, OAuth, Timeouts};
+use tradinx_cirrus::{http_client, Budget, Cirrus, FeedTimings, OAuth, Timeouts};
 use tradinx_core::Secret;
 
 use crate::clock::Clock;
@@ -20,6 +21,7 @@ use crate::config::Config;
 use crate::control::{self, Desk, Limits, SocketError};
 use crate::crypto::Sealer;
 use crate::login::{start_of, Login, LoginParts};
+use crate::names::Names;
 use crate::random::hash;
 use crate::record::Recorder;
 use crate::run::{Notice, Runner, RunnerParts, Timings};
@@ -31,7 +33,7 @@ use crate::web::{Api, ApiParts};
 const WEB: &str = "the web server";
 const COPYING: &str = "the copying";
 /// For the web requests that have begun. The end of a login asks Cirrus twice, for
-/// at most 10 seconds each.
+/// at most 10 seconds each, and once for 3.
 const WEB_STOP: Duration = Duration::from_secs(25);
 /// For the answers that there is no database yet.
 const AWAY_STOP: Duration = Duration::from_secs(1);
@@ -152,7 +154,9 @@ impl Service {
         let sealer = Sealer::from_hex(config.token_key.expose()).map_err(|_| ServeError::Key)?;
         let sealer = Arc::new(sealer);
         let http = http_client(timeouts).map_err(|_| ServeError::Https)?;
-        let cirrus = Cirrus::new(config.cirrus_api.clone(), http);
+        let (timings, feed_timings) = (Timings::default(), FeedTimings::default());
+        let budget = Budget::new(timings.login_wait.min(feed_timings.login_wait));
+        let cirrus = Cirrus::new(config.cirrus_api.clone(), http).with_budget(budget.clone());
         let (id, secret) = (&config.cirrus_client_id, &config.cirrus_client_secret);
         let oauth = OAuth::new(
             config.cirrus_api.clone(),
@@ -160,7 +164,8 @@ impl Service {
             secret.clone(),
             timeouts,
         );
-        let oauth = Arc::new(oauth.map_err(|_| ServeError::Https)?);
+        let oauth = oauth.map_err(|_| ServeError::Https)?.with_budget(budget);
+        let oauth = Arc::new(oauth);
         let tokens = Tokens::new(store.clone(), sealer.clone(), oauth.clone(), clock.clone());
         let login = Login::new(LoginParts {
             public_url: config.public_url.clone(),
@@ -173,18 +178,18 @@ impl Service {
             clock: clock.clone(),
             client_ip_header: config.client_ip_header.clone(),
         });
-        let record = |folder| Recorder::start(folder, clock.clone());
+        let record = |folder| Recorder::start(folder, Names::new(config), clock.clone());
         let recorder = config.record_dir.clone().map(record);
         let (notices, notified) = unbounded_channel();
         let parts = RunnerParts {
             store,
             cirrus,
             feed_url: config.cirrus_api.clone(),
-            feed_timings: FeedTimings::default(),
+            feed_timings,
             tokens,
             clock,
             own_app: id.clone(),
-            timings: Timings::default(),
+            timings,
             paper_only: config.paper_only,
             recorder,
             notices,
@@ -267,8 +272,8 @@ impl Service {
     }
 }
 
-/// Until something else brings them to the user, the log is where they are seen
-/// at once. They are saved too.
+/// Until something else brings them to the user, the log of an own copy is where
+/// they are seen at once. They are saved too.
 async fn log_notices(mut notices: UnboundedReceiver<Notice>) {
     while let Some(Notice { user, alert }) = notices.recv().await {
         let account = alert.account.map(|account| account.0);

@@ -3,8 +3,9 @@
 
 use tradinx_core::{CopyKind, CopyState, Setup, SetupState, SkipReason};
 
+use super::super::calendar::is_any_open;
 use super::super::entries::save::skip;
-use super::super::hours::{is_open, Purpose};
+use super::super::hours::Purpose;
 use super::access_back::LeftOver;
 use super::conflicts::Conflicts;
 use super::lead::Waits;
@@ -17,7 +18,7 @@ impl UserLoop {
     pub(super) async fn on_access_removed(&mut self) -> Result<(), StoreError> {
         self.is_out = true;
         self.feed = None;
-        self.end_turning();
+        self.end_waiting();
         let mut waits = Waits::default();
         let (mut was_on, mut conflicts) = (false, Conflicts::default());
         let left = loop {
@@ -153,7 +154,7 @@ impl UserLoop {
     /// open and something depends on it.
     pub(super) async fn look_at_the_feed(&mut self, is_needed: bool) {
         let now = self.ctx.clock.steady();
-        let is_market_open = is_open(None, Purpose::Exit, self.ctx.clock.now());
+        let is_market_open = is_any_open(&self.ctx, Purpose::Exit);
         if self.is_ready() || self.is_out || !is_market_open || !is_needed {
             self.lost_since = None;
             return;

@@ -130,6 +130,7 @@ impl<'a> Player<'a> {
                 logged_in: followers.map(|row| row.account.clone()).collect(),
                 day_pnl: BTreeMap::new(),
                 day_unreadable: BTreeSet::new(),
+                unclear: BTreeSet::new(),
             },
             fills,
             chance: Chance::new(seed),

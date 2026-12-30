@@ -45,6 +45,7 @@ fn update(book: &Book, setup: &Setup, total: i64) -> Step {
         logged_in: [account("F")].into(),
         day_pnl: BTreeMap::new(),
         day_unreadable: BTreeSet::new(),
+        unclear: BTreeSet::new(),
     };
     let (order, tick) = (order(total), dec!(0.05));
     on_lead_order(book, setup, &order, tick, "app", Seen::Live, &conditions)

@@ -7,7 +7,7 @@ use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
 use tradinx_core::{CopyState, FollowerState, Side};
 
-use crate::daily_loss::{limited, until_paused};
+use crate::daily_loss::{buys, limited, until_paused};
 use crate::house::*;
 use crate::kept_prices::until_saved;
 use crate::world::{DAY, HOUR, MINUTE};
@@ -20,7 +20,7 @@ pub async fn on_friday(name: &str, thursday: Decimal) -> (House, Service) {
     house
         .fake()
         .change_instrument(INSTRUMENT, |found| found.prev_close = thursday);
-    house.lead(Side::Buy, 75);
+    buys(&house, "L1");
     house.until_held("F1", 75).await;
     house.price(dec!(101));
     house.looked_at().await;
@@ -314,6 +314,26 @@ async fn a_close_counts_although_it_came_first_before_the_opening() {
     let until = "2027-01-19".parse().ok();
     let is_paused = |seen| seen == (FollowerState::Paused { until }, dec!(116));
     assert!(lost.clone().into_iter().all(is_paused), "{lost:?}");
+}
+
+/// The new close is listed next to the price of Friday first, and the service looks at
+/// both before the first price of Monday comes.
+#[tokio::test]
+async fn a_close_counts_although_it_was_listed_before_its_price() {
+    let (house, _service) = on_friday("close_alone", dec!(115)).await;
+    house.until_tomorrow().await;
+    house.world.time.pass(2 * DAY + 10 * HOUR);
+    house.looked_at().await;
+    house
+        .fake()
+        .change_instrument(INSTRUMENT, |found| found.prev_close = dec!(116));
+    house.looked_at().await;
+    assert_eq!(state(&house).await, FollowerState::On);
+
+    house.price(dec!(101));
+
+    until_paused(&house, "S1", "F1").await;
+    assert_eq!(base(&house).await, dec!(116));
 }
 
 /// On Friday no close came. The one of Thursday comes for the first time with a price

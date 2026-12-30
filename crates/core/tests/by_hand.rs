@@ -348,7 +348,7 @@ fn both_reasons_say_what_to_do() {
     let texts = [NotYet::OnItsWay, NotYet::InDoubt].map(|reason| reason.to_string());
 
     assert!(texts[0].contains("Try again"), "{}", texts[0]);
-    assert!(texts[1].contains("done"), "{}", texts[1]);
+    assert!(texts[1].contains("Choose \"Done\""), "{}", texts[1]);
 }
 
 /// It belongs to no order of the lead, and takes no part of what it holds.

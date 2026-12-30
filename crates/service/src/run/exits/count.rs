@@ -20,9 +20,9 @@ use super::still_open::{
     still_open, told, unheard, BookNow,
 };
 use super::told::over;
-use crate::alerts::{AlertChanges, AlertKind, Cause};
+use crate::alerts::{Alert, AlertChanges, AlertKind, Cause, SavedAlert};
 use crate::india;
-use crate::open::{copied_against, late, too_much, Late, TooMany};
+use crate::open::{copied_against, due_behind, late, too_much, Late, TooMany};
 use crate::store::{CopyChange, StoreError};
 
 /// An exit as it is saved, with what is known of its orders. Both come from the
@@ -207,10 +207,12 @@ async fn without_book(
     // It may have filled only now, and then it has closed what is held by now.
     let held = copied_against(book, &before.follower, &before.key, before.side);
     let unclear = (late.explained + late.not_told(before, is_told)).min(held);
+    let named = late.beyond.min(named_behind(&alerts, before));
     Ok(News {
         copy: Copy {
             closed_too_many: before.closed_too_many + late.beyond,
             maybe_too_many: maybe_too_many(before, unclear, held),
+            known_too_many: before.known_too_many + named,
             ..late.copy
         },
         book: None,
@@ -220,6 +222,14 @@ async fn without_book(
         beyond: late.beyond,
         unclear,
     })
+}
+
+/// How many units of an earlier book the open alerts name that this exit was for.
+fn named_behind(alerts: &[SavedAlert], exit: &Copy) -> i64 {
+    let parts = alerts.iter().flat_map(|row| &row.parts);
+    let is_own = |part: &&Alert| part.setup_id.as_ref() == Some(&exit.setup_id);
+    let own: Vec<Alert> = parts.filter(is_own).cloned().collect();
+    due_behind(exit, &own)
 }
 
 fn news(ctx: &Ctx, before: &Copy, copy: Copy, book: &Book, setup: Option<&Setup>) -> News {
@@ -251,22 +261,9 @@ fn news(ctx: &Ctx, before: &Copy, copy: Copy, book: &Book, setup: Option<&Setup>
         true => 0,
         false => units_too_many(book, before, copy.filled_units),
     };
-    let copy = Copy {
-        closed_too_many: before.closed_too_many + too_many,
-        ..copy
-    };
-    let all = TooMany {
-        certain: copy.closed_too_many,
-        maybe: copy.maybe_too_many,
-        are_uncounted: false,
-        has_setup: setup.is_some(),
-    };
-    let raised = (too_many > 0).then(|| too_much(&copy, all));
+    let (copy, raised) = with_too_many(before, copy, too_many, setup.is_some());
     News {
-        alerts: AlertChanges {
-            solved,
-            raised: raised.into_iter().collect(),
-        },
+        alerts: AlertChanges { solved, raised },
         copy,
         book: new,
         next,
@@ -274,6 +271,22 @@ fn news(ctx: &Ctx, before: &Copy, copy: Copy, book: &Book, setup: Option<&Setup>
         beyond: 0,
         unclear: 0,
     }
+}
+
+/// The book has counted these units.
+fn with_too_many(before: &Copy, copy: Copy, too_many: i64, has_setup: bool) -> (Copy, Vec<Alert>) {
+    let copy = Copy {
+        closed_too_many: before.closed_too_many + too_many,
+        known_too_many: before.known_too_many + too_many,
+        ..copy
+    };
+    let all = TooMany {
+        certain: copy.closed_too_many,
+        maybe: copy.maybe_too_many,
+        has_setup,
+    };
+    let raised = (too_many > 0).then(|| too_much(&copy, all));
+    (copy, raised.into_iter().collect())
 }
 
 /// Without a price, units count as closed at what they had cost. So neither a

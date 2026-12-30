@@ -1,6 +1,8 @@
 //! The last price of a contract is saved, so that a start after the opening still
 //! knows from which price the loss of the day counts.
 
+use std::time::{Duration, Instant};
+
 use mongodb::bson::{doc, Document};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -196,5 +198,113 @@ async fn a_loss_without_a_base_is_not_known() {
 
     house.world.db.stop_failing(failing).await;
     let without_price = vec![account("F1")];
-    assert_eq!(deleted, Deleted { without_price });
+    assert_eq!(
+        deleted,
+        Deleted {
+            without_price,
+            day_unreadable: Vec::new()
+        }
+    );
+}
+
+/// 101 was the price a week ago. What was lost since then is no loss of today.
+#[tokio::test]
+async fn a_saved_price_of_a_week_ago_is_no_base() {
+    let (house, service) = on_friday("saved_week", dec!(0)).await;
+    service.stop().await;
+    house.world.time.pass(9 * DAY + 10 * HOUR + 10 * MINUTE);
+
+    let _service = start_over_the_opening(&house, dec!(0)).await;
+
+    house.looked_at().await;
+    house.looked_at().await;
+    assert_eq!(house.state_of("S1", "F1").await, FollowerState::On);
+    assert_eq!(house.book().await.unwrap().held[0].day_base_price, dec!(86));
+    // From there it counts.
+    house.price(dec!(70));
+    until_paused(&house, "S1", "F1").await;
+}
+
+/// Nobody traded it on Monday, and the service has seen that.
+#[tokio::test]
+async fn an_older_price_is_the_base_when_it_was_seen_on_the_day_before() {
+    let (house, service) = on_friday("saved_seen", dec!(0)).await;
+    house.until_tomorrow().await;
+    house.world.time.pass(2 * DAY + 10 * HOUR);
+    house.looked_at().await;
+    house.pass(65).await;
+    house.looked_at().await;
+    service.stop().await;
+    house.world.time.pass(DAY);
+
+    let _service = start_over_the_opening(&house, dec!(0)).await;
+
+    until_paused(&house, "S1", "F1").await;
+}
+
+/// The lead sells at 86 while nobody knows from which price the day counts. With 90
+/// that is a loss of 300, and with 101 one of 1125.
+#[tokio::test]
+async fn what_is_sold_before_the_saved_prices_are_read_counts_once_they_are() {
+    for (last, is_paused) in [(dec!(90), false), (dec!(101), true)] {
+        let (house, service) = on_friday(&format!("sold_unread_{last}"), dec!(0)).await;
+        house.price(last);
+        until_saved(&house, last).await;
+        service.stop().await;
+        house.world.time.pass(2 * DAY + 10 * HOUR + 10 * MINUTE);
+        let db = &house.world.db;
+        let of_prices = doc! { "errorCode": 96, "namespace": format!("{}.prices", db.raw.name()) };
+        let failing = db.fail("alwaysOn", "find", of_prices).await;
+        let _service = start_over_the_opening(&house, dec!(0)).await;
+        house.looked_at().await;
+
+        house.lead(Side::Sell, 75);
+
+        house.until_held("F1", 0).await;
+        house.looked_at().await;
+        house.looked_at().await;
+        assert_eq!(house.state_of("S1", "F1").await, FollowerState::On);
+        db.stop_failing(failing).await;
+        if is_paused {
+            until_paused(&house, "S1", "F1").await;
+        } else {
+            house.looked_at().await;
+            house.looked_at().await;
+            assert_eq!(house.state_of("S1", "F1").await, FollowerState::On);
+            let sold = house.book().await.unwrap().held.remove(0);
+            assert_eq!(sold.realised_today, dec!(-300));
+        }
+    }
+}
+
+/// Each read ends only after three seconds, and there is a new one with each look.
+/// The fastest of three orders counts, so a busy computer changes nothing.
+#[tokio::test]
+async fn an_exit_does_not_wait_for_the_saved_prices() {
+    let (house, service) = on_friday("saved_hangs", dec!(0)).await;
+    service.stop().await;
+    house.world.time.pass(2 * DAY + 10 * HOUR + 10 * MINUTE);
+    let db = &house.world.db;
+    let hangs = doc! {
+        "blockConnection": true,
+        "blockTimeMS": 10_000,
+        "namespace": format!("{}.prices", db.raw.name()),
+    };
+    let failing = db.fail("alwaysOn", "find", hangs).await;
+    let _service = start_over_the_opening(&house, dec!(0)).await;
+
+    let mut fastest = Duration::MAX;
+    for (side, held) in [(Side::Sell, 0), (Side::Buy, 75), (Side::Sell, 0)] {
+        house.pass(30).await;
+        let (sends, began) = (house.sends(), Instant::now());
+        house.lead(side, 75);
+        house
+            .until("nothing was sent", || async { house.sends() > sends })
+            .await;
+        fastest = fastest.min(began.elapsed());
+        house.until_held("F1", held).await;
+    }
+
+    db.stop_failing(failing).await;
+    assert!(fastest < Duration::from_secs(1), "{fastest:?}");
 }

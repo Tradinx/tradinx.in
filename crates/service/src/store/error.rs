@@ -58,7 +58,7 @@ impl fmt::Display for StoreError {
             StoreError::Exists => write!(f, "It exists already."),
             StoreError::NotOff => write!(f, "Turn the setup off first."),
             StoreError::HoldsCopied => {
-                write!(f, "Exit what is copied first, or mark it as done.")
+                write!(f, "Exit what is copied first, or choose \"Done\" for it.")
             }
             StoreError::NotBegun => write!(f, "The setup has no new book to begin with."),
             StoreError::OtherLead => write!(f, "The saved state is about another lead."),

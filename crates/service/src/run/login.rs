@@ -5,7 +5,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use tradinx_cirrus::{CirrusError, NoToken, TokenSource};
+use tradinx_cirrus::{Budget, CirrusError, NoToken, TokenSource};
 use tradinx_core::Secret;
 
 use super::Ctx;
@@ -77,6 +77,10 @@ impl TokenSource for UserTokens {
     async fn renew(&self, refused: &Secret) -> Result<Secret, NoToken> {
         let renewed = self.tokens.renew(&self.user, refused).await;
         renewed.map_err(no_token)
+    }
+
+    fn budget(&self) -> Budget {
+        self.tokens.budget().clone()
     }
 }
 

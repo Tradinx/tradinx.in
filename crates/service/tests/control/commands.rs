@@ -141,8 +141,11 @@ async fn copies_and_alerts_are_shown_and_open_units_stop_a_turning_off() {
     assert_eq!(copies(&office).await, []);
     assert_eq!(office.ask(Ask::Alerts).await, Answer::Alerts(Vec::new()));
     let on = house.answered(office.begin(turn_on())).await;
-    let not_logged_in = Vec::new();
-    assert_eq!(on, Answer::TurnedOn { not_logged_in });
+    let nobody = Answer::TurnedOn {
+        not_logged_in: Vec::new(),
+        loss_not_kept: Vec::new(),
+    };
+    assert_eq!(on, nobody);
 
     house.lead(Side::Buy, 75);
     house.until_held("F1", 75).await;
@@ -186,6 +189,9 @@ async fn an_open_alert_is_shown_with_its_text() {
         units: Some(75),
         cause: None,
         unsaved: Vec::new(),
+        is_sold: false,
+        lead_holds: None,
+        uncounted: 0,
     };
     house.store().raise_alert(USER, &alert).await.unwrap();
     let Answer::Alerts(rows) = office.ask(Ask::Alerts).await else {

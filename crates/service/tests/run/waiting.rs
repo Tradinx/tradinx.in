@@ -12,6 +12,9 @@ use tradinx_fake_cirrus::Behaviour;
 
 use crate::house::*;
 
+/// More often than this a look does not read the setups.
+const READS_OF_A_LOOK: i32 = 6;
+
 type Turning = JoinHandle<Result<TurnedOn, TurnOnError>>;
 
 /// S1 is off, and the service has looked at everything.
@@ -79,6 +82,26 @@ async fn setups_that_cannot_be_read_are_told_as_a_database_that_is_away() {
     assert_eq!(answer, Err(error));
     let waited = (house.world.db.clock.now() - began).num_seconds();
     assert!((115..=150).contains(&waited), "{waited}");
+}
+
+/// It can go away between any two reads of one look. The next look does it all again, and
+/// the live feed stays.
+#[tokio::test]
+async fn a_database_that_goes_away_in_the_middle_of_a_look_ends_nothing() {
+    let (house, _service) = ready("away_in_a_look").await;
+    let setups = format!("{}.setups", house.world.db.raw.name());
+    let feeds = house.fake().snapshot_sets();
+    for reads in 0..READS_OF_A_LOOK {
+        let labels = ["RetryableWriteError"];
+        let away = doc! { "errorCode": 96, "errorLabels": labels, "namespace": &setups };
+        let failing = house.world.db.fail(doc! { "skip": reads }, "find", away);
+        let failing = failing.await;
+        house.pass_with_looks(2).await;
+        house.world.db.until_failed(&failing).await;
+        house.world.db.stop_failing(failing).await;
+        house.looked_at().await;
+        assert_eq!(house.fake().snapshot_sets(), feeds, "{reads}");
+    }
 }
 
 /// The service is not in charge any more then, and nobody else is.

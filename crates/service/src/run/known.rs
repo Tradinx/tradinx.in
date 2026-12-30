@@ -10,11 +10,12 @@ use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use tokio::sync::OwnedMutexGuard;
 use tradinx_cirrus::{OrderData, PositionRow};
-use tradinx_core::{broker_time, AccountId, InstrumentId, PositionKey};
+use tradinx_core::{broker_time, AccountId, InstrumentId, PositionKey, Side};
 
 use super::entries::joined;
 use super::ids::PREFIX;
-use super::orders::product;
+use super::orders::{product, side as side_of};
+use super::others::Others;
 use crate::india;
 
 /// The cancels of one entry.
@@ -40,11 +41,13 @@ pub type Reading = OwnedMutexGuard<()>;
 pub type Nets = BTreeMap<PositionKey, i64>;
 
 /// The rows of one account, by order tag.
-type Rows = BTreeMap<String, OrderData>;
+pub(super) type Rows = BTreeMap<String, OrderData>;
 
 #[derive(Default)]
 struct Inner {
     rows: BTreeMap<AccountId, Rows>,
+    /// The orders that are not ours.
+    others: BTreeMap<AccountId, Others>,
     multipliers: BTreeMap<(AccountId, InstrumentId), Decimal>,
     /// What each account holds, as Cirrus told it last.
     positions: BTreeMap<AccountId, Nets>,
@@ -81,18 +84,20 @@ impl Known {
         is_all: bool,
         (now, own_app): (DateTime<Utc>, &str),
     ) -> BTreeSet<String> {
-        let today = india::day(now);
         let mut inner = self.inner();
         let before = inner.rows.remove(account).unwrap_or_default();
         let kept = match is_all {
-            true => before_snapshot(&before, orders, today),
+            true => before_snapshot(&before, orders, india::day(now)),
             false => before.clone(),
         };
         // One that was ours stays ours, also when Cirrus lists it without the app.
         let is_ours =
             |row: &&OrderData| is_own(row, own_app) || before.contains_key(&row.order_tag);
-        let own = orders.iter().filter(is_ours);
-        let after = own.fold(kept, with_row);
+        let (own, others): (Vec<_>, Vec<_>) = orders.iter().partition(is_ours);
+        let after = own.into_iter().fold(kept, with_row);
+        let earlier = inner.others.remove(account).unwrap_or_default();
+        let others = earlier.without(&after).with(&others, is_all, now);
+        inner.others.insert(account.clone(), others);
         let changed = changed_tags(&before, &after);
         let heard = inner.filled_at.remove(account).unwrap_or_default();
         let heard = fills_heard(&heard, &before, &after, now);
@@ -109,6 +114,20 @@ impl Known {
         let inner = self.inner();
         let rows = inner.rows.get(account);
         rows.map_or_else(Vec::new, |rows| rows.values().cloned().collect())
+    }
+
+    /// Units of a position that orders which are not ours have closed today, and not
+    /// before `since`. `side` is that of the orders.
+    pub fn closed_by_others(
+        &self,
+        account: &AccountId,
+        (key, side): (&PositionKey, Side),
+        since: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> i64 {
+        let inner = self.inner();
+        let others = inner.others.get(account);
+        others.map_or(0, |others| others.filled(key, side, since, now))
     }
 
     pub fn take_positions(&self, account: &AccountId, rows: &[PositionRow]) {
@@ -161,13 +180,46 @@ impl Known {
         key: &PositionKey,
         now: DateTime<Utc>,
     ) -> Option<DateTime<Utc>> {
+        self.last_fill_of(account, now, |row| is_about(row, key))
+    }
+
+    /// The same of orders of one side.
+    fn last_fill_on(
+        &self,
+        account: &AccountId,
+        (key, side): (&PositionKey, Side),
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        self.last_fill_of(account, now, |row| {
+            side_of(row.side).ok() == Some(side) && is_about(row, key)
+        })
+    }
+
+    /// Since when the units of a position that an exit of this side closes were copied:
+    /// the last ones of today, or else from before today.
+    pub fn copied_since(
+        &self,
+        account: &AccountId,
+        (key, closing): (&PositionKey, Side),
+        now: DateTime<Utc>,
+    ) -> DateTime<Utc> {
+        let opening = match closing {
+            Side::Sell => Side::Buy,
+            Side::Buy => Side::Sell,
+        };
+        let last = self.last_fill_on(account, (key, opening), now);
+        last.unwrap_or_else(|| india::midnight(now))
+    }
+
+    fn last_fill_of(
+        &self,
+        account: &AccountId,
+        now: DateTime<Utc>,
+        is_meant: impl Fn(&OrderData) -> bool,
+    ) -> Option<DateTime<Utc>> {
         let inner = self.inner();
         let rows = inner.rows.get(account)?.values();
-        let filled = rows.filter(|row| {
-            row.filled_qty > 0
-                && row.instrument_token == key.instrument
-                && product(row.product).ok() == Some(key.product)
-        });
+        let filled = rows.filter(|row| row.filled_qty > 0 && is_meant(row));
         let heard = inner.filled_at.get(account);
         let at = |row: &OrderData| {
             let heard = heard.and_then(|heard| heard.get(&row.order_tag));
@@ -300,7 +352,11 @@ fn is_own(row: &OrderData, own_app: &str) -> bool {
     }
 }
 
-fn with_row(mut rows: Rows, row: &OrderData) -> Rows {
+fn is_about(row: &OrderData, key: &PositionKey) -> bool {
+    row.instrument_token == key.instrument && product(row.product).ok() == Some(key.product)
+}
+
+pub(super) fn with_row(mut rows: Rows, row: &OrderData) -> Rows {
     let saved = rows.get(&row.order_tag);
     let known = saved.map_or_else(|| row.clone(), |saved| joined(row, saved));
     rows.insert(row.order_tag.clone(), known);
@@ -310,8 +366,13 @@ fn with_row(mut rows: Rows, row: &OrderData) -> Rows {
 /// The rows that stay when a whole order book arrives. An order that the broker
 /// never confirmed and that is gone now was not placed. One that it did confirm
 /// is kept, because an older book can arrive late.
-fn before_snapshot(rows: &Rows, orders: &[OrderData], today: NaiveDate) -> Rows {
-    let listed: BTreeSet<&str> = orders.iter().map(|row| row.order_tag.as_str()).collect();
+pub(super) fn before_snapshot<'a>(
+    rows: &Rows,
+    orders: impl IntoIterator<Item = &'a OrderData>,
+    today: NaiveDate,
+) -> Rows {
+    let listed = orders.into_iter().map(|row| row.order_tag.as_str());
+    let listed: BTreeSet<&str> = listed.collect();
     let stays = |row: &OrderData| {
         let is_confirmed = row.order_id.is_some() || row.filled_qty > 0;
         listed.contains(row.order_tag.as_str())
@@ -322,7 +383,7 @@ fn before_snapshot(rows: &Rows, orders: &[OrderData], today: NaiveDate) -> Rows 
 }
 
 /// Those of `after`: what was heard before, and `now` for what has filled since.
-fn fills_heard(
+pub(super) fn fills_heard(
     heard: &BTreeMap<String, DateTime<Utc>>,
     before: &Rows,
     after: &Rows,

@@ -288,9 +288,24 @@ impl World {
         }
     }
 
+    /// Units that go to no exit of the rules, because lost exits by hand may have sold
+    /// them.
+    fn units_beyond(&self, exit: &Copy) -> i64 {
+        let position = &self.positions[&place(exit)];
+        match position.against(exit.side) {
+            0 => 0,
+            _ => self
+                .hand_beyond(place(exit))
+                .iter()
+                .map(|(_, units)| units)
+                .sum(),
+        }
+    }
+
     /// An exit stays first in line until it is over.
     fn work_out(&mut self, exit: Copy) -> Checked {
-        let expected = self.position(&exit).work_out(&exit.id);
+        let by_hand = self.units_beyond(&exit);
+        let expected = self.position(&exit).work_out(&exit.id, by_hand);
         if !self.setup.is_copying(&exit.follower) {
             self.book = on_exit_dropped(&self.book, &exit);
             self.end_of(&exit);
@@ -298,7 +313,9 @@ impl World {
         }
         let (book, units) = plan_exit(&self.book, &exit);
         prop_assert_eq!(units, expected, "units of {}", exit.id);
-        prop_assert_eq!(units, plan_exit(&without_hand(&self.book), &exit).1);
+        if by_hand == 0 {
+            prop_assert_eq!(units, plan_exit(&without_hand(&self.book), &exit).1);
+        }
         self.book = book;
         if units == 0 {
             return self.end(&exit);
@@ -326,8 +343,9 @@ impl World {
             Fate::Lost(_) => {
                 self.book = on_exit_unknown(&self.book, &exit);
                 let id = place(&exit);
+                let by_hand = self.units_beyond(&exit);
                 let position = self.positions.get_mut(&id).unwrap();
-                position.lose(&exit, &self.leads[id.1]);
+                position.lose(&exit, &self.leads[id.1], by_hand);
                 self.lost.push((exit, filled));
             }
             Fate::Gone => {
@@ -394,7 +412,9 @@ impl World {
             other => (None, other),
         };
         let (copy, due) = ask(&self.book);
-        prop_assert_eq!(copy, ask(&without_hand(&self.book)).0);
+        if self.hand_beyond(at).is_empty() {
+            prop_assert_eq!(copy, ask(&without_hand(&self.book)).0);
+        }
         if let CatchUp::Exit(due) = due {
             if plan_exit(&due.0, &due.1).1 > 0 {
                 self.book = due.0;
@@ -494,7 +514,7 @@ impl World {
 }
 
 /// What may be sold already, and never more than is open.
-fn in_doubt(position: &Position, all: i64) -> Vec<(String, i64)> {
+pub fn in_doubt(position: &Position, all: i64) -> Vec<(String, i64)> {
     let mut left = all;
     let mut doubt = Vec::new();
     let closing = position.lost.iter();
@@ -508,6 +528,78 @@ fn in_doubt(position: &Position, all: i64) -> Vec<(String, i64)> {
     doubt
 }
 
+/// All of it in this order, with everything checked after each step.
+fn run_all(events: Vec<Event>, sizes: [Decimal; 2]) -> Checked {
+    let mut world = World::new(sizes);
+    for (at, event) in events.into_iter().enumerate() {
+        world.event(at, event)?;
+        world.check()?;
+    }
+    world.check_the_end()
+}
+
+/// The random test has found this one. G holds two lots, the exit of one is lost, and the
+/// user says that it is gone. The next exit takes the other one, which is still copied, and
+/// never the one that is gone: the account has no more than that.
+#[test]
+fn after_done_the_next_exit_takes_only_what_is_still_copied() {
+    let lead = |is_buy: bool, lots: i64| Event::Lead {
+        key: 1,
+        is_buy,
+        lots,
+    };
+    let work = |fate: Fate| Event::Work {
+        fate,
+        is_late: false,
+    };
+    let before = [lead(false, 3), lead(false, 3), lead(true, 1)];
+    let fills = std::iter::repeat_with(|| work(Fate::Fills)).take(5);
+    let events = before
+        .into_iter()
+        .chain([work(Fate::Fills), Event::Switch(0)])
+        .chain(fills)
+        .chain([work(Fate::Lost(0)), Event::Hand(Hand::DoneInDoubt(3))])
+        .chain([lead(false, 2), lead(true, 3)]);
+    // The exit of the last order is worked out here.
+    let events = events.chain((0..4).map(|_| work(Fate::Fills)));
+
+    let result = run_all(events.collect(), [Decimal::ONE, Decimal::new(34, 2)]);
+
+    result.unwrap();
+}
+
+/// The random test has found this one too. An exit of F is lost, and then an entry for the
+/// other side fills after all. Nothing counts as copied, and the user sells some of the
+/// units that nobody has named yet.
+#[test]
+fn units_too_many_can_go_before_they_are_named() {
+    let lead = |key: usize, is_buy: bool| Event::Lead {
+        key,
+        is_buy,
+        lots: 1,
+    };
+    let work = |fate: Fate, is_late: bool| Event::Work { fate, is_late };
+    let fills = || work(Fate::Fills, false);
+    let events = vec![
+        lead(0, false),
+        fills(),
+        lead(1, false),
+        fills(),
+        work(Fate::Fills, true),
+        fills(),
+        Event::Hand(Hand::Take { key: 1, lots: 0 }),
+        lead(1, true),
+        fills(),
+        lead(1, false),
+        fills(),
+        work(Fate::Lost(7), false),
+        Event::LateFill,
+        Event::Hand(Hand::Sells { at: 1, lots: 1 }),
+    ];
+
+    run_all(events, [dec!(3), dec!(1)]).unwrap();
+}
+
 proptest! {
     #![proptest_config(crate::config())]
 
@@ -515,11 +607,6 @@ proptest! {
     fn every_unit_that_the_lead_does_not_hold_is_taken_care_of_or_left(
         events in events(), sizes in [size(), size()],
     ) {
-        let mut world = World::new(sizes);
-        for (at, event) in events.into_iter().enumerate() {
-            world.event(at, event)?;
-            world.check()?;
-        }
-        world.check_the_end()?;
+        run_all(events, sizes)?;
     }
 }

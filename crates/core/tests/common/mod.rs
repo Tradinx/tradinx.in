@@ -91,6 +91,7 @@ pub fn conditions(setup: &Setup) -> Conditions {
         logged_in: setup.followers.iter().map(|f| f.account.clone()).collect(),
         day_pnl: BTreeMap::new(),
         day_unreadable: BTreeSet::new(),
+        unclear: BTreeSet::new(),
     }
 }
 

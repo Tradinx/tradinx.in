@@ -4,6 +4,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+use crate::cover::MissedCover;
 use crate::doubt::InDoubt;
 use crate::exit::Share;
 use crate::layers::{at_start, Layer};
@@ -169,6 +170,10 @@ pub struct Carried {
     pub base: Decimal,
     /// False while that is only the last price that was known.
     pub is_close: bool,
+    /// True while not even that is known. Then `base` is an older one, and nobody
+    /// can say what the row has lost today.
+    #[serde(default)]
+    pub is_unknown: bool,
 }
 
 /// What has been planned for one follower for one lead order.
@@ -204,6 +209,10 @@ pub struct Waiting {
     /// Units that have not filled.
     pub units: i64,
     pub lot_size: i64,
+    /// Of an option that is bought, the day in India on which the entry was given.
+    /// See `MissedCover`.
+    #[serde(default)]
+    pub cover_day: Option<NaiveDate>,
 }
 
 /// An exit that is not finished yet.
@@ -267,6 +276,8 @@ pub struct Book {
     /// this tells whether the number belongs to a new contract by now.
     #[serde(default)]
     pub traded: Vec<(InstrumentId, NaiveDate)>,
+    #[serde(default)]
+    pub missed_cover: Vec<MissedCover>,
 }
 
 /// The previous close of a contract.
@@ -300,6 +311,7 @@ impl Book {
             expiries: Vec::new(),
             closes: Vec::new(),
             traded: Vec::new(),
+            missed_cover: Vec::new(),
         };
         // An order without an ID cannot be saved. If it was already filled and
         // gets an ID later, it will look like a new fill.

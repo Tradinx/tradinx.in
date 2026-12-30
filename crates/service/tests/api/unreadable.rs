@@ -143,6 +143,9 @@ async fn an_alert_that_cannot_be_read_is_told_as_one() {
         units: None,
         cause: None,
         unsaved: Vec::new(),
+        is_sold: false,
+        lead_holds: None,
+        uncounted: 0,
     };
     house
         .store()

@@ -122,6 +122,8 @@ fn about(kind: AlertKind) -> About {
         AlertKind::DailyLoss => ("The daily loss limit is reached", false),
         AlertKind::PositionChanged => ("The lead's position changed without an order", false),
         AlertKind::HoldsLess => ("The account holds less than was copied", false),
+        AlertKind::HeldFewer => ("The account held fewer units than were copied", true),
+        AlertKind::ClosedElsewhere => ("Copied units were closed by other orders", false),
         AlertKind::StillOpen => ("An order could not be cancelled", true),
         AlertKind::LateFillNotExited => ("An order has filled late", true),
         AlertKind::ProtectionLeft => ("A stop or target may still be there", true),

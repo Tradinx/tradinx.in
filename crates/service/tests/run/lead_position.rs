@@ -139,9 +139,10 @@ async fn nothing_is_said_while_an_order_of_the_lead_is_open() {
     until_told(&house, true).await;
 }
 
-/// Nobody says any more how it ended. The new order book still has it as open.
+/// Nobody says any more how it ended. It leaves with the new order book, and one that
+/// is still in that can fill in the morning, like one of today.
 #[tokio::test]
-async fn an_open_order_of_yesterday_is_over() {
+async fn an_open_order_of_yesterday_counts_as_long_as_it_is_listed() {
     let (house, _service) = House::at_night("lead_yesterday", &["F1"]).await;
     house.lead(Side::Buy, 75);
     house.until_held("F1", 75).await;
@@ -160,6 +161,10 @@ async fn an_open_order_of_yesterday_is_over() {
         "type": "snapshot", "account": "L1", "kind": "orders", "data": [resting(&house, "OPEN")],
     });
     house.fake().send_message(USER, &listed.to_string());
+    // It differs for long enough already, if nobody counted the order.
+    house.pass_with_looks(5).await;
+    let is_told_now = told.is_none() && changed(&house).await.is_some();
+    assert!(!is_told_now || house.fake().snapshot_sets() > books);
     until_told(&house, true).await;
 }
 

@@ -7,9 +7,9 @@ use mongodb::bson::{doc, Document};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tradinx::days::{BookId, Days};
-use tradinx_core::{AccountId, Setup, SetupState, Side};
+use tradinx_core::{AccountId, Setup, SetupState};
 
-use crate::daily_loss::{holding, limited, turn_off};
+use crate::daily_loss::{buys, holding, limited, turn_off};
 use crate::house::*;
 use crate::world::USER;
 
@@ -41,7 +41,7 @@ async fn is_there(house: &House, setup_id: &str) -> bool {
 async fn what_is_deleted_at_midnight_counts_for_the_day_before() {
     let (house, service) = House::at_night("deleted_midnight", &["F1"]).await;
     house.change_setup(limited).await;
-    house.lead(Side::Buy, 75);
+    buys(&house, "L1");
     house.until_held("F1", 75).await;
     house.price(dec!(92));
     house.looked_at().await;
@@ -106,7 +106,7 @@ async fn two_deletions_at_once_save_each_loss_once() {
     limited(&mut next);
     house.add(&next).await;
     house.turn_on(&service, "S2").await;
-    house.lead_of("L2", INSTRUMENT, Side::Buy, 75);
+    buys(&house, "L2");
     house
         .until("the units of S2 are not held", || async {
             let book = house.store().book(USER, "S2").await.unwrap().unwrap();

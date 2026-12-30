@@ -198,6 +198,7 @@ impl Whole<'_> {
                 FollowerState::Paused { until: None } => "paused",
                 FollowerState::Paused { until: Some(_) } => "lossStop",
                 FollowerState::Stopped => "stopped",
+                FollowerState::Leaving { .. } => "leaving",
             },
             left_out,
             pnl_today: result.filter(|_| !self.left.is_unknown).map(money),

@@ -5,10 +5,12 @@
 mod alerts;
 mod books;
 mod browse;
+mod calendar;
 mod connections;
 mod copies;
 mod days;
 mod deleting;
+mod done;
 mod error;
 mod found;
 mod lease;
@@ -41,6 +43,7 @@ pub(crate) use browse::{Asked, OfTheLead, Page, Place};
 pub(crate) use connections::{Connection, Marks, SealedTokens};
 pub use copies::CopyChange;
 pub use deleting::LastDays;
+pub use done::DoneChange;
 pub use error::StoreError;
 pub use found::{Found, Unreadable};
 pub use lease::{Lease, LEASE_LOST_AFTER, LEASE_RENEW_EVERY};
@@ -50,7 +53,7 @@ pub use steps::Saved;
 
 use alerts::AlertRow;
 use found::Logged;
-use rows::{AccountRow, BookRow, CopyRow, DayRow, FillRow, PricesRow, SetupRow};
+use rows::{AccountRow, BookRow, CalendarRow, CopyRow, DayRow, FillRow, PricesRow, SetupRow};
 
 /// How long a single call may take, and how long MongoDB is looked for.
 const CALL_LIMIT: Duration = Duration::from_secs(3);
@@ -107,6 +110,7 @@ impl Store {
             lease::COLLECTION,
             "alerts",
             "books",
+            "calendar",
             "copies",
             "days",
             "fills",
@@ -170,6 +174,9 @@ impl Store {
             let rows = self.db.collection::<Document>(name);
             rows.create_index(at_its_time.clone()).await?;
         }
+        let by_user = index(doc! { "user": 1 }, IndexOptions::default());
+        let sessions = self.db.collection::<Document>(logins::SESSIONS);
+        sessions.create_index(by_user).await?;
         Ok(())
     }
 
@@ -197,6 +204,10 @@ impl Store {
 
     fn books(&self) -> Collection<BookRow> {
         self.db.collection("books")
+    }
+
+    fn calendar_rows(&self) -> Collection<CalendarRow> {
+        self.db.collection("calendar")
     }
 
     fn copies(&self) -> Collection<CopyRow> {

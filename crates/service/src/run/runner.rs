@@ -12,11 +12,14 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tradinx_cirrus::{Cirrus, FeedTimings};
+use tradinx_core::PositionKey;
 use url::Url;
 
 use super::term::Term;
 use super::user::{
-    DeleteError, Deleted, Deletion, NotReady, Request, Source, TurnOn, TurnOnError, TurnedOn,
+    DeleteError, Deleted, Deletion, Done, DoneError, ExitAsked, ExitNow, ExitNowError, Finish,
+    NotReady, Request, Says, Seen, Source, TakeLead, TakeLeadError, TakenOver, TurnOn, TurnOnError,
+    TurnedOn, Unfit,
 };
 use super::{Gate, Notice, Parts, Timings};
 use crate::clock::Clock;
@@ -29,6 +32,8 @@ use crate::tokens::Tokens;
 /// users.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 const USERS_EVERY: Duration = Duration::from_secs(5);
+/// Turning on ends by itself after its own time. The answer needs a moment more.
+const LATER_THAN_A_START: Duration = Duration::from_secs(10);
 
 /// The same as `Parts`, before there is a lease.
 #[derive(Clone)]
@@ -62,7 +67,7 @@ pub struct Health {
 }
 
 pub struct Runner {
-    parts: RunnerParts,
+    pub(super) parts: RunnerParts,
     /// New for each start, so that two copies never share a lease.
     holder: String,
     term: Mutex<Option<Arc<Term>>>,
@@ -291,8 +296,13 @@ impl Runner {
                 answer,
             })
         };
-        let answer = self.ask(user, request).await;
-        answer.unwrap_or_else(|why| Err(TurnOnError::NotReady(why)))
+        // It ends by itself with a reason, and that must come first.
+        let longest = self.parts.timings.turn_on + LATER_THAN_A_START;
+        match self.ask_for(longest, user, request).await {
+            Ok(Some(answer)) => answer,
+            Ok(None) => Err(TurnOnError::GoesOn),
+            Err(why) => Err(TurnOnError::NotReady(why)),
+        }
     }
 
     /// Deletes a setup that is off. What its followers have lost today still
@@ -316,43 +326,118 @@ impl Runner {
                 answer,
             })
         };
+        match self.ask_in_time(user, request).await {
+            Ok(Some(answer)) => answer,
+            Ok(None) => Err(DeleteError::GoesOn),
+            Err(why) => Err(DeleteError::NotReady(why)),
+        }
+    }
+
+    /// "Done" when the position of the lead has changed without an order: copying
+    /// goes on from what the lead holds now. `seen` is what the user was told that
+    /// it holds (`Alert::lead_holds`). When it holds something else by now, nothing
+    /// changes and the answer has the new number.
+    pub async fn take_lead_position(
+        &self,
+        user: &str,
+        setup_id: &str,
+        key: &PositionKey,
+        seen: i64,
+    ) -> Result<TakenOver, TakeLeadError> {
+        let request = |answer| {
+            Request::TakeLead(TakeLead {
+                setup_id: setup_id.to_string(),
+                key: key.clone(),
+                seen,
+                answer,
+            })
+        };
+        match self.ask_in_time(user, request).await {
+            Ok(Some(answer)) => answer,
+            Ok(None) => Err(TakeLeadError::GoesOn),
+            Err(why) => Err(TakeLeadError::NotReady(why)),
+        }
+    }
+
+    /// "Exit now": exits what the follower holds of this position and the lead does
+    /// not, as this alert names it: one exit for each setup that it is about. The
+    /// follower goes on copying, if it does. Units from before the setup was turned on
+    /// again (`LeftBehind`) are not known here any more.
+    ///
+    /// `numbers_seen` are those of `DoesNotFit` when the user says yes to them.
+    pub async fn exit_now(
+        &self,
+        user: &str,
+        seen: Seen,
+        numbers_seen: Vec<Unfit>,
+    ) -> Result<Vec<ExitAsked>, ExitNowError> {
+        let asked_at = self.parts.clock.now();
+        let request = |answer| {
+            Request::ExitNow(ExitNow {
+                seen,
+                numbers_seen,
+                asked_at,
+                answer,
+            })
+        };
+        match self.ask_in_time(user, request).await {
+            Ok(Some(answer)) => answer,
+            Ok(None) => Err(ExitNowError::GoesOn),
+            Err(why) => Err(ExitNowError::NotReady(why)),
+        }
+    }
+
+    /// "Done": the user has taken care of what this alert says. Units that it names
+    /// leave the book, so nothing exits them again. For `PositionChanged` it is
+    /// `take_lead_position`.
+    pub async fn done(&self, user: &str, seen: Seen, says: Says) -> Result<Done, DoneError> {
+        let request = |answer| Request::Done(Finish { seen, says, answer });
+        match self.ask_in_time(user, request).await {
+            Ok(Some(answer)) => answer,
+            Ok(None) => Err(DoneError::GoesOn),
+            Err(why) => Err(DoneError::NotReady(why)),
+        }
+    }
+
+    /// Asks no longer than a request may wait.
+    pub(super) async fn ask_in_time<T: Send + 'static>(
+        &self,
+        user: &str,
+        request: impl FnOnce(oneshot::Sender<T>) -> Request,
+    ) -> Result<Option<T>, NotReady> {
+        self.ask_for(self.parts.timings.turn_on, user, request)
+            .await
+    }
+
+    /// Gives a request to the task of the user, which is started when there is none.
+    /// None when there is no answer after this time: then it goes on without the
+    /// caller. An error says that nobody can work on it now.
+    async fn ask_for<T: Send + 'static>(
+        &self,
+        longest: Duration,
+        user: &str,
+        request: impl FnOnce(oneshot::Sender<T>) -> Request,
+    ) -> Result<Option<T>, NotReady> {
         let (answer, answered) = oneshot::channel();
-        let (task, request) = (self.task_of(user), request(answer));
-        let task = task.map_err(DeleteError::NotReady)?;
+        let (task, request) = (self.task_of(user)?, request(answer));
         // Until it takes too long, a caller that goes away takes its request along.
         let mut asked = Box::pin(async move {
             task.send(request).await.ok()?;
             answered.await.ok()
         });
         tokio::select! {
-            answer = &mut asked => {
-                answer.unwrap_or_else(|| Err(DeleteError::NotReady(self.not_in_charge())))
-            }
-            () = self.waited_long() => {
+            answer = &mut asked => answer.map(Some).ok_or_else(|| self.not_in_charge()),
+            () = self.waited(longest) => {
                 tokio::spawn(asked);
-                Err(DeleteError::GoesOn)
+                Ok(None)
             }
         }
     }
 
-    /// Gives a request to the task of the user, which is started when there is
-    /// none. An error says that nobody can work on it now.
-    pub(super) async fn ask<T>(
-        &self,
-        user: &str,
-        request: impl FnOnce(oneshot::Sender<T>) -> Request,
-    ) -> Result<T, NotReady> {
-        let (answer, answered) = oneshot::channel();
-        let sent = self.task_of(user)?.send(request(answer)).await;
-        sent.map_err(|_| self.not_in_charge())?;
-        answered.await.map_err(|_| self.not_in_charge())
-    }
-
-    /// As long as a request may wait.
-    async fn waited_long(&self) {
+    async fn waited(&self, longest: Duration) {
         let clock = &self.parts.clock;
         let began = clock.steady();
-        while clock.steady().saturating_sub(began) < self.parts.timings.turn_on {
+        while clock.steady().saturating_sub(began) < longest {
             clock.pause(LOOK_EVERY).await;
         }
     }

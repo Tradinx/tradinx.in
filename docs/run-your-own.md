@@ -255,7 +255,7 @@ docker compose start tradinx
 
 To go back to a backup, first close every position that was copied, and turn all setups off, as step 10 says. TradinX does not know what happened after the backup was made.
 
-Then give these commands. The third one turns off all setups in the backup before TradinX starts, so that nothing is copied or exited at once:
+On a new computer, or after `docker compose down`, give the start command of step 4 first. Then give these commands. The third one turns off all setups in the backup before TradinX starts, so that nothing is copied or exited at once:
 
 ```sh
 docker compose stop tradinx &&
@@ -264,9 +264,9 @@ docker compose exec -T mongodb mongosh --quiet tradinx --eval 'db.setups.updateM
 docker compose start tradinx
 ```
 
-**When one of them ends with an error, TradinX stays stopped. Do not start it by hand then:** the setups in the backup may still be on. Give all four commands again.
+**When one of them ends with an error, TradinX stays stopped. Do not start it by hand then:** the setups in the backup may still be on. The start command of step 4 would start it too. Give all four commands again. If it fails every time, the file is broken: take another backup, or give the last two commands, which turn all setups off and start TradinX.
 
-Log in again, as in step 5, and look at `tradinx setups`. All setups are off. If it names units, they were open when the backup was made. **Do not exit them only because they are named:** they may have been closed since. Look at the positions in your broker's app, and at which of them are your own.
+Log in again, as in step 5, and look at `tradinx setups`. All setups are off. If it names units, they were open when the backup was made. **Do not exit them only because they are named:** they may have been closed since. Look at the positions in your broker's app, and at which of them are your own. Copied units that are really still open are not exited by TradinX any more. Exit them yourself now, while the setups are off.
 
 Then turn the setups on again, as in step 7. If units are named, that needs `--leave-open`. TradinX does not know these units any more after that, and never exits them.
 
@@ -278,7 +278,7 @@ This is off, and you do not need it. It helps to try new versions of TradinX wit
 TRADINX_RECORD_DIR=/recordings
 ```
 
-There is one file for each day. **These files hold your account numbers and all your trades.** They never hold a password or a token, but do not give them to anybody. TradinX never deletes them. This copies them into the folder `recordings` on your computer:
+There is one file for each day and user. **These files hold your account numbers and all your trades.** They never hold a password or a token, but do not give them to anybody. TradinX never deletes them. This copies them into the folder `recordings` on your computer:
 
 ```sh
 docker compose cp tradinx:/recordings recordings
@@ -287,7 +287,7 @@ docker compose cp tradinx:/recordings recordings
 ## When something does not work
 
 - `docker compose exec tradinx tradinx help` shows all commands.
-- `docker compose logs --tail 50 tradinx` shows the log. There are no passwords and no tokens in it, but there are your account IDs and how many units are open. Think of that before you show it to somebody.
+- `docker compose logs --tail 50 tradinx` shows the log. There are no passwords and no tokens in it, but there are your account IDs, your alerts and how many units are open. Think of that before you show it to somebody. When `TRADINX_PUBLIC_URL` is not this computer, the log shows only the last 4 characters of an account, a code in place of each user, and no text of an alert. `tradinx alerts` shows the text then too.
 - **"There is more than one user."** Somebody else has logged in too. Add `--user` and one of the IDs that it names to the command.
 - **Docker says "variable is not set", "Invalid template" or "unterminated quoted value" and shows a part of a value.** Docker also reads `.env` itself. Only the first one does no harm. For the others, make a new client secret in Cirrus.
 - **The address cannot be used, or "port is already allocated".** Another program uses port 8080. Choose another number in `.env` for `TRADINX_PORT`, and put the same number into `TRADINX_PUBLIC_URL`, `TRADINX_SITE_URL` and the redirect address of the app in Cirrus.

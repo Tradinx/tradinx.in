@@ -4,6 +4,7 @@ use tradinx_core::{Copy, Side};
 
 use super::super::texts::{alert, units_of};
 use crate::alerts::{Alert, AlertKind};
+use crate::open::units_at;
 
 /// About the whole account.
 pub fn login_needed(copy: &Copy) -> Alert {
@@ -31,16 +32,30 @@ pub fn access_removed(copy: &Copy) -> Alert {
     }
 }
 
+/// `copy` has ended, and every copied unit of the position has left the book with it.
+/// Also those that the lead still holds: nobody can say whether they are in a position
+/// on the other side, and an exit for them later could close units of the user's own.
 pub fn turned(copy: &Copy, was_sent: bool) -> Alert {
-    let held = units_of(copy, copy.units - copy.filled_units);
-    let key = &copy.key.instrument.0;
     let what = match was_sent {
         true => "The exit reached a position on the other side and may have closed units of it",
         false => "The position is on the other side now, so nothing was sent",
     };
+    let units = match copy.found_gone {
+        0 => copy.units - copy.filled_units,
+        gone => gone,
+    };
+    // An exit is on the other side of what it closes.
+    let counted = units_at(&copy.follower, &copy.key, -copy.side.sign() * units);
+    let (exits, exited, exit) = match copy.side {
+        Side::Sell => ("exits", "exited", "exit"),
+        Side::Buy => ("buys back", "bought back", "buy back"),
+    };
     let text = format!(
-        "{what}. The exit was for {held}, and they are not there any more. Check the position \
-         in {key} in your broker's app."
+        "{what}. The setup had still counted {counted}. It does not count them any more, also not \
+         those that the lead still holds, and nothing {exits} any of them from now on. If you have \
+         not {exited} them yourself, they are still a part of this position, together with \
+         units of your own. Compare that with your broker's app, {exit} there what you do \
+         not want, and then choose \"Done\"."
     );
     alert(copy, AlertKind::PositionTurned, text)
 }
@@ -89,7 +104,8 @@ pub fn unseen(copy: &Copy) -> Alert {
 pub fn protection_left(copy: &Copy) -> Alert {
     let text = format!(
         "{} was exited in account {}, but Cirrus could not remove a stop or target of it. It may \
-         still be working and could open a new position. Remove it in Cirrus or at the broker.",
+         still be working and could open a new position. Remove it in Cirrus or at the broker, and \
+         then choose \"Done\".",
         copy.key.instrument.0, copy.follower.0
     );
     alert(copy, AlertKind::ProtectionLeft, text)

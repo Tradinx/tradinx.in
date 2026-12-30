@@ -165,6 +165,34 @@ async fn a_form_from_an_old_view_changes_nothing() {
     assert_eq!(db.store.setups(USER).await, Ok(vec![stopped]));
 }
 
+/// Also when it is the same as before again: whoever has read the first version has not
+/// seen what happened in between.
+#[tokio::test]
+async fn every_save_of_a_setup_gives_it_another_version() {
+    let db = TestDb::new("setup_version").await;
+    let read = async || db.store.setup_with_version(USER, "S1").await.unwrap();
+    assert_eq!(read().await, None);
+    let first = setup("S1", "L", &["F"]);
+    let mut changed = first.clone();
+    changed.followers[0].max_lots = 7;
+    db.store.create_setup(USER, &first).await.unwrap();
+    let (saved, created) = read().await.unwrap();
+    assert_eq!(
+        (saved, read().await.unwrap().1),
+        (first.clone(), created.clone())
+    );
+
+    let mut versions = vec![created];
+    for (before, after) in [(&first, &changed), (&changed, &first), (&first, &first)] {
+        let change = db.store.change_setup(USER, before, after).await;
+        assert_eq!(change, Ok(()));
+        let (saved, version) = read().await.unwrap();
+        assert_eq!(saved, *after);
+        assert!(!versions.contains(&version), "{version}");
+        versions.push(version);
+    }
+}
+
 #[tokio::test]
 async fn a_deleted_setup_does_not_come_back() {
     let db = TestDb::new("comes_back_not").await;
@@ -332,6 +360,9 @@ async fn users_with_something_open_are_known_without_a_setup() {
         copy_id: None,
         text: "x".to_string(),
         units: None,
+        is_sold: false,
+        lead_holds: None,
+        uncounted: 0,
         cause: None,
         unsaved: Vec::new(),
     };

@@ -1,11 +1,12 @@
 //! Which exit comes after which. There is one line per follower and position,
-//! and the lines never wait for each other.
+//! and the lines do not wait for each other, except that an exit that sells lets
+//! those of its follower that buy back go first for a moment.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::watch;
-use tradinx_core::{AccountId, Copy, PositionKey};
+use tradinx_core::{AccountId, Copy, PositionKey, Side};
 
 type Lane = (AccountId, PositionKey);
 
@@ -28,7 +29,13 @@ impl Turn {
 struct Lines {
     last: BTreeMap<Lane, Turn>,
     /// Exits that are in a line now.
-    running: BTreeMap<String, Turn>,
+    running: BTreeMap<String, Running>,
+}
+
+struct Running {
+    turn: Turn,
+    lane: Lane,
+    side: Side,
 }
 
 #[derive(Default)]
@@ -38,6 +45,8 @@ pub struct Lanes(Mutex<Lines>);
 pub struct Place {
     lanes: Arc<Lanes>,
     copy_id: String,
+    lane: Lane,
+    side: Side,
     before: Option<Turn>,
     _end: watch::Sender<()>,
 }
@@ -57,16 +66,23 @@ impl Lanes {
     /// for. So the order of the calls is the order of the exits.
     pub fn enter(self: &Arc<Self>, exit: &Copy) -> Entered {
         let mut lines = self.lines();
-        if let Some(turn) = lines.running.get(&exit.id) {
-            return Entered::Running(turn.clone());
+        if let Some(running) = lines.running.get(&exit.id) {
+            return Entered::Running(running.turn.clone());
         }
         let (end, turn) = watch::channel(());
         let turn = Turn(turn);
-        lines.running.insert(exit.id.clone(), turn.clone());
+        let running = Running {
+            turn: turn.clone(),
+            lane: lane(exit),
+            side: exit.side,
+        };
+        lines.running.insert(exit.id.clone(), running);
         let before = lines.last.insert(lane(exit), turn);
         Entered::New(Place {
             lanes: self.clone(),
             copy_id: exit.id.clone(),
+            lane: lane(exit),
+            side: exit.side,
             before: before.filter(|turn| !turn.is_over()),
             _end: end,
         })
@@ -76,6 +92,26 @@ impl Lanes {
     pub fn last(&self, copy: &Copy) -> Option<Turn> {
         let last = self.lines().last.get(&lane(copy)).cloned();
         last.filter(|turn| !turn.is_over())
+    }
+
+    /// One that buys back another position of this account.
+    fn buy_back_beside(&self, (account, key): &Lane) -> Option<Turn> {
+        let lines = self.lines();
+        let mut running = lines.running.values();
+        let found = running.find(|row| {
+            let (of, other) = &row.lane;
+            row.side == Side::Buy && of == account && other != key
+        });
+        found.map(|row| row.turn.clone())
+    }
+
+    /// Another position of this account whose exit is not over.
+    pub fn beside(&self, copy: &Copy) -> Option<Turn> {
+        let lines = self.lines();
+        let mut running = lines.running.values();
+        let is_other = |(of, key): &Lane| *of == copy.follower && *key != copy.key;
+        let found = running.find(|row| is_other(&row.lane));
+        found.map(|row| row.turn.clone())
     }
 
     pub fn is_running(&self, copy_id: &str) -> bool {
@@ -91,6 +127,18 @@ impl Place {
     /// Waits for the exits before this one.
     pub async fn wait(&mut self) {
         if let Some(turn) = self.before.take() {
+            turn.wait().await;
+        }
+    }
+
+    /// An exit that sells waits until nothing buys back any more. Without a bought
+    /// option the sold ones need far more margin, and the broker would refuse to
+    /// buy them back.
+    pub async fn let_buy_backs_go(&self) {
+        if self.side == Side::Buy {
+            return;
+        }
+        while let Some(turn) = self.lanes.buy_back_beside(&self.lane) {
             turn.wait().await;
         }
     }

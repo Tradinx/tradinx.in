@@ -11,9 +11,11 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tradinx_core::{units_due, Book, Copy, ExitTry, Setup, SkipReason};
 
+use super::super::calendar::is_open;
 use super::super::entries::count::book_of;
 use super::super::entries::save::{find, Tries};
-use super::super::hours::{is_open, Purpose};
+use super::super::hours::Purpose;
+use super::super::known::has_passed;
 use super::super::login::Login;
 use super::super::market::market_of;
 use super::super::Ctx;
@@ -37,6 +39,11 @@ const WAITS: [Duration; 5] = [
     Duration::from_secs(15),
     Duration::from_secs(20),
 ];
+/// Whoever asks for an exit has made up their mind about the position of now. After a
+/// restart that can be long ago.
+const LONGEST_ASKED: Duration = Duration::from_secs(5 * 60);
+const ASKED_LONG_AGO: &str = "It could not be sent within 5 minutes after it was asked for.";
+
 /// What one round leads to.
 pub enum Round {
     Again,
@@ -110,11 +117,17 @@ impl Sending<'_> {
     /// first, and the request reads the clock last.
     async fn try_once(&mut self, copy: &Copy) -> Result<Round, StoreError> {
         let ctx = self.ctx;
+        if copy.asked_while.is_some() && has_passed(copy.created_at, LONGEST_ASKED, ctx.clock.now())
+        {
+            return Ok(Round::End(Ending::failed(ASKED_LONG_AGO.into())));
+        }
         let market = market_of(ctx, &copy.key.instrument).await;
-        if !is_open(market.as_ref(), Purpose::Exit, ctx.clock.now()) {
+        if !is_open(ctx, &copy.key.instrument, market.as_ref(), Purpose::Exit) {
             return Ok(Round::End(Ending::failed(Refusal::closed().text)));
         }
-        let must_prove = may_be_turned(ctx, copy) || had_turned(copy);
+        // The user can have closed some in between, and then ask for the exit too.
+        let is_asked = copy.asked_while.is_some();
+        let must_prove = is_asked || may_be_turned(ctx, copy) || had_turned(copy);
         // A fill that is counted during the proof is not in it.
         let seen = fills_of(&book_of(ctx, copy).await?, copy);
         let proof = match must_prove {

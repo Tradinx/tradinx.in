@@ -167,7 +167,7 @@ impl From<Refusal> for ApiError {
             }
             // What the database says is for the log.
             Reason::Failed => {
-                tracing::error!(why = refusal.text, "a question of the site failed");
+                tracing::error!(text = refusal.text, "a question of the site failed");
                 // It can also be the answer that failed, after a change was saved.
                 let text = "Something went wrong. If you wanted to change something, look whether \
                             it was done before you try again.";

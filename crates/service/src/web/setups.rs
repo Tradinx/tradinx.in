@@ -319,7 +319,7 @@ async fn deleted(
     tracing::info!(setup_id = id, "a setup was deleted");
     shared.starts.forget(user, id);
     let look = Look::at(shared, user).await?;
-    let accounts = done.without_price.iter();
+    let accounts = done.without_price.iter().chain(&done.day_unreadable);
     ok(&Deleted {
         loss_not_kept: accounts.map(|id| look.numbers.id(id)).collect(),
     })

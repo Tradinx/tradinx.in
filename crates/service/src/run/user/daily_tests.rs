@@ -1,5 +1,5 @@
 use rust_decimal_macros::dec;
-use tradinx_core::{Follower, InstrumentId, Size};
+use tradinx_core::{start_day, Follower, InstrumentId, Size};
 
 use super::*;
 use crate::samples::held;
@@ -65,6 +65,38 @@ fn a_result_is_only_of_today_and_has_no_open_profit() {
     let kept = [("F1", dec!(-70)), ("F2", dec!(-50))];
     let kept = kept.map(|(name, result)| (AccountId(name.into()), result));
     assert_eq!(results(&book, &prices, friday()), kept.into());
+}
+
+/// F1 has sold what it held over a night without any price. Its loss of today is not
+/// known, and there is no open row any more that could say so.
+#[test]
+fn units_that_were_sold_without_a_base_are_told() {
+    let yesterday = friday() - Later::new(1);
+    let over_night = |account| Held {
+        day: yesterday,
+        ..held(account, "I1", 10)
+    };
+    let book = Book {
+        held: vec![over_night("F1")],
+        ..Book::begin("S1", &[], &[])
+    };
+    let prices = [(InstrumentId("I1".into()), dec!(98))].into();
+    let sold = |before: &Prices| {
+        let book = start_day(&book, &Prices::new(), before, friday());
+        let held = book.held.iter().map(|row| Held {
+            units: 0,
+            ..row.clone()
+        });
+        Book {
+            held: held.collect(),
+            ..book.clone()
+        }
+    };
+
+    let unknown = without_price(&sold(&Prices::new()), &prices, friday());
+    let known = without_price(&sold(&prices), &prices, friday());
+
+    assert_eq!((unknown, known), (vec![AccountId("F1".into())], vec![]));
 }
 
 #[test]

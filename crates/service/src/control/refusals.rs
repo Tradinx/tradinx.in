@@ -32,7 +32,7 @@ impl From<FileError> for Refusal {
 impl From<TurnOnError> for Refusal {
     fn from(error: TurnOnError) -> Refusal {
         let reason = match &error {
-            TurnOnError::NotReady(_) => Reason::NotReady,
+            TurnOnError::NotReady(_) | TurnOnError::GoesOn => Reason::NotReady,
             TurnOnError::AccessRemoved => Reason::LoginNeeded,
             TurnOnError::NotFound => Reason::NotFound,
             TurnOnError::NotOff => Reason::AlreadyOn,
@@ -51,7 +51,9 @@ impl From<DeleteError> for Refusal {
     fn from(error: DeleteError) -> Refusal {
         let reason = match &error {
             // Asking again gives the result of one that goes on.
-            DeleteError::NotReady(_) | DeleteError::GoesOn => Reason::NotReady,
+            DeleteError::NotReady(_) | DeleteError::NotOffYet | DeleteError::GoesOn => {
+                Reason::NotReady
+            }
             DeleteError::NotOff => Reason::NotOff,
             DeleteError::HoldsCopied => Reason::HoldsCopied,
             DeleteError::Store(error) => return error.clone().into(),
@@ -63,7 +65,7 @@ impl From<DeleteError> for Refusal {
 impl From<ChangeError> for Refusal {
     fn from(error: ChangeError) -> Refusal {
         let reason = match &error {
-            ChangeError::NotReady(_) => Reason::NotReady,
+            ChangeError::NotReady(_) | ChangeError::GoesOn => Reason::NotReady,
             ChangeError::NotFound => Reason::NotFound,
             ChangeError::HoldsCopied(_) => Reason::HoldsCopied,
             ChangeError::NotOff => Reason::NotOff,

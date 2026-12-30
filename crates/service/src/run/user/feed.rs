@@ -116,6 +116,9 @@ impl UserLoop {
         self.look_at_setups().await?;
         // First what is open already, in its own order, then what is new.
         self.is_recovered = true;
+        for account in set.orders.keys().filter(|id| self.leads.contains(id)) {
+            self.prove_open(account);
+        }
         self.sweep().await?;
         for (account, orders) in &set.orders {
             self.on_lead_rows(account, &oldest_first(orders), Seen::AfterReconnect)
@@ -145,7 +148,6 @@ impl UserLoop {
     pub(super) fn hear(&mut self, account: &AccountId, orders: &[OrderData]) {
         self.rows.replace(account, orders, self.ctx.clock.now());
         self.heard.insert(account.clone());
-        self.daily.heard_on.insert(account.clone(), self.today());
     }
 
     async fn on_order(&mut self, account: &AccountId, order: &OrderData) -> Result<(), StoreError> {

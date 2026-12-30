@@ -8,18 +8,23 @@
 //!    is not clear what became of a request, only the same request is repeated.
 //! 4. When it ends, whatever is owed by then becomes the next exit. Units of an
 //!    exit that nobody knows the end of are in doubt, and wait until it is known.
+//!    One that the broker has rejected is followed by one more a little later.
 //! 5. `follow_exits` picks up exits that nobody runs, and looks for the orders
 //!    of those that nobody knows the end of, or that were taken for never placed.
 //!    It cancels those that can still fill although their units are gone.
 //!    Call it every second, for each account on its own.
 
 mod after_all;
+mod again;
 mod answer;
 mod ask;
+mod converted;
 mod count;
+mod elsewhere;
 mod ending;
 mod finish;
 mod follow;
+mod gone;
 mod lanes;
 mod position;
 mod prepare;
@@ -28,7 +33,7 @@ mod repeat;
 mod resting;
 mod run;
 #[cfg(test)]
-mod samples;
+pub(super) mod samples;
 mod save;
 mod search;
 mod send;
@@ -41,6 +46,8 @@ mod watch;
 
 pub(super) use answer::is_part_unknown;
 pub(super) use count::count_order;
+pub(super) use elsewhere::{behind, most_of};
 pub use follow::follow_exits;
 pub(super) use lanes::Lanes;
+pub(super) use position::new_net;
 pub use run::{run_copies, run_exit};

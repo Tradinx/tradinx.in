@@ -19,6 +19,9 @@ pub fn alert(copy: &Copy, kind: AlertKind, text: String) -> Alert {
         copy_id: Some(copy.id.clone()),
         text,
         units: None,
+        is_sold: false,
+        lead_holds: None,
+        uncounted: 0,
         cause: None,
         unsaved: Vec::new(),
     }
@@ -27,7 +30,8 @@ pub fn alert(copy: &Copy, kind: AlertKind, text: String) -> Alert {
 pub fn unknown_entry(copy: &Copy) -> Alert {
     let text = format!(
         "Cirrus did not say what became of the order for {}. {} of them are known to have \
-         filled. The order is looked for until the end of the day. Check your broker\'s app.",
+         filled. The order is looked for until the end of the day. Check your broker\'s app, and \
+         then choose \"Done\".",
         units_of(copy, copy.units),
         copy.filled_units
     );
@@ -59,7 +63,8 @@ pub fn holds_less(copy: &Copy, less: &HoldsLess) -> Alert {
     };
     let text = format!(
         "An order filled late and closed copied units. Account {} now holds {} {side} units of \
-         {}, and its share would be {}. Nothing is bought back.",
+         {}, and its share would be {}. Nothing corrects that. Choose \"Done\" when you \
+         have seen it.",
         copy.follower.0,
         less.units,
         copy.key.instrument.0,

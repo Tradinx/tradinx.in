@@ -37,7 +37,10 @@ pub fn prune(book: &Book, today: NaiveDate) -> Book {
     // An order can still be corrected after its end, so its plans stay as long.
     let planned = book.planned.iter();
     let planned = planned.filter(|row| is_remembered(&row.order_id));
+    // One of an earlier day says nothing any more.
+    let missed_cover = book.missed_cover.iter().filter(|row| row.day >= today);
     let pruned = Book {
+        missed_cover: missed_cover.cloned().collect(),
         lead_orders: orders.collect(),
         lead_net: with_units(book),
         planned: planned.cloned().collect(),
@@ -48,10 +51,12 @@ pub fn prune(book: &Book, today: NaiveDate) -> Book {
     let used = contracts_in_use(&pruned);
     let closes = pruned.closes.iter();
     let closes = closes.filter(|row| used.contains(&row.instrument));
-    // The last day of an old contract can be heard at any time.
+    // The last day of an old contract can be heard at any time, and an order of the old
+    // one can still be corrected.
     let is_old = |id: &InstrumentId| pruned.expiries.iter().any(|row| row.instrument == *id);
+    let is_recent = |day: NaiveDate| day >= today - DAYS_REMEMBERED;
     let traded = pruned.traded.iter();
-    let traded = traded.filter(|(id, _)| used.contains(id) || is_old(id));
+    let traded = traded.filter(|(id, day)| used.contains(id) || is_old(id) || is_recent(*day));
     Book {
         closes: closes.cloned().collect(),
         traded: traded.cloned().collect(),

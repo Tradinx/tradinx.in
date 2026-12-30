@@ -25,8 +25,8 @@ use tradinx::run::{Deleted, Notice, Runner, RunnerParts, Timings, TurnOnError, T
 use tradinx::store::Store;
 use tradinx_cirrus::{http_client, Cirrus, FeedTimings, Timeouts};
 use tradinx_core::{
-    AccountId, Book, Copy, CopyKind, CopyState, Follower, FollowerState, InstrumentId, PositionKey,
-    Product, Secret, Setup, SetupState, Side, Size,
+    AccountId, Book, Copy, CopyKind, CopyState, Follower, FollowerState, Held, InstrumentId,
+    PositionKey, Product, Secret, Setup, SetupState, Side, Size,
 };
 use tradinx_fake_cirrus::{
     Behaviour, FakeAccount, FakeCirrus, FakeInstrument, FakeOrder, Gate, Recorded,
@@ -260,9 +260,11 @@ impl House {
             let clock = db.clock.clone();
             let store = db.connect_again().await.with_clock(move || clock.now());
             let clock = time.still();
+            let tokens = tokens(store.clone(), url.clone(), clock.clone());
+            let cirrus = Cirrus::new(url.clone(), http_client(timeouts()).unwrap());
             Runner::new(RunnerParts {
-                tokens: tokens(store.clone(), url.clone(), clock.clone()),
-                cirrus: Cirrus::new(url.clone(), http_client(timeouts()).unwrap()),
+                cirrus: cirrus.with_budget(tokens.budget().clone()),
+                tokens,
                 feed_url: url,
                 feed_timings: feed_timings(),
                 store,
@@ -351,6 +353,21 @@ impl House {
         }
     }
 
+    /// The service looks at everything in each of these seconds, however slow this
+    /// computer is. Only while it works.
+    pub async fn pass_with_looks(&self, seconds: u64) {
+        let looks = || self.world.time.waits_of("UserLoop>::run::");
+        for _ in 0..seconds {
+            let before = looks();
+            self.pass(1).await;
+            // The first of the two can have begun before that second.
+            self.until("the service does not look", || async {
+                looks() >= before + 2
+            })
+            .await;
+        }
+    }
+
     /// Seconds until the day ends in India.
     pub fn until_midnight(&self) -> u64 {
         let left = midnight() - self.world.db.clock.now();
@@ -366,6 +383,14 @@ impl House {
             }
         };
         assert!(timeout(LONGEST_WAIT, looks).await.is_ok(), "{what}");
+    }
+
+    /// A request has come to this gate. Time passes meanwhile, because an exit can wait
+    /// for a position that is newer than the last fill.
+    pub async fn until_reached(&self, gate: &Gate) {
+        let gate = gate.clone();
+        let reached = tokio::spawn(async move { gate.reached().await });
+        self.answered(reached).await;
     }
 
     /// The service has asked for the accounts two times, and between that it has
@@ -509,6 +534,17 @@ impl House {
         })
         .await;
         assert_eq!(self.position(follower), units, "{follower}");
+    }
+
+    /// The same for one instrument of several. Own units do not matter.
+    pub async fn until_held_of(&self, follower: &str, instrument: &str, units: i64) {
+        let what = format!("{follower} does not hold {units} of {instrument}");
+        self.pass_until(&what, || async {
+            let held = self.book().await.map_or(Vec::new(), |book| book.held);
+            let is_it = |row: &&Held| row.account.0 == follower && row.key == key(instrument);
+            held.iter().filter(is_it).map(|row| row.units).sum::<i64>() == units
+        })
+        .await;
     }
 
     pub fn position(&self, account: &str) -> i64 {

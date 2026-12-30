@@ -13,12 +13,13 @@ use crate::world::{DAY, HOUR, MINUTE, USER};
 
 /// Of 75 units, each of which loses 1 when the price falls by 1.
 const LIMIT: Decimal = dec!(1000);
+const TICK: Decimal = dec!(0.05);
 
 /// With this limit for every follower.
 pub async fn holding(name: &str, followers: &[&str]) -> (House, Service) {
     let (house, service) = House::on(name, followers).await;
     house.change_setup(limited).await;
-    house.lead(Side::Buy, 75);
+    buys(&house, "L1");
     for follower in followers {
         house.until_held(follower, 75).await;
     }
@@ -27,10 +28,17 @@ pub async fn holding(name: &str, followers: &[&str]) -> (House, Service) {
     (house, service)
 }
 
+/// The followers pay one tick more than the lead, and so exactly `PRICE`.
+pub fn buys(house: &House, lead: &str) {
+    let price = PRICE - TICK;
+    let (fake, product) = (house.fake(), Product::Mis);
+    fake.lead_fill(lead, INSTRUMENT, product, Side::Buy, 75, price);
+}
+
 pub fn limited(setup: &mut Setup) {
     for follower in &mut setup.followers {
         follower.daily_loss = LIMIT;
-        // Less than a tick, so everybody buys at the price of the lead.
+        // Less than a tick, so everybody pays at most one tick more than the lead.
         follower.max_gap_pct = dec!(0.01);
     }
 }
@@ -358,6 +366,9 @@ async fn no_look_ends(house: &House) {
         copy_id: None,
         text: "Paused until tomorrow.".into(),
         units: None,
+        is_sold: false,
+        lead_holds: None,
+        uncounted: 0,
         cause: None,
         unsaved: Vec::new(),
     };

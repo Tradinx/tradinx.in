@@ -7,10 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tradinx_core::{AccountId, Book, InDoubt, PositionKey, Setup, SetupState};
 
+use super::super::unclear;
 use super::lead::Waits;
 use super::state::UserLoop;
 use super::texts;
-use crate::alerts::{Alert, AlertKind};
+use crate::alerts::{Alert, AlertKind, Solved};
 use crate::open::{copied_units, units_at};
 use crate::store::StoreError;
 
@@ -64,12 +65,15 @@ impl UserLoop {
         let told: Vec<_> = open.iter().map(|row| &row.alert).collect();
         let named = removals(&told).into_iter().flat_map(|row| row.not_off);
         self.ctx.removed.add(named);
+        self.ctx.unclear.set(unclear::told(told));
         Ok(())
     }
 
     /// Also after a restart, which knows nothing of the time without a login.
     pub(super) async fn look_at_the_next_login(&mut self) {
-        let is_in = self.ctx.tokens.get(&self.ctx.user).await.is_ok();
+        // While the loop counts as logged out it refuses to turn a setup on, so nobody
+        // is told before that.
+        let is_in = !self.is_out && self.ctx.tokens.get(&self.ctx.user).await.is_ok();
         let (of_all, of_one): (Vec<_>, Vec<_>) = self
             .removals
             .clone()
@@ -99,7 +103,17 @@ impl UserLoop {
     ) -> Result<(), StoreError> {
         let (removed, left) = (&self.ctx.removed, self.left_over().await?);
         if is_in && left.open.is_empty() && left.not_off.is_empty() {
-            self.solve(AlertKind::AccessRemoved, None).await;
+            // The next service turns off what an open alert names. So nothing can be
+            // turned on before it is closed.
+            let solved = Solved {
+                kinds: vec![AlertKind::AccessRemoved],
+                account: None,
+                key: None,
+                setup_id: None,
+                copy_id: None,
+            };
+            let solve = self.ctx.store.solve_alerts(&self.ctx.user, &solved);
+            solve.await?;
             removed.is_saved_with(BTreeSet::new());
             return Ok(());
         }
@@ -278,6 +292,7 @@ mod tests {
     #[test]
     fn units_that_an_open_order_may_still_add_are_named() {
         let waiting = Waiting {
+            cover_day: None,
             copy_id: "c1".to_string(),
             lead_order_id: "o1".to_string(),
             account: AccountId("F1".to_string()),

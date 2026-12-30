@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use tokio::sync::mpsc;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tradinx_cirrus::{open_feed_heard, AccountView, FeedEvent, FeedTimings, OrderData};
@@ -15,15 +15,18 @@ use url::Url;
 
 use super::super::broken::why;
 use super::super::entries::forget_all_positions;
+use super::super::hours::Open;
 use super::super::{Ctx, UserTokens};
 use super::access_back::Removal;
 use super::accounts::Away;
 use super::begin::LeadRead;
+use super::calendar::Reading as CalendarReading;
 use super::daily::Daily;
+use super::done::{Position, Reading};
 use super::failing::Failing;
 use super::feed::Set;
+use super::moment::{Waiting, Wanted};
 use super::rows::OrderRows;
-use super::turning::Turning;
 use super::Request;
 use crate::prices::KeptPrice;
 use crate::record::Recorder;
@@ -48,8 +51,14 @@ pub(super) enum Report {
     /// The order book of an account that was away.
     Back(AccountId, Vec<OrderData>),
     LeadRead(String, Box<LeadRead>),
+    /// For the request with this number. None when the work broke off.
+    PositionsRead(u64, Option<Vec<Position>>),
+    /// None when they were not read.
+    PricesRead(Option<Vec<KeptPrice>>),
     /// None when they were not saved.
     PricesKept(Option<Vec<KeptPrice>>),
+    /// The day of the calendar that is saved now. None when it was not read.
+    CalendarRead(Option<NaiveDate>),
 }
 
 /// A held row of a setup for which it is asked whether an exit is owed.
@@ -125,10 +134,16 @@ pub struct UserLoop {
     /// What was not read when it was asked what is owed: the setup, or None for
     /// all, and the account it was asked for.
     pub(super) not_asked: BTreeSet<(Option<String>, Option<AccountId>)>,
-    /// Which kinds of markets were open at the last look.
-    pub(super) were_open: (bool, bool),
-    pub(super) turning: Vec<Turning>,
+    /// Which markets were open at the last look.
+    pub(super) were_open: BTreeSet<Open>,
+    /// What needs the lead of one moment.
+    pub(super) waiting: Vec<Waiting>,
+    /// What waits for positions, by the number of its read.
+    pub(super) reading: BTreeMap<u64, Reading>,
+    /// How many reads have begun.
+    pub(super) readings: u64,
     pub(super) daily: Daily,
+    pub(super) calendar: CalendarReading,
 }
 
 impl UserLoop {
@@ -172,9 +187,12 @@ impl UserLoop {
             is_looking_at_accounts: false,
             owed: BTreeSet::new(),
             not_asked: BTreeSet::new(),
-            were_open: (false, false),
-            turning: Vec::new(),
+            were_open: BTreeSet::new(),
+            waiting: Vec::new(),
+            reading: BTreeMap::new(),
+            readings: 0,
             daily: Daily::default(),
+            calendar: CalendarReading::default(),
         }
     }
 
@@ -182,9 +200,9 @@ impl UserLoop {
     /// waits end early.
     pub async fn run(mut self, mut requests: mpsc::Receiver<Request>) -> Result<(), StoreError> {
         forget_all_positions(&self.ctx);
-        // Before anything can sell: what that loses is a loss of today.
-        self.try_kept_prices().await?;
+        self.read_kept_prices();
         self.read_not_off().await?;
+        self.read_kept_calendar().await?;
         self.open_feed();
         let clock = self.ctx.clock.clone();
         let every = self.ctx.timings.look_every;
@@ -229,6 +247,15 @@ impl UserLoop {
             Report::Accounts(views) => self.on_accounts(views).await,
             Report::Back(account, orders) => self.on_back(&account, &orders).await,
             Report::LeadRead(setup_id, read) => self.on_lead_read(&setup_id, *read).await,
+            Report::PositionsRead(number, read) => self.on_positions_read(number, read).await,
+            Report::PricesRead(saved) => {
+                self.on_prices_read(saved);
+                Ok(())
+            }
+            Report::CalendarRead(read_on) => {
+                self.on_calendar_read(read_on);
+                Ok(())
+            }
             Report::PricesKept(saved) => {
                 self.daily.prices.saved = saved.or(self.daily.prices.saved.take());
                 Ok(())
@@ -239,12 +266,23 @@ impl UserLoop {
     async fn on_request(&mut self, request: Request) -> Result<(), StoreError> {
         match request {
             Request::TurnOn(request) => {
-                self.on_turn_on(request).await;
+                // The user may have logged in since the last look.
+                self.look_for_a_login().await;
+                self.wait_for_a_moment(Wanted::TurnOn(request));
                 Ok(())
             }
-            Request::Delete(request) => self.on_deletion(request).await,
+            Request::TakeLead(request) => {
+                self.look_for_a_login().await;
+                self.wait_for_a_moment(Wanted::TakeLead(request));
+                Ok(())
+            }
             Request::TurnOff(request) => self.on_turn_off(request).await,
             Request::Apply(request) => self.on_apply(request).await,
+            Request::Delete(request) => self.on_deletion(request).await,
+            Request::ExitNow(request) => self.on_exit_now(request).await,
+            Request::Done(request) => self.on_done(request).await,
+            Request::ChangeState(request) => self.on_change_state(request).await,
+            Request::ExitAll(request) => self.on_exit_all(request).await,
         }
     }
 

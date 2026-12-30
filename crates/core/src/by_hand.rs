@@ -16,8 +16,9 @@ use chrono::{DateTime, NaiveDate, Utc};
 use crate::book::{Book, Held, LeadOrder};
 use crate::catch_up::exit;
 use crate::copy::Copy;
+use crate::doubt;
 use crate::exit::Share;
-use crate::held::{shares_left, shares_sum, units_against, without_shares};
+use crate::held::{plan_exit, shares_left, shares_sum, units_against, without_shares};
 use crate::layers::{closed, with_own};
 use crate::lot_due::units_with_lot;
 use crate::step::{has_left, with_exit};
@@ -41,11 +42,12 @@ impl fmt::Display for NotYet {
         match self {
             NotYet::OnItsWay => write!(
                 f,
-                "An order for this position is still on its way. Try again shortly."
+                "An order for this position can still fill. Try again shortly, or cancel it in your \
+                 broker's app."
             ),
             NotYet::InDoubt => write!(
                 f,
-                "The result of an exit of this position is not known. Mark that exit as done first."
+                "The result of an exit of this position is not known. Choose \"Done\" for that exit first."
             ),
             NotYet::UnknownOrder => write!(
                 f,
@@ -170,7 +172,7 @@ fn owed(book: &Book, row: &Held) -> i64 {
     units_with_lot(held, row.lot_due, kept, row.lot_size)
 }
 
-fn side_against(row: &Held) -> Side {
+pub(crate) fn side_against(row: &Held) -> Side {
     match row.units > 0 {
         true => Side::Sell,
         false => Side::Buy,
@@ -196,6 +198,19 @@ pub fn exit_by_hand(
     }
     let copy = exit(&book.setup_id, row, side, false, id, now);
     Some((with_exit(book, &copy).marked_by_hand(id), copy))
+}
+
+/// The book with the units of an exit that `exit_by_hand` gave, and how many they are:
+/// no more than the `most` that the account holds, and then whole lots. The others stay
+/// and go only by hand, as before: they can be there all the same, when units of the
+/// user's own on the other side hide them.
+pub fn plan_exit_within(book: &Book, exit: &Copy, most: i64) -> (Book, i64) {
+    let (planned, units) = plan_exit(book, exit);
+    if units <= most || !book.is_by_hand(&exit.id) {
+        return (planned, units);
+    }
+    let units = most.max(0) / exit.lot_size.max(1) * exit.lot_size.max(1);
+    (book.with_exit_planned(&exit.id, units, 0), units)
 }
 
 /// The user has taken care of them. At what price is not known, so no profit or
@@ -233,11 +248,29 @@ pub(crate) fn doubted_beyond(
     let lost = book.in_doubt.iter().filter(|lost| !lost.is_by_hand);
     let lost = lost.filter(|lost| lost.side == side);
     let own = lost.filter(|lost| lost.account == *account && lost.key == *key);
-    let held = units_against(book, account, key, side);
-    let (_, beyond) = own.fold((held, Vec::new()), |(held, mut beyond), lost| {
-        let units = lost.units - lost.units.min(held);
+    beyond(own, units_against(book, account, key, side))
+}
+
+/// Units of the user's exits in doubt that are more than those that go only by hand,
+/// by the ID of the exit. Something else has closed those meanwhile. If they are sold,
+/// they were some of those that the rules hold.
+pub(crate) fn doubted_beyond_by_hand(
+    book: &Book,
+    account: &AccountId,
+    key: &PositionKey,
+    side: Side,
+) -> Vec<(String, i64)> {
+    let lost = book.lost_by_hand(account, key);
+    let own = lost.filter(|lost| lost.side == side);
+    beyond(own, by_hand_against(book, account, key, side))
+}
+
+/// What the exits are for without the first `there` units.
+fn beyond<'a>(lost: impl Iterator<Item = &'a doubt::InDoubt>, there: i64) -> Vec<(String, i64)> {
+    let (_, beyond) = lost.fold((there, Vec::new()), |(there, mut beyond), lost| {
+        let units = lost.units - lost.units.min(there);
         beyond.extend((units > 0).then(|| (lost.copy_id.clone(), units)));
-        (held - lost.units.min(held), beyond)
+        (there - lost.units.min(there), beyond)
     });
     beyond
 }

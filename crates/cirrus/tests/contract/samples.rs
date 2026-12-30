@@ -57,6 +57,7 @@ fn instrument(full: bool) -> InstrumentRow {
         instrument: full.then(|| "x".into()),
         underlying_symbol: full.then(|| "x".into()),
         expiry: full.then(|| "x".into()),
+        option_type: full.then(|| "x".into()),
         lot_size: 1,
         tick_size: full.then_some(dec!(0.05)),
         freeze_qty: full.then_some(1),
@@ -140,6 +141,20 @@ fn amend(full: bool) -> AmendResult {
     }
 }
 
+fn calendar(full: bool) -> CalendarPage {
+    CalendarPage {
+        events: vec![CalendarEvent {
+            date: "2027-01-26".into(),
+            kind: "holiday".into(),
+            // The API does not describe what is in it, not even `exchanges`.
+            detail: match full {
+                true => json!({}),
+                false => Value::Null,
+            },
+        }],
+    }
+}
+
 fn success<T: Serialize>(schema: &'static str, data: fn(bool) -> T) -> [Sample; 2] {
     [(true, Mode::Full), (false, Mode::Empty)].map(|(full, mode)| {
         let body = json!({"status": "success", "data": data(full), "error": null});
@@ -177,6 +192,7 @@ pub fn answers() -> Vec<Sample> {
         success("Success_PortfolioResponse", stream_samples::positions),
         success("Success_AmendResult", amend),
         success("Success_PortfolioRefresh", |_| Refreshing { requested: 1 }),
+        success("Success_CalendarResult", calendar),
         success("Success_UserProfile", |full| Profile {
             username: "x".into(),
             email: full.then(|| "x".into()),
@@ -308,6 +324,7 @@ pub fn enum_values() -> Vec<(&'static str, Vec<Value>)> {
         ),
         ("OrderState", order_states()),
         ("OrderType", values(["LIMIT"])),
+        ("EventType", values([HOLIDAY, SPECIAL_SESSION])),
         ("SnapshotKind", values([ORDERS, POSITIONS])),
         ("PortfolioKind", values([POSITIONS])),
         ("SliceReason", values(RETRYABLE_SLICES)),

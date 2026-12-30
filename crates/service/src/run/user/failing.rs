@@ -293,7 +293,7 @@ impl UserLoop {
         Ok(())
     }
 
-    fn known_orders(&self, lead: &AccountId) -> Vec<LeadOrder> {
+    pub(super) fn known_orders(&self, lead: &AccountId) -> Vec<LeadOrder> {
         let rows: Vec<_> = self.rows.of(lead).cloned().collect();
         usable(lead, &oldest_first(&rows))
     }

@@ -150,8 +150,9 @@ async fn units_that_were_closed_and_those_that_may_have_been_are_told_apart() {
     assert!(text.contains(closed), "{text}");
     let maybe = " 50 units of I1 in account F1 may have been sold by it";
     assert!(text.contains(maybe), "{text}");
-    // They have left the book.
-    assert!(!text.contains(SELLS_AS_MANY_AGAIN), "{text}");
+    // The 25 have left the book, and the 50 are still in it.
+    let counted = "still counts 50 units of I1 in account F1 as held";
+    assert!(text.contains(counted), "{text}");
 }
 
 /// Nobody knows when 75 units of the order have filled, and of the other 75

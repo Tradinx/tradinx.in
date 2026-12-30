@@ -24,6 +24,9 @@ fn an_alert(kind: AlertKind, text: String) -> Alert {
         units: None,
         cause: None,
         unsaved: Vec::new(),
+        is_sold: false,
+        lead_holds: None,
+        uncounted: 0,
     }
 }
 

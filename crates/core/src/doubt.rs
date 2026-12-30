@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::book::{Book, Exiting, Held};
+use crate::by_hand::doubted_beyond_by_hand;
 use crate::copy::{Copy, CopyKind};
 use crate::held::{
     closing_side, on_copy_ended, plan_exit, shares_left, shares_sum, units_against, without_copy,
@@ -97,9 +98,14 @@ pub fn on_exit_failed(book: &Book, exit: &Copy) -> Book {
 
 /// Copied units that the rules may close now with an order of `side`: those that
 /// are held and not in doubt.
+///
+/// An exit of the user in doubt is for units that go only by hand. When something else
+/// has closed those, it may have sold some of these instead.
 pub fn closable(book: &Book, account: &AccountId, key: &PositionKey, side: Side) -> i64 {
     let held = units_against(book, account, key, side);
-    (held - units_in_doubt(book, account, key, side)).max(0)
+    let by_hand = doubted_beyond_by_hand(book, account, key, side).into_iter();
+    let by_hand: i64 = by_hand.map(|(_, units)| units).sum();
+    (held - units_in_doubt(book, account, key, side) - by_hand).max(0)
 }
 
 /// Of the exits of the rules.

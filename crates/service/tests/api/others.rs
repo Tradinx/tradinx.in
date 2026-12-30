@@ -21,6 +21,9 @@ async fn raise(house: &House) {
         units: None,
         cause: None,
         unsaved: Vec::new(),
+        is_sold: false,
+        lead_holds: None,
+        uncounted: 0,
     };
     house.store().raise_alert(USER, &alert).await.unwrap();
 }

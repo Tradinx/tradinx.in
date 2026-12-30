@@ -104,7 +104,13 @@ async fn without_a_lead_nobody_says_that_nothing_is_missing() {
     let (house, _service) = two_setups("no_lead").await;
     let setup = put(&house, "setups", "setup", "broken").await;
     let lead = put(&house, "books", "lead", 1).await;
-    failed(&house).await;
+    // The first alert can be from between the two, when the book still named it.
+    house
+        .pass_until("the lead is still known", || async {
+            let unsaved = failed(&house).await.alert.unsaved;
+            unsaved.iter().any(|(id, _)| id.is_empty())
+        })
+        .await;
 
     put(&house, "books", "lead", lead).await;
     put(&house, "setups", "setup", setup).await;
@@ -398,8 +404,8 @@ async fn a_stop_over_night_stays_told_without_a_restart() {
     assert_eq!(service.runner.health().failing_users, 0);
 }
 
-/// The user marks it as done after midnight, while nothing works yet. The one that
-/// comes back is from the new day, and the first failure is not.
+/// The user marks it as done after midnight, while nothing works yet. The next
+/// failure brings it back, and it still says that it began the day before.
 #[tokio::test]
 async fn a_stop_that_began_just_before_midnight_stays_told() {
     let (house, service) = two_setups("stopped_midnight").await;
@@ -412,18 +418,14 @@ async fn a_stop_that_began_just_before_midnight_stays_told() {
     house.lead(Side::Sell, 75);
     house.until_alert(AlertKind::CopyingStopped).await;
     without_the_last_order(&house).await;
+    house.pass(house.until_midnight() + 1).await;
 
-    house
-        .pass_until("no alert is from the new day", || async {
-            let alert = house.alert(AlertKind::CopyingStopped).await;
-            if alert.as_ref().is_some_and(|row| row.first_at < midnight()) {
-                is_marked_as_done(&house, AlertKind::CopyingStopped).await;
-            }
-            alert.is_some_and(|row| row.first_at >= midnight())
-        })
-        .await;
+    is_marked_as_done(&house, AlertKind::CopyingStopped).await;
+
+    let alert = house.until_alert(AlertKind::CopyingStopped).await;
+    assert!(alert.at >= midnight(), "{alert:?}");
+    assert!(alert.first_at < midnight(), "{alert:?}");
     house.world.time.break_nothing_off();
-
     told_as_missed(&house).await;
 }
 

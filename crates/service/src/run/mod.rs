@@ -1,7 +1,9 @@
 //! Copying: what is done with the live feed.
 
+mod actions;
 mod again;
 mod broken;
+mod calendar;
 mod changes;
 mod ctx;
 pub mod entries;
@@ -15,13 +17,16 @@ mod left_open;
 mod login;
 mod market;
 pub mod orders;
+mod others;
 mod paper;
 mod quotes;
 mod removed;
 mod runner;
 mod shown;
+mod special;
 mod term;
 mod texts;
+mod unclear;
 mod user;
 
 pub use ctx::{Ctx, Notice, Parts, Timings};
@@ -33,7 +38,10 @@ pub use login::UserTokens;
 pub(crate) use paper::is_paper;
 pub use runner::{Health, Runner, RunnerParts};
 pub(crate) use shown::Now;
+pub use special::{DayKind, MarketCalendar, MarketDay};
 pub(crate) use user::Place;
 pub use user::{
-    Applied, ChangeError, DeleteError, Deleted, NotReady, TurnOnError, TurnedOff, TurnedOn,
+    AllAsked, Applied, ChangeError, DeleteError, Deleted, Done, DoneError, ExitAsked, ExitNowError,
+    InDoubt, NotReady, Resumed, Says, Seen, StateError, TakeLeadError, TakenOver, TurnOnError,
+    TurnedOff, TurnedOn, Unfit,
 };

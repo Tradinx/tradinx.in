@@ -35,8 +35,6 @@ pub struct Daily {
     books: BTreeMap<String, UserBook>,
     /// What was kept on this day. None when it must be read.
     pub days: Option<(NaiveDate, Days)>,
-    /// On which day the whole order book of an account was heard last.
-    pub heard_on: BTreeMap<AccountId, NaiveDate>,
     pub differs: Differs,
     pub prices: Keeping,
     /// The user was told that their day cannot be read.
@@ -54,6 +52,8 @@ pub struct LastDay {
     pub days: Days,
     pub changed: Vec<Day>,
     pub without_price: Vec<AccountId>,
+    /// Accounts that have made something in this book, and whose row of today is broken.
+    pub day_unreadable: Vec<AccountId>,
 }
 
 impl Daily {
@@ -112,7 +112,7 @@ impl UserLoop {
         }
         let alerts = store.open_alerts(&user).await?;
         let alerts = self.without_old_losses(alerts, today).await?;
-        self.try_kept_prices().await?;
+        self.read_kept_prices();
         self.look_at_unreadable_days(&alerts, today).await?;
         if !self.is_ready() {
             // Nobody can say that they have stayed the same meanwhile.
@@ -212,13 +212,16 @@ impl UserLoop {
 
     /// The setup is about to get a new book. What its followers have made in the
     /// old one is kept first. When no new book comes after all, the old one goes
-    /// on counting for itself.
-    pub(super) async fn end_book(&mut self, setup: &Setup) -> Result<(), StoreError> {
+    /// on counting for itself. Gives the accounts of which not all is kept.
+    pub(super) async fn end_book(&mut self, setup: &Setup) -> Result<Vec<AccountId>, StoreError> {
         let last = self.last_day(setup).await?;
         if !last.without_price.is_empty() {
             tracing::warn!(setup = setup.id, "an open loss of today is not known");
         }
-        self.save_days(last.date, last.days).await
+        let accounts = last.without_price.into_iter().chain(last.day_unreadable);
+        let not_kept: BTreeSet<_> = accounts.collect();
+        self.save_days(last.date, last.days).await?;
+        Ok(not_kept.into_iter().collect())
     }
 
     /// What is kept when the book of this setup ends now.
@@ -233,6 +236,7 @@ impl UserLoop {
                 changed: Vec::new(),
                 days: before,
                 without_price: Vec::new(),
+                day_unreadable: Vec::new(),
             });
         };
         let id = BookId {
@@ -243,9 +247,13 @@ impl UserLoop {
         let results = results(&book, &prices_that_count(&self.ctx, &book), today);
         // An account that has left the setup before keeps what it had by then.
         let days = kept_of(before.clone(), &id, results.clone(), Some(setup));
-        let days = kept_of(days, &id, results, None);
+        let days = kept_of(days, &id, results.clone(), None);
+        let has_made_some = results.iter().filter(|(_, result)| !result.is_zero());
+        let broken = has_made_some.filter(|(account, _)| before.has_broken_row(account));
+        let day_unreadable = broken.map(|(account, _)| account.clone()).collect();
         Ok(LastDay {
             book_version: Some(row.book.version),
+            day_unreadable,
             date: today,
             changed: days.changed(&before),
             days,
@@ -349,18 +357,32 @@ impl UserLoop {
         if after == *setup {
             return Ok(());
         }
-        let both = setup.followers.iter().zip(&after.followers);
-        for (follower, _) in both.filter(|(before, after)| before != after) {
+        self.tell_stopped(setup, &after, alerts).await;
+        let store = &self.ctx.store;
+        store.change_setup(&self.ctx.user, setup, &after).await
+    }
+
+    /// The same for a change that the user has asked for.
+    pub(super) async fn tell_stops(&self, before: &Setup, after: &Setup) -> Result<(), StoreError> {
+        let alerts = self.ctx.store.open_alerts(&self.ctx.user).await?;
+        self.tell_stopped(before, after, &alerts).await;
+        Ok(())
+    }
+
+    async fn tell_stopped(&self, before: &Setup, after: &Setup, alerts: &[SavedAlert]) {
+        let both = before.followers.iter().zip(&after.followers);
+        let is_new = |(before, after): &(&Follower, &Follower)| {
+            before != after && matches!(after.state, FollowerState::Paused { until: Some(_) })
+        };
+        for (follower, _) in both.filter(is_new) {
             let is_told = |row: &SavedAlert| {
                 row.alert.kind == AlertKind::DailyLoss
                     && row.alert.account.as_ref() == Some(&follower.account)
             };
             if !alerts.iter().any(is_told) {
-                self.ctx.raise(texts::daily_loss(setup, follower)).await;
+                self.ctx.raise(texts::daily_loss(before, follower)).await;
             }
         }
-        let store = &self.ctx.store;
-        store.change_setup(&self.ctx.user, setup, &after).await
     }
 }
 
@@ -405,12 +427,13 @@ impl UserLoop {
     }
 }
 
-/// Accounts with open units of which nobody knows a price, or from which one their
-/// loss of this day counts.
+/// Accounts with open units of which nobody knows a price, or with units whose loss of
+/// this day has no base, also when they are sold.
 fn without_price(book: &Book, prices: &Prices, today: NaiveDate) -> Vec<AccountId> {
     let is_known = |row: &Held| has_begun(row, today) && prices.contains_key(&row.key.instrument);
     let rows = book.held.iter().chain(&book.by_hand);
-    let rows = rows.filter(|row| row.units != 0 && !is_known(row));
+    let was_sold = |row: &Held| row.units == 0 && row.day == today && !row.has_known_base();
+    let rows = rows.filter(|row| row.units != 0 && !is_known(row) || was_sold(row));
     let accounts: BTreeSet<_> = rows.map(|row| row.account.clone()).collect();
     accounts.into_iter().collect()
 }

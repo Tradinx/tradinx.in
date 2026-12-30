@@ -18,6 +18,7 @@ use chrono::{DateTime, Utc};
 use tradinx_cirrus::{Heard, Listener};
 
 use crate::clock::Clock;
+use crate::names::Names;
 use file::Files;
 
 /// What waits for the disk. More is dropped.
@@ -28,6 +29,7 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 const STOP_LOOK: Duration = Duration::from_millis(10);
 
 struct Message {
+    /// As the files name it.
     user: String,
     at: DateTime<Utc>,
     heard: Heard,
@@ -53,6 +55,7 @@ impl Counts {
 
 pub struct Recorder {
     clock: Clock,
+    names: Names,
     counts: Arc<Counts>,
     /// None after the stop.
     queue: Mutex<Option<SyncSender<Message>>>,
@@ -61,7 +64,7 @@ pub struct Recorder {
 
 impl Recorder {
     /// A folder that cannot be used only stops the recording.
-    pub fn start(folder: PathBuf, clock: Clock) -> Arc<Recorder> {
+    pub fn start(folder: PathBuf, names: Names, clock: Clock) -> Arc<Recorder> {
         let (queue, messages) = sync_channel(MOST_MESSAGES);
         let counts = Arc::<Counts>::default();
         let own = counts.clone();
@@ -71,6 +74,7 @@ impl Recorder {
         let writer = writer.inspect_err(|_| counts.drop_one("there is no thread for it"));
         Arc::new(Recorder {
             clock,
+            names,
             counts,
             queue: Mutex::new(Some(queue)),
             writer: Mutex::new(writer.ok()),
@@ -79,7 +83,7 @@ impl Recorder {
 
     /// Takes the messages of the feed of this user.
     pub fn listener(self: &Arc<Self>, user: &str) -> Listener {
-        let (recorder, user) = (self.clone(), user.to_string());
+        let (recorder, user) = (self.clone(), self.names.user(user));
         Arc::new(move |heard| recorder.take(&user, heard))
     }
 

@@ -35,7 +35,10 @@ pub fn answer(answer: &Answer) -> String {
         Answer::Copies(rows) => join(&copies(rows)),
         Answer::Alerts(rows) if rows.is_empty() => "No alert is open.".to_string(),
         Answer::Alerts(rows) => join(&alerts(rows)),
-        Answer::TurnedOn { not_logged_in } => turned_on(not_logged_in),
+        Answer::TurnedOn {
+            not_logged_in,
+            loss_not_kept,
+        } => turned_on(not_logged_in, loss_not_kept),
         Answer::TurnedOff {
             was_on,
             has_ended_a_start,
@@ -155,6 +158,7 @@ fn follower_text(row: &FollowerRow) -> String {
         FollowerState::Paused { until: None } => "paused".to_string(),
         FollowerState::Paused { until: Some(day) } => format!("paused until {day}"),
         FollowerState::Stopped => "stopped".to_string(),
+        FollowerState::Leaving { .. } => "being exited, stops after that".to_string(),
     };
     let size = match (row.multiplier, row.fixed_lots) {
         (Some(multiplier), _) => format!("{multiplier} times the lead"),
@@ -232,6 +236,12 @@ fn reason(reason: SkipReason) -> &'static str {
         SkipReason::DailyLoss => "the daily loss is reached",
         SkipReason::BelowOneLot => "it is less than one lot",
         SkipReason::DayUnreadable => "nobody knows what the account has lost today",
+        SkipReason::LeadPositionUnclear => {
+            "the lead does not hold what its orders say, and an alert asks about it"
+        }
+        SkipReason::CoverMissed => {
+            "the account did not get the bought option that limits the loss of this one"
+        }
         SkipReason::AlreadyFlat => "nothing was left to exit",
         SkipReason::PositionTurned => "the account holds the other side, not from copying",
         SkipReason::TurnedOnAgain => "the setup was turned on again meanwhile",
@@ -255,15 +265,23 @@ pub fn alerts(rows: &[AlertRow]) -> Vec<Line> {
     rows.iter().map(line).collect()
 }
 
-fn turned_on(not_logged_in: &[String]) -> String {
-    let on = "The setup is on. New trades of the lead are copied from now on.";
-    match not_logged_in {
-        [] => on.to_string(),
-        accounts => format!(
-            "{on}\nNot logged in to the broker: {}. Nothing is copied to them until they are.",
-            accounts.join(", ")
-        ),
-    }
+fn turned_on(not_logged_in: &[String], loss_not_kept: &[String]) -> String {
+    let on = "The setup is on. New trades of the lead are copied from now on.".to_string();
+    let away = (!not_logged_in.is_empty()).then(|| {
+        format!(
+            "Not logged in to the broker: {}. Nothing is copied to them until they are.",
+            not_logged_in.join(", ")
+        )
+    });
+    let lost = (!loss_not_kept.is_empty()).then(|| {
+        format!(
+            "What these have lost today before this is not known, and does not count for their \
+             daily loss: {}.",
+            loss_not_kept.join(", ")
+        )
+    });
+    let texts: Vec<_> = [on].into_iter().chain(away).chain(lost).collect();
+    texts.join("\n")
 }
 
 fn turned_off(was_on: bool, has_ended_a_start: bool, left_open: &LeftOpen) -> String {
