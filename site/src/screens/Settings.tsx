@@ -10,6 +10,7 @@ import { ALWAYS_MS } from '../pace.ts'
 import { AccountLabel } from '../parts/basics.tsx'
 import { LimitFields } from '../parts/fields.tsx'
 import { isAllClosed } from '../parts/LeftOpen.tsx'
+import { LegalLinks } from '../parts/Legal.tsx'
 import { Loaded, OldValues } from '../parts/live.tsx'
 import { Page } from '../parts/Page.tsx'
 import { OpenQuestion, Problem } from '../parts/questions.tsx'
@@ -35,6 +36,7 @@ export function Settings() {
         )}
       </Loaded>
       <Login />
+      <LegalLinks />
     </Page>
   )
 }

@@ -61,6 +61,8 @@ The other lines are right as they are. **After every change in `.env`, give the 
 
 Never send `.env` to anybody. Whoever has it and your database can trade in your accounts.
 
+The site has pages for terms and privacy only when it is built with the four `VITE_LEGAL_` settings in `site/README.md`. When only you use your TradinX, you need neither.
+
 ### What "paper only" means
 
 The line `TRADINX_PAPER_ONLY=true` protects you from mistakes. As long as it is there, TradinX opens positions in paper accounts and in no others:

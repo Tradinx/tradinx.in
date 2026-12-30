@@ -5,6 +5,7 @@ import { LoginLink } from './links.tsx'
 import { Blank, Brand, NotThere } from './parts/basics.tsx'
 import { Boundary } from './parts/Boundary.tsx'
 import { LeftOpen } from './parts/LeftOpen.tsx'
+import { LegalLinks, legalPage } from './parts/Legal.tsx'
 import { Page } from './parts/Page.tsx'
 import { Shell } from './parts/Shell.tsx'
 import { go, match, PATHS, usePlace } from './route.tsx'
@@ -50,6 +51,7 @@ const LoggedOut = () => (
     <Blank isPage title="You are not logged in" button={<LoginLink className="btn solid" />}>
       If you did not log out yourself, Cirrus may have ended the access. Then all setups are off, exits included. Log in now, or check your broker’s app.
     </Blank>
+    <LegalLinks />
   </Outside>
 )
 
@@ -85,6 +87,8 @@ export function App() {
   useStartOfPage(path)
   if (end) return <AfterDisconnect end={end} onRead={() => { setEnd(null); go(PATHS.home + DISCONNECTED) }} />
   if (path === PATHS.home) return <Home />
+  const legal = legalPage(path)
+  if (legal) return <Outside title={legal.title}>{legal.page}<LegalLinks /></Outside>
   if (isLoggedOut) return <LoggedOut />
   return (
     <FailureContext value={onFailure}>

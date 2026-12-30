@@ -3,6 +3,7 @@ import { loadEnv, type Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
 import { fakeApi } from './fake/server.ts'
 import { allowApi } from './tools/headers.ts'
+import { legalOf } from './tools/legal.ts'
 
 const FONT_LICENCE = 'node_modules/@fontsource-variable/onest/LICENSE'
 
@@ -27,9 +28,11 @@ const madeUp: Plugin = {
 }
 
 export default defineConfig(({ mode }) => {
-  const apiUrl = loadEnv(mode, '.', 'VITE_').VITE_API_URL ?? ''
+  const env = loadEnv(mode, '.', 'VITE_')
+  const apiUrl = env.VITE_API_URL ?? ''
   return {
     plugins: [finish(apiUrl), ...(apiUrl === '' && mode !== 'test' ? [madeUp] : [])],
+    define: { __LEGAL__: JSON.stringify(legalOf(env)) },
     build: { assetsInlineLimit: 0, modulePreload: { polyfill: false } },
     test: {
       environment: 'jsdom',

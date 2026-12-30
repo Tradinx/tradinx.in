@@ -54,6 +54,8 @@ export const PATHS = {
   history: '/history',
   settings: '/settings',
   newSetup: '/new-setup',
+  terms: '/terms',
+  privacy: '/privacy',
   setup: (id: string) => `/setups/${part(id)}`,
   editSetup: (id: string) => `/setups/${part(id)}/edit`,
   follower: (id: string, account: string) => `/setups/${part(id)}/followers/${part(account)}`,

@@ -18,6 +18,12 @@ With `npm run dev`, `/fake?scene=problems` changes what the made-up API answers.
 | Name | What |
 |---|---|
 | `VITE_API_URL` | Where the API is. Empty: on the same host as the site. The build adds it to the `Content-Security-Policy` in `dist/_headers`. |
+| `VITE_LEGAL_COMPANY` | Who runs this site, for the pages `/terms` and `/privacy`. |
+| `VITE_LEGAL_CONTACT` | Where questions about them go, such as an email address. |
+| `VITE_LEGAL_COURTS` | The city of the courts. |
+| `VITE_LEGAL_SERVER` | Country and provider of the server. |
+
+The two pages and the links to them are in the build only when all four `VITE_LEGAL_` settings are there. Their text is that of one public service in India: read it before you use it for yours.
 
 ## The host
 

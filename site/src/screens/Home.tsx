@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { LoginLink } from '../links.tsx'
 import { Brand } from '../parts/basics.tsx'
+import { LegalLinks } from '../parts/Legal.tsx'
 import { PATHS, usePlace } from '../route.tsx'
 
 /** Made up, to show what a copy is. */
@@ -58,7 +59,7 @@ export function Home() {
           <div><h2>Exits are copied too</h2><p>When the lead closes a trade, every follower closes its share of that same trade. Never more than was copied.</p></div>
         </section>
       </main>
-      <footer className="home-foot"><span>Followers trade after the lead’s fill, so prices can differ slightly. Trading can lose money.</span><span>TradinX</span></footer>
+      <footer className="home-foot"><span>Followers trade after the lead’s fill, so prices can differ slightly. Trading can lose money.</span><LegalLinks /><span>TradinX</span></footer>
     </div>
   )
 }
