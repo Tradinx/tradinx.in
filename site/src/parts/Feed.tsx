@@ -32,6 +32,12 @@ export function Feed({ copies }: { copies: Copy[] }) {
 
 const leadSize = ({ leadUnits, leadLots }: Copy): string => (leadUnits === null ? '' : unitsText({ units: leadUnits, lots: leadLots }))
 
+const leadPriceText = ({ isEntry, leadUnits, leadPrice }: Copy): string => {
+  if (leadPrice !== null) return `at ${price(leadPrice)}`
+  // For example the next try of one that was refused. The lead did nothing then.
+  return !isEntry && leadUnits === null ? 'Exit made by TradinX' : 'Price of the lead not known'
+}
+
 function FeedItem({ fill, isNew }: { fill: Copy[]; isNew: boolean }) {
   const first = firstOf(fill)
   if (!first) return null
@@ -39,7 +45,7 @@ function FeedItem({ fill, isNew }: { fill: Copy[]; isNew: boolean }) {
     <li className={isNew ? 'new' : undefined}>
       <div className="fill">
         <span className="num">{clock(first.at)}</span><b>{[sideText(first.side), leadSize(first)].filter(Boolean).join(' ')}</b><span>{first.name}</span>
-        <span className="num">{first.leadPrice === null ? 'Price of the lead not known' : `at ${price(first.leadPrice)}`}</span>
+        <span className="num">{leadPriceText(first)}</span>
       </div>
       <ul>{fill.map((copy) => <FeedCopy key={copy.id} copy={copy} />)}</ul>
     </li>

@@ -13,7 +13,8 @@
     "check": "tsc --noEmit",
     "test": "vitest run",
     "coverage": "vitest run --coverage",
-    "e2e": "vite build && playwright test"
+    "e2e": "vite build && playwright test",
+    "e2e:service": "vite build && cargo test --locked --package tradinx --test pages -- --ignored"
   },
   "dependencies": {
     "@fontsource-variable/onest": "6.0.1",

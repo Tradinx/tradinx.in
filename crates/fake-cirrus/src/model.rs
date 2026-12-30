@@ -8,6 +8,8 @@ pub struct FakeAccount {
     pub id: String,
     /// Left out of the answer when it is None.
     pub broker: Option<String>,
+    /// The broker as people write it.
+    pub broker_name: Option<String>,
     /// The account is listed a second time, with this broker.
     pub second_broker: Option<String>,
     pub supported: bool,
@@ -26,6 +28,7 @@ impl FakeAccount {
         FakeAccount {
             id: id.into(),
             broker: Some("paper".into()),
+            broker_name: None,
             second_broker: None,
             supported: true,
             status: "ready",

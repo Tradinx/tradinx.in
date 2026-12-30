@@ -8,7 +8,7 @@ use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{Path, RawQuery, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{from_fn_with_state, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 use serde_json::value::RawValue;
@@ -27,9 +27,17 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 const TOKEN_PATH: &str = "/v1/oauth/token";
 
 pub fn router(world: Shared, base: Url) -> Router {
+    let of_page = base.clone();
     let metadata = move || async move { oauth::metadata(&base) };
+    let approval = move |State(world): State<Shared>, RawQuery(query): RawQuery| async move {
+        let mut login = of_page;
+        login.set_query(query.as_deref());
+        let page = lock(&world).approval_page(&login);
+        page.map(Html).ok_or(StatusCode::NOT_FOUND)
+    };
     Router::new()
         .route("/.well-known/oauth-authorization-server", get(metadata))
+        .route("/oauth/authorize", get(approval))
         .route(TOKEN_PATH, post(tokens))
         .route("/v1/user/profile", get(profile))
         .route("/v1/accounts", get(accounts))

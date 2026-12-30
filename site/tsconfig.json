@@ -19,5 +19,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "fake", "e2e", "tools", "*.ts"]
+  "include": ["src", "fake", "e2e", "e2e-service", "tools", "*.ts"]
 }

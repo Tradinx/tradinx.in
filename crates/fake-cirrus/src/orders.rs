@@ -53,7 +53,7 @@ pub fn accounts(world: &World, user: &str) -> Reply {
         .map(|(account, broker)| AccountRow {
             account: &account.id,
             broker,
-            broker_name: None,
+            broker_name: account.broker_name.as_deref(),
             tag: None,
             multiplier: account.multiplier,
             supported: account.supported,

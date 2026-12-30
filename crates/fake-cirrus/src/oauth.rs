@@ -53,6 +53,8 @@ struct Refresh {
 #[derive(Default)]
 pub struct OAuth {
     app: Option<App>,
+    /// Who sits in front of the page on which an app is allowed.
+    pub visitor: Option<String>,
     codes: HashMap<String, Grant>,
     refreshes: HashMap<String, Refresh>,
     /// Every code and token ever given out.
@@ -136,6 +138,17 @@ impl World {
         };
         self.oauth.codes.insert(code, grant);
         back
+    }
+
+    /// The page on which this user can allow the app. None: nobody looks at it.
+    pub fn approval_page(&mut self, login: &Url) -> Option<String> {
+        let user = self.oauth.visitor.clone()?;
+        let back = self.approve(&user, login, None);
+        let back = back.as_str().replace('&', "&amp;");
+        Some(format!(
+            "<!doctype html><html lang=\"en\"><title>Made-up Cirrus</title>\
+             <h1>Allow TradinX to use your account?</h1><a href=\"{back}\">Allow</a></html>"
+        ))
     }
 
     /// Ends everything the user gave this app.

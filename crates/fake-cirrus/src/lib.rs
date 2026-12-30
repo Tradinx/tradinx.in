@@ -90,6 +90,11 @@ impl FakeCirrus {
         self.world().approve(user, login, Some(scope))
     }
 
+    /// From now on a real browser that comes to the login page is this user.
+    pub fn is_visited_by(&self, user: &str) {
+        self.world().oauth.visitor = Some(user.into());
+    }
+
     /// The user ends the connection to the app.
     pub fn disconnect(&self, user: &str) {
         self.world().disconnect(user);
