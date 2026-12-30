@@ -102,6 +102,11 @@ fn about_a_user(public_url: &str) -> String {
         tracing::warn!(target: "tradinx", user, account, text = message, setup = "S1", "one");
         tracing::warn!(target: "tradinx", %user, account = %account, error = %refused, "two");
         tracing::warn!(target: "tradinx", user, error = %unknown, attempt = 3, "three");
+        let (copy, none) = ("AB1234567:20270105-7:75:CD7654321:exit", None::<&str>);
+        for _ in 0..2 {
+            tracing::warn!(target: "tradinx", copy = Some(copy), "four");
+        }
+        tracing::warn!(target: "tradinx", copy = none, fill = copy, alert = copy, id = copy, "five");
     });
     let log = log.lock().unwrap().clone();
     String::from_utf8(log).unwrap()
@@ -116,6 +121,7 @@ fn an_own_copy_names_users_and_accounts_and_says_everything() {
          setup=\"S1\"\n",
         "error=refused (409 broker_login_required): AB1234567 is not logged in\n",
         "all of it: AB1234567 attempt=3\n",
+        "four copy=\"AB1234567:20270105-7:75:CD7654321:exit\"\n",
     ] {
         assert!(log.contains(text), "{text} is not in {log}");
     }
@@ -125,6 +131,7 @@ fn an_own_copy_names_users_and_accounts_and_says_everything() {
 fn a_service_for_others_names_nobody() {
     let log = about_a_user("https://copies.example/");
     assert!(!log.contains("anna") && !log.contains("AB123"), "{log}");
+    assert!(!log.contains("CD765"), "{log}");
     assert!(!log.contains("not logged in"), "{log}");
     for text in [
         " account=..4567 text=*** setup=\"S1\"\n",
@@ -138,4 +145,10 @@ fn a_service_for_others_names_nobody() {
         .filter(|word| word.starts_with("user="));
     let names: std::collections::BTreeSet<_> = names.collect();
     assert_eq!(names.len(), 1, "one user has one name: {log}");
+    let copies: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.split_once("four "))
+        .collect();
+    assert_eq!(copies.len(), 2);
+    assert_eq!(copies[0].1, copies[1].1, "one copy has one name");
 }

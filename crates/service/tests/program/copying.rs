@@ -4,7 +4,7 @@ use std::fs;
 
 use rust_decimal_macros::dec;
 use tradinx_core::{Product, Side};
-use tradinx_fake_cirrus::{FakeAccount, FakeInstrument};
+use tradinx_fake_cirrus::{Behaviour, FakeAccount, FakeInstrument};
 
 use crate::inside::Inside;
 use crate::site::{until, Done, Site, CLIENT_SECRET, KEY, USER};
@@ -151,29 +151,43 @@ async fn logs_never_contain_tokens() {
     assert!(recorded.contains("order_update"));
 }
 
-/// With many users, whoever reads the log must not see who they are, what their
-/// accounts are and what became of them.
-#[tokio::test]
-async fn a_service_for_others_names_nobody() {
-    let mut site = recording("prog_others").await;
+/// As long as those of a broker.
+const LONG_LEAD: &str = "AB1234567";
+const LONG_FOLLOWER: &str = "CD7654321";
+
+/// Others reach this one, and S1 is on between two accounts with long numbers.
+async fn on_for_others(site: &mut Site) -> Inside {
     site.open_to_others();
-    let accounts = ["AB1234567", "CD7654321"];
-    for id in accounts {
+    for id in [LONG_LEAD, LONG_FOLLOWER] {
         let account = FakeAccount {
             broker: Some("paper".into()),
             ..FakeAccount::ready(id)
         };
         site.fake.add_account(USER, account);
     }
-    let service = Inside::started(&site).await;
-    let [lead, follower] = accounts;
-    let setup = write_setup(&site);
+    let service = Inside::started(site).await;
+    let setup = write_setup(site);
     let text = fs::read_to_string(&setup).unwrap();
-    let text = text.replace("L1", lead).replace("F1", follower);
+    let text = text.replace("L1", LONG_LEAD).replace("F1", LONG_FOLLOWER);
     fs::write(&setup, text).unwrap();
     site.log_in().await;
-    worked(&site, &["setup", "apply", &setup]).await;
-    worked(&site, &["setup", "on", "S1"]).await;
+    worked(site, &["setup", "apply", &setup]).await;
+    worked(site, &["setup", "on", "S1"]).await;
+    service
+}
+
+fn assert_nobody_is_named(log: &str) {
+    for text in [USER, LONG_LEAD, LONG_FOLLOWER, "Log in with"] {
+        assert!(!log.contains(text), "{text} is in {log}");
+    }
+}
+
+/// With many users, whoever reads the log must not see who they are, what their
+/// accounts are and what became of them.
+#[tokio::test]
+async fn a_service_for_others_names_nobody() {
+    let mut site = recording("prog_others").await;
+    let service = on_for_others(&mut site).await;
     access_removed(&site, || service.log()).await;
     let alerts = worked(&site, &["alerts"]).await.output;
     let log = service.log();
@@ -181,14 +195,38 @@ async fn a_service_for_others_names_nobody() {
 
     assert!(alerts.contains("Log in with Cirrus again"), "{alerts}");
     assert!(log.contains("an alert user="), "{log}");
-    for text in [USER, lead, follower, "Log in with"] {
-        assert!(!log.contains(text), "{text} is in {log}");
-    }
+    assert_nobody_is_named(&log);
     let files = fs::read_dir(site.get("TRADINX_RECORD_DIR")).unwrap();
     let files: Vec<_> = files.map(|file| file.unwrap().file_name()).collect();
     assert_eq!(files.len(), 1);
     let name = files[0].to_str().unwrap();
     assert!(!name.contains("user"), "{name}");
+}
+
+/// The IDs of copies hold the numbers of both accounts.
+#[tokio::test]
+async fn a_refused_exit_names_no_account_in_the_log() {
+    let mut site = recording("prog_refused").await;
+    let service = on_for_others(&mut site).await;
+    let trade = |side| {
+        let fake = &site.fake;
+        fake.lead_fill(LONG_LEAD, "I1", Product::Mis, side, 75, dec!(100));
+    };
+    trade(Side::Buy);
+    let held = || async { site.fake.position(LONG_FOLLOWER, "I1", Product::Mis) == 75 };
+    until("nothing is copied", held).await;
+    site.fake.script(Behaviour::RefuseTimes {
+        code: "invalid_request",
+        times: 99,
+    });
+    trade(Side::Sell);
+    let is_told = || async { service.log().contains("an alert was raised") };
+    until("the refusal is not told", is_told).await;
+    let log = service.log();
+    service.stop().await;
+
+    assert!(log.contains("an exit got no yes copy="), "{log}");
+    assert_nobody_is_named(&log);
 }
 
 /// The same for what the program itself writes, at any hour, so without an order.

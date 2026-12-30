@@ -76,6 +76,7 @@ fn write_field(names: &Names, line: &mut Writer<'_>, name: &str, value: &str) ->
         _ if names.are_open() => write!(line, "{name}={value}"),
         "user" => write!(line, "{name}={}", names.user(bare)),
         "account" => write!(line, "{name}={}", names.account(bare)),
+        "copy" | "fill" | "alert" | "id" => write!(line, "{name}={}", names.id(bare)),
         "text" => write!(line, "{name}={HIDDEN}"),
         "error" => write!(line, "{name}={}", without_message(value)),
         _ => write!(line, "{name}={value}"),

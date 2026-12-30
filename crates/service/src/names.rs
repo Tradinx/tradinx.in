@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::login::is_this_machine;
 use crate::random::hash;
 
-/// Enough to tell the users of one service apart.
+/// Enough to tell the users of one service apart, and the copies of a day.
 const HASH_CHARACTERS: usize = 10;
 const SHOWN_OF_ACCOUNT: usize = 4;
 
@@ -39,11 +39,20 @@ impl Names {
 
     /// Always the same one for a user, as long as the key is.
     pub fn user(&self, user: &str) -> String {
+        self.hashed("names", user)
+    }
+
+    fn hashed(&self, purpose: &str, text: &str) -> String {
         let Some(key) = &self.key else {
-            return user.to_string();
+            return text.to_string();
         };
-        let hash = hash(&format!("{} names {user}", key.expose()));
+        let hash = hash(&format!("{} {purpose} {text}", key.expose()));
         hash.chars().take(HASH_CHARACTERS).collect()
+    }
+
+    /// The ID of a copy, a fill, an alert or a row. Many hold the numbers of accounts.
+    pub fn id(&self, id: &str) -> String {
+        self.hashed("hides", id)
     }
 
     /// The last 4 characters.
