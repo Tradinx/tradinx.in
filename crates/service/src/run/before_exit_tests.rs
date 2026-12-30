@@ -30,7 +30,7 @@ impl Account {
     fn after_exit_of(units: i64) -> Account {
         let account = Account(Known::default());
         account.shows(units);
-        account.0.exit_leaves(&f1(), &key("I1"), at(100));
+        account.exit_leaves(100, true);
         account
     }
 
@@ -46,6 +46,11 @@ impl Account {
 
     fn hears(&self, second: i64, row: OrderData) {
         self.0.take(&f1(), &[row], false, (at(second), "app"));
+    }
+
+    fn exit_leaves(&self, second: i64, is_all_shown: bool) {
+        let place = (&f1(), &key("I1"));
+        self.0.exit_leaves(place, is_all_shown, at(second));
     }
 
     fn must_hold(&self, second: i64) -> Option<i64> {
@@ -64,12 +69,23 @@ fn an_exit_counts_before_the_account_shows_it() {
     // Cirrus sends old quantities again.
     account.shows(150);
     assert_eq!(account.must_hold(103), Some(75));
-    // It does not show the first one when the second one leaves and fills.
-    account.0.exit_leaves(&f1(), &key("I1"), at(104));
-    account.hears(105, order("O2", "app", ("SELL", 75), None));
-    assert_eq!(account.must_hold(106), Some(0));
-    account.shows(75);
-    assert_eq!(account.must_hold(106), Some(0));
+}
+
+/// What it shows can lack what we have bought there just before.
+#[test]
+fn an_exit_right_after_a_fill_says_nothing() {
+    for (filled, is_all_shown, expected) in [
+        (39, true, Some(75)),
+        (40, true, None),
+        (99, true, None),
+        (39, false, None),
+    ] {
+        // Also when an earlier exit had left when all was shown.
+        let account = Account::after_exit_of(75);
+        account.hears(filled, order("O1", "app", ("BUY", 75), None));
+        account.exit_leaves(100, is_all_shown);
+        assert_eq!(account.must_hold(101), expected, "{filled} {is_all_shown}");
+    }
 }
 
 #[test]
@@ -77,7 +93,7 @@ fn fills_from_before_the_exit_do_not_count() {
     let account = Account(Known::default());
     account.hears(10, order("O1", "app", ("BUY", 75), None));
     account.shows(75);
-    account.0.exit_leaves(&f1(), &key("I1"), at(100));
+    account.exit_leaves(100, true);
     assert_eq!(account.must_hold(101), Some(75));
 }
 
@@ -113,7 +129,7 @@ fn after_a_while_the_account_is_believed() {
     assert_eq!(account.must_hold(169), Some(0));
     assert_eq!(account.must_hold(170), None);
     // The next exit begins with what is shown then.
-    account.0.exit_leaves(&f1(), &key("I1"), at(200));
+    account.exit_leaves(200, true);
     assert_eq!(account.must_hold(201), Some(75));
 }
 

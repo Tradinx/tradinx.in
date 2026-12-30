@@ -178,24 +178,28 @@ impl Known {
         inner.before_exits.clear();
     }
 
-    /// Call it before a request with an exit leaves.
-    pub fn exit_leaves(&self, account: &AccountId, key: &PositionKey, now: DateTime<Utc>) {
+    /// Call it before the first request of an exit leaves. Without `is_all_shown`, or right
+    /// after a fill of our own, the account may not show all that we have bought there.
+    /// What it shows can then be units of the user, so nothing is worked out from it.
+    pub fn exit_leaves(
+        &self,
+        (account, key): (&AccountId, &PositionKey),
+        is_all_shown: bool,
+        now: DateTime<Utc>,
+    ) {
+        let last_fill = self.last_fill(account, key, now);
         let mut inner = self.inner();
-        let last_fill = inner.last_heard(account, key);
-        let exits = inner.before_exits.get(account);
-        let earlier = exits.and_then(|exits| exits.get(key));
-        if earlier.is_some_and(|exit| !exit.is_over(last_fill, now)) {
-            // The account may not even show the fills of that one yet.
-            return;
-        }
-        let Some(net) = inner.net(account, key) else {
-            return;
-        };
+        let is_long_ago = last_fill.is_none_or(|at| now - at > long(LONGEST_LAG));
+        let net = inner.net(account, key);
+        let net = net.filter(|_| is_all_shown && is_long_ago);
         let nothing = Rows::new();
         let rows = inner.rows.get(account).unwrap_or(&nothing);
-        let exit = BeforeExit::new(net, key, rows, now);
+        let exit = net.map(|net| BeforeExit::new(net, key, rows, now));
         let exits = inner.before_exits.entry(account.clone()).or_default();
-        exits.insert(key.clone(), exit);
+        match exit {
+            Some(exit) => exits.insert(key.clone(), exit),
+            None => exits.remove(key),
+        };
     }
 
     /// What the account must hold right after an exit of our own, whatever it shows. None
@@ -211,7 +215,7 @@ impl Known {
         if exit.is_over(inner.last_heard(account, key), now) {
             return None;
         }
-        let since = exit.at - TimeDelta::from_std(LONGEST_LAG).unwrap_or_default();
+        let since = exit.at - long(LONGEST_LAG);
         let others = inner.others.get(account);
         let traded = |side| others.map_or(0, |others| others.filled(key, side, since, now));
         if traded(Side::Buy) + traded(Side::Sell) > 0 {
@@ -404,11 +408,14 @@ pub fn nets_of(rows: &[PositionRow]) -> Nets {
     })
 }
 
+fn long(time: Duration) -> TimeDelta {
+    TimeDelta::from_std(time).unwrap_or(TimeDelta::MAX)
+}
+
 /// A time after `now` counts as passed: somebody set the clock back.
 pub fn has_passed(since: DateTime<Utc>, time: Duration, now: DateTime<Utc>) -> bool {
     let passed = now - since;
-    let time = TimeDelta::from_std(time).unwrap_or(TimeDelta::MAX);
-    passed >= time || passed < TimeDelta::zero()
+    passed >= long(time) || passed < TimeDelta::zero()
 }
 
 /// An entry, which has our tag, or an exit, which can have none but was placed

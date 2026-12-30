@@ -1,5 +1,6 @@
 //! Units in the account of a follower that are not copied. An entry never closes them.
 
+use mongodb::bson::{doc, DateTime, Document};
 use tradinx::alerts::AlertKind;
 use tradinx_core::{Copy, CopyState, Side, SkipReason};
 use tradinx_fake_cirrus::Behaviour;
@@ -129,7 +130,96 @@ async fn own_units_next_to_an_exit_are_not_closed() {
     assert_eq!(entry.reason, Some(SkipReason::HoldsOtherSide));
     assert_eq!((house.position("F1"), house.held("F1").await), (75, 0));
     let told = house.until_alert(AlertKind::EntryLeftOut).await.alert.text;
-    assert!(told.contains("holds 75 units of I1"), "{told}");
+    assert!(told.contains("shows 75 units of I1"), "{told}");
+}
+
+/// F1 has long had 75 units of the user, and 75 are copied. The account does not show those
+/// when they are exited, so the 75 that it shows then are the user's own.
+#[tokio::test]
+async fn own_units_are_not_taken_for_late_ones() {
+    own_units_stay("own_hidden", false, 0).await;
+}
+
+#[tokio::test]
+async fn own_units_are_not_taken_for_late_ones_a_while_later() {
+    own_units_stay("own_hidden_40", false, 40).await;
+}
+
+#[tokio::test]
+async fn own_units_are_not_taken_for_late_ones_after_a_restart() {
+    own_units_stay("own_hidden_restart", true, 0).await;
+}
+
+#[tokio::test]
+async fn own_units_are_not_taken_for_late_ones_a_while_after_a_restart() {
+    own_units_stay("own_hidden_restart_40", true, 40).await;
+}
+
+/// The lead turns at once, or it exits and sells again after so many seconds.
+async fn own_units_stay(name: &str, has_restart: bool, seconds: u64) {
+    let (house, service) = House::on(name, &["F1"]).await;
+    house.lead_of("F1", INSTRUMENT, Side::Buy, 75);
+    shows_the_old_position(&house).await;
+    house.lead(Side::Buy, 75);
+    house.until_held_of("F1", INSTRUMENT, 75).await;
+    let _service = match has_restart {
+        true => started_again(&house, service).await,
+        false => service,
+    };
+
+    if seconds == 0 {
+        house.lead(Side::Sell, 150);
+    } else {
+        house.lead(Side::Sell, 75);
+        house.until_held_of("F1", INSTRUMENT, 0).await;
+        house.pass_with_looks(seconds).await;
+        house.lead(Side::Sell, 75);
+    }
+
+    let entry = ended_while_late(&house, true).await;
+    assert_eq!(entry.reason, Some(SkipReason::HoldsOtherSide));
+    assert_eq!(house.position("F1"), 75);
+    let told = house.until_alert(AlertKind::EntryLeftOut).await.alert.text;
+    assert!(told.contains("shows 75 units of I1"), "{told}");
+}
+
+/// The copied units came long ago, so what the account shows before the exit is right.
+#[tokio::test]
+async fn an_entry_after_an_exit_goes_at_once_after_a_restart_too() {
+    let (house, service) = House::holding("own_restart", &["F1"], 75).await;
+    shows_the_old_position(&house).await;
+    let _service = started_again(&house, service).await;
+
+    house.lead(Side::Sell, 150);
+
+    let entry = ended_while_late(&house, true).await;
+    assert_eq!((entry.state, entry.reason), (CopyState::Copied, None));
+    assert_eq!(house.position("F1"), -75);
+    assert_eq!(house.alerts().await, []);
+}
+
+/// The orders say that they filled long ago, but that was counted only now.
+#[tokio::test]
+async fn what_was_counted_just_now_may_not_be_shown_yet() {
+    let (house, _service) = House::holding("own_counted", &["F1"], 75).await;
+    shows_the_old_position(&house).await;
+    let copies = house.world.db.raw.collection::<Document>("copies");
+    let now = house.world.db.clock.now().timestamp_millis();
+    let change = doc! { "$set": { "filled_at": DateTime::from_millis(now) } };
+    copies.update_many(doc! {}, change).await.unwrap();
+
+    house.lead(Side::Sell, 150);
+
+    let entry = ended_while_late(&house, true).await;
+    assert_eq!(entry.reason, Some(SkipReason::HoldsOtherSide));
+}
+
+async fn started_again(house: &House, service: Service) -> Service {
+    service.stop().await;
+    let service = house.start().await;
+    in_charge(&service).await;
+    house.looked_at().await;
+    service
 }
 
 /// From now on Cirrus knows only what F1 holds now. The last trade there is long ago.
