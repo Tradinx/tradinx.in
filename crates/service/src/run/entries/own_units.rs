@@ -39,8 +39,12 @@ fn not_late(ctx: &Ctx, copy: &Copy, net: i64) -> i64 {
     }
 }
 
-/// Units that this entry would close.
+/// Units that this entry would close. Nobody is short in shares: a position below 0 says
+/// that some from before today were sold.
 fn against(copy: &Copy, net: i64) -> i64 {
+    if copy.key.product.is_owned() {
+        return 0;
+    }
     (-net * copy.side.sign()).max(0)
 }
 

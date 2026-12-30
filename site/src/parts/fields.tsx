@@ -81,6 +81,7 @@ export function RuleFields({ value, onChange }: FieldsProps<Rules>) {
         <Checks title="What to copy" items={SEGMENTS} chosen={value.segments} error={errors.segments} onChange={(segments) => onChange({ ...value, segments })} />
         <Checks title="Order types" items={PRODUCTS} chosen={value.products} error={errors.products} onChange={(products) => onChange({ ...value, products })} />
       </div>
+      <p className="limits-note">“Carry forward” also copies stocks that are kept overnight. Selling them on a later day needs your DDPI or TPIN at the broker.</p>
     </>
   )
 }

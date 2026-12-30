@@ -77,8 +77,8 @@ export type Setup = {
   notLoggedIn: string[]
   version: string
   pricesAt: string | null
-  /** Whether the orders of the lead reach TradinX. Without them nothing is copied. */
-  feed: 'connected' | 'away'
+  /** Whether the orders of the lead reach TradinX. Without them nothing is copied. A gap of some seconds is `connecting`: what is missed in it is copied afterwards. */
+  feed: 'connected' | 'connecting' | 'away'
   /** Accounts whose loss of today does not count, since the setup was turned on. */
   lossNotKept: string[]
 }

@@ -146,14 +146,15 @@ struct Books<'a, T> {
     missing: Vec<NoBook<'a>>,
 }
 
-/// `GET /v1/portfolio/orders` and `positions`. The other kinds are not here.
+/// `GET /v1/portfolio/orders`, `positions` and `holdings`. The other kinds are not here.
 pub fn books(
     world: &World,
     user: &str,
     kind: &str,
     query: &HashMap<String, String>,
 ) -> Result<Reply, Reply> {
-    if !["orders", "positions"].contains(&kind) || query.keys().any(|k| k != "account") {
+    if !["orders", "positions", "holdings"].contains(&kind) || query.keys().any(|k| k != "account")
+    {
         return Err(failure("invalid_query", "not in this fake", None));
     }
     let asked = query.get("account");
@@ -175,6 +176,15 @@ pub fn books(
             account,
             updated_at: None,
             data: world.order_rows(account),
+        });
+        let accounts = accounts.collect();
+        return Ok(success(Books { accounts, missing }));
+    }
+    if kind == "holdings" {
+        let accounts = known.map(|account| Book {
+            account,
+            updated_at: Some(world.positions_read_at(account).to_rfc3339()),
+            data: world.holding_rows(account),
         });
         let accounts = accounts.collect();
         return Ok(success(Books { accounts, missing }));

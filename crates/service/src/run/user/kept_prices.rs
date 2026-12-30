@@ -84,10 +84,7 @@ impl UserLoop {
     fn listed_contracts(&self) -> BTreeSet<InstrumentId> {
         let books = self.daily.all_books();
         let rows = books.flat_map(|book| book.held.iter().chain(&book.by_hand));
-        let is_listed = |row: &&Held| {
-            let nets = self.ctx.known.nets(&row.account);
-            nets.is_some_and(|nets| nets.contains_key(&row.key))
-        };
+        let is_listed = |row: &&Held| self.ctx.known.lists(&row.account, &row.key);
         let listed = rows.filter(is_listed);
         listed.map(|row| row.key.instrument.clone()).collect()
     }

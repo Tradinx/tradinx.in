@@ -200,7 +200,7 @@ fn zero_limits_are_refused() {
 }
 
 #[test]
-fn delivery_and_mtf_are_refused() {
+fn delivery_and_mtf_are_no_choice() {
     for product in [Product::Delivery, Product::Mtf] {
         let s = with_follower(|f| Follower {
             products: BTreeSet::from([Product::Mis, product]),
@@ -236,7 +236,7 @@ fn only_finished_orders_are_final() {
 }
 
 #[test]
-fn delivery_and_mtf_are_the_unsupported_products() {
+fn mtf_is_the_unsupported_product() {
     let products = [
         Product::Mis,
         Product::Carryforward,
@@ -245,6 +245,6 @@ fn delivery_and_mtf_are_the_unsupported_products() {
     ];
     assert_eq!(
         products.map(Product::is_supported),
-        [true, true, false, false]
+        [true, true, true, false]
     );
 }

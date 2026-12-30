@@ -48,9 +48,9 @@ fn rows_of_one_position_are_added_up() {
     assert_eq!(lead_differs(&book(&[("I1", 75)]), &positions), []);
 }
 
-/// A delivery position becomes a holding overnight. It is never copied.
+/// They become holdings overnight, without an order.
 #[test]
-fn products_that_are_not_copied_do_not_count() {
+fn shares_that_the_lead_owns_do_not_count() {
     let of = |product| PositionKey {
         product,
         ..key("I1")

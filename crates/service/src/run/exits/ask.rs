@@ -96,7 +96,10 @@ impl Request<'_> {
                 let place = (&copy.follower, &copy.key);
                 ctx.known.exit_leaves(place, is_all_shown, now);
             }
-            let result = ctx.cirrus.exit(&token, &key, &order).await;
+            let result = match order.product.is_owned() {
+                true => ctx.cirrus.sell_owned(&token, &key, &order).await,
+                false => ctx.cirrus.exit(&token, &key, &order).await,
+            };
             if !matches!(result, Err(CirrusError::Unauthorized)) {
                 return Ok(asked(copy, result, self.is_repeat));
             }

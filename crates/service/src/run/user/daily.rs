@@ -405,11 +405,12 @@ impl UserLoop {
         let away = followers
             .map(|row| &row.account)
             .filter(|id| !self.is_logged_in(id));
-        self.ctx.shown.follows(Followed {
+        let followed = Followed {
             heard: self.heard.clone(),
             not_logged_in: away.cloned().collect(),
             results: results.collect(),
-        });
+        };
+        self.ctx.shown.follows(followed, self.ctx.clock.now());
         Ok(())
     }
 

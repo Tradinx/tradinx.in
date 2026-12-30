@@ -289,6 +289,33 @@ fn a_position_is_read_without_money_that_makes_no_sense() {
     assert_eq!((row.net_qty, money), (75, [None; 4]));
 }
 
+/// They come in the first set, and again when they change.
+#[tokio::test]
+async fn holdings_are_told() {
+    let fake = fake().await;
+    fake.set_holding("L1", INSTRUMENT, 150);
+    let mut feed = open(&fake, &Tokens::default(), timings());
+    let units = |event: &FeedEvent| match event {
+        FeedEvent::Holdings { account, rows } => {
+            let rows = rows.iter().map(|row| (row.quantity, row.ltp.is_some()));
+            Some((account.0.clone(), rows.collect::<Vec<_>>()))
+        }
+        _ => None,
+    };
+    let first = loop {
+        if let Some(found) = units(&feed.next().await) {
+            break found;
+        }
+    };
+    assert_eq!(first, ("L1".into(), vec![(150, true)]));
+    feed.ready().await;
+
+    fake.set_holding("L1", INSTRUMENT, 0);
+
+    let event = feed.next().await;
+    assert_eq!(units(&event), Some(("L1".into(), vec![])));
+}
+
 #[tokio::test]
 async fn positions_come_again_when_the_price_moves() {
     let fake = fake().await;
@@ -650,6 +677,9 @@ async fn the_feed_does_not_wait_for_the_end_of_its_token() {
     let tokens = Tokens::default();
     let often = FeedTimings {
         token_every: 5 * SECOND,
+        // Nothing went wrong, so there is nothing to wait for.
+        first_wait: 2 * LONGEST,
+        longest_wait: 2 * LONGEST,
         silence: 2 * LONGEST,
         ..timings()
     };

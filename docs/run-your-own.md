@@ -149,7 +149,7 @@ Everything else about a follower can be left out. Then it has these values:
 | `max_delay_secs` | An entry that is later than this is not copied | 10 |
 | `max_gap_pct` | An entry is not copied when the price moved further than this, in percent | 1 |
 | `segments` | A list of `"intraday_stocks"`, `"futures"`, `"options"` | all three |
-| `products` | A list of `"mis"`, `"carryforward"`, `"delivery"`, `"mtf"` | the first two |
+| `products` | A list of `"mis"` and `"carryforward"`. For a stock, the second one is a delivery: shares that are kept overnight | both |
 
 The four limits `max_lots`, `daily_loss`, `max_delay_secs` and `max_gap_pct` are optional. Write `null` for one that you do not want, for example `"max_lots": null`. Without `max_gap_pct`, entries go out at the market price.
 

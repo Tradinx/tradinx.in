@@ -2,17 +2,17 @@ use chrono::NaiveDate;
 use reqwest::Method;
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
-use tradinx_core::{AccountId, InstrumentId, Secret};
+use tradinx_core::{AccountId, InstrumentId, Secret, Side};
 use url::Url;
 
 use crate::budget::{Budget, Need};
 use crate::error::CirrusError;
-use crate::results::{cancel_outcome, check_exit, complete};
+use crate::results::{cancel_outcome, check_exit, complete, sold};
 use crate::transport::{send, Call};
 use crate::wire::{
     exit_body, place_body, AccountList, AccountPositions, AccountView, CalendarEvent, CalendarPage,
-    EntryOrder, ExitOrder, ExitResult, InstrumentRow, OrderBooks, OrderData, Placed, PositionBooks,
-    Profile, Refreshing, SliceResult, HOLIDAY, SPECIAL_SESSION,
+    EntryOrder, ExitOrder, ExitResult, HoldingBooks, HoldingRow, InstrumentRow, OrderBooks,
+    OrderData, Placed, PositionBooks, Profile, Refreshing, SliceResult, HOLIDAY, SPECIAL_SESSION,
 };
 
 /// The most that a page can have. Two months hold far fewer holidays.
@@ -214,6 +214,33 @@ impl Cirrus {
         check_exit(exited.await?)
     }
 
+    /// Sells shares that the account owns, at the market price: those of today and those
+    /// that it holds since before. An exit finds only the first. The broker refuses more
+    /// than there are. Look at the result as at that of an exit.
+    pub async fn sell_owned(
+        &self,
+        token: &Secret,
+        key: &str,
+        exit: &ExitOrder,
+    ) -> Result<ExitResult, CirrusError> {
+        let order = EntryOrder {
+            instrument_token: exit.instrument_token.clone(),
+            side: Side::Sell,
+            product: exit.product,
+            quantity: exit.quantity,
+            price: None,
+            accounts: vec![exit.account.clone()],
+            client_tag: None,
+        };
+        let orders = std::slice::from_ref(&order);
+        check_entry(&order)?;
+        let url = self.url(&["v1", "orders"])?;
+        let placed: Placed = self
+            .post(Need::Exit, token, key, url, place_body(orders))
+            .await?;
+        Ok(sold(exit, complete(orders, placed.results)?))
+    }
+
     /// Finds an order of today by broker ID, order tag or client tag. None
     /// means the account's order book does not have it now. It is no proof
     /// that nothing was placed: an order can show up later.
@@ -262,6 +289,20 @@ impl Cirrus {
         let books: PositionBooks = self.get(Need::Exit, token, url).await?;
         let mut known = books.accounts.into_iter();
         Ok(known.find(|book| book.account == *account))
+    }
+
+    /// The shares that an account owns. None when Cirrus does not know them.
+    pub async fn holdings(
+        &self,
+        token: &Secret,
+        account: &AccountId,
+    ) -> Result<Option<Vec<HoldingRow>>, CirrusError> {
+        let mut url = self.url(&["v1", "portfolio", "holdings"])?;
+        url.query_pairs_mut().append_pair("account", &account.0);
+        let books: HoldingBooks = self.get(Need::Exit, token, url).await?;
+        let mut known = books.accounts.into_iter();
+        let own = known.find(|book| book.account == *account);
+        Ok(own.map(|book| book.data))
     }
 
     /// Asks Cirrus to read the positions of an account from the broker again.

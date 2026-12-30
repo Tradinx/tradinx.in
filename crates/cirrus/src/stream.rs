@@ -20,7 +20,9 @@ use url::Url;
 
 use crate::budget::{Budget, Held, Need, Pass};
 use crate::transport::{is_safe, without_token};
-use crate::wire::{auth_message, resync_message, subscribe_message, OrderData, PositionRow};
+use crate::wire::{
+    auth_message, resync_message, subscribe_message, HoldingRow, OrderData, PositionRow,
+};
 use reader::{Next, Reader};
 use refusals::{Advice, Refusals};
 use socket::{connect, stream_client, Socket};
@@ -54,6 +56,12 @@ pub enum FeedEvent {
     Positions {
         account: AccountId,
         rows: Vec<PositionRow>,
+    },
+    /// All shares that an account owns. Without any they may be left out, as positions
+    /// are.
+    Holdings {
+        account: AccountId,
+        rows: Vec<HoldingRow>,
     },
     /// Cirrus does not know this account now, or only `kind` of it. It never
     /// means that there are no orders or no positions.
@@ -208,6 +216,8 @@ struct End {
     is_refused: bool,
     was_logged_in: bool,
     was_ready: bool,
+    /// Nothing is wrong: there is a newer token to go on with.
+    is_switching: bool,
 }
 
 /// What to do about a token that was refused.
@@ -277,6 +287,7 @@ impl<T: TokenSource> Feed<T> {
                         Login::Over => return self.tell_lost(true).await,
                     }
                 }
+                _ if end.is_switching => Duration::ZERO,
                 _ => waits.next(),
             };
             sleep(wait).await;
@@ -315,9 +326,9 @@ impl<T: TokenSource> Feed<T> {
         }
         let mut reader = Reader::new();
         let listen = self.listen(&mut socket, &mut reader, token, &mut pass);
-        let is_refused = tokio::select! {
-            is_refused = listen => is_refused,
-            () = self.until_another_token(token) => false,
+        let (is_refused, is_switching) = tokio::select! {
+            is_refused = listen => (is_refused, false),
+            () = self.until_another_token(token) => (false, true),
         };
         if is_refused {
             pass.refused();
@@ -326,6 +337,7 @@ impl<T: TokenSource> Feed<T> {
             is_refused,
             was_logged_in: reader.is_logged_in,
             was_ready: reader.was_ready,
+            is_switching,
         }
     }
 
@@ -408,6 +420,7 @@ impl End {
             is_refused,
             was_logged_in: false,
             was_ready: false,
+            is_switching: false,
         }
     }
 }

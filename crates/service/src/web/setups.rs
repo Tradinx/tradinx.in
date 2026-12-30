@@ -1,6 +1,6 @@
 //! Setups: shown, made, changed and deleted.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -10,7 +10,7 @@ use axum::Extension;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::Serialize;
-use tradinx_core::{AccountId, Setup, SetupState};
+use tradinx_core::{AccountId, PositionKey, Setup, SetupState};
 
 use super::body::{leave_open, object, whole, Body};
 use super::copies::{newest_of_today, CopyView};
@@ -64,7 +64,7 @@ async fn read(
 impl Read {
     fn view(&self, shared: &Shared, look: &Look, labels: &super::labels::Known) -> SetupView {
         let (desk, id) = (&shared.desk, &self.setup.id);
-        let of_lead = held_by(look, &self.setup.lead).unwrap_or_default();
+        let of_lead = held_by(look, self).unwrap_or_default();
         let whole = Whole {
             setup: &self.setup,
             left: &self.left,
@@ -144,7 +144,7 @@ pub async fn detail(
     let copies = newest_of_today(&shared, &look, &id).await?;
     if let Some(setup) = rows.into_iter().find(|setup| setup.id == id) {
         let row = read(&shared, &user, setup, &starts).await?;
-        let of_lead = held_by(&look, &row.setup.lead);
+        let of_lead = held_by(&look, &row);
         let places = row.places().chain(of_lead.iter().flatten());
         let labels = labels_of(&shared, &user, places).await;
         return ok(&Detail {
@@ -178,16 +178,33 @@ fn lead_pnl(look: &Look, lead: &AccountId) -> Option<Decimal> {
     look.now.positions.get(lead)?.day_pnl.map(money)
 }
 
-/// As it was told last, also while the feed is away. None when nobody has told it.
-fn held_by(look: &Look, lead: &AccountId) -> Option<Vec<Place>> {
+/// What the lead holds, as it was told last, also while the feed is away. None when
+/// nobody has told it. Shares from before today are only shown when a follower has some
+/// of them open here: the others are not of this setup.
+fn held_by(look: &Look, row: &Read) -> Option<Vec<Place>> {
+    let lead = &row.setup.lead;
     let positions = look.now.positions.get(lead)?;
-    // What is never copied is not of this setup.
+    // What is never copied is not of this setup either.
     let nets = positions.nets.iter();
-    let nets = nets.filter(|(key, units)| **units != 0 && key.product.is_supported());
-    let places = nets.map(|(key, units)| Place {
+    let nets = nets.filter(|(key, _)| key.product.is_supported());
+    let nets = nets.map(|(key, units)| match key.product.is_owned() {
+        true => (key, (*units).max(0)),
+        false => (key, *units),
+    });
+    let holdings = look.now.holdings.get(lead);
+    let copied: BTreeSet<_> = row.places().map(|place| &place.key).collect();
+    let copied = copied.into_iter().filter(|key| key.product.is_owned());
+    let from_before =
+        copied.filter_map(|key| Some((key, holdings?.get(&key.instrument).copied()?)));
+    let mut held: BTreeMap<&PositionKey, i64> = BTreeMap::new();
+    for (key, units) in nets.chain(from_before) {
+        *held.entry(key).or_default() += units;
+    }
+    let held = held.into_iter().filter(|(_, units)| *units != 0);
+    let places = held.map(|(key, units)| Place {
         account: lead.clone(),
         key: key.clone(),
-        units: *units,
+        units,
         lot_size: None,
     });
     Some(places.collect())

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use tradinx_cirrus::{AccountView, PositionRow};
+use tradinx_cirrus::{AccountView, HoldingRow, PositionRow};
 use tradinx_core::{broker_time, AccountId, InstrumentId};
 
 use super::known::{nets_of, Nets};
@@ -18,10 +18,14 @@ pub struct Shown(Arc<Mutex<Now>>);
 pub struct Now {
     /// None while nobody follows what goes on: there is no live feed.
     pub followed: Option<Followed>,
+    /// When the orders of each account were last known to be heard.
+    pub heard_at: BTreeMap<AccountId, DateTime<Utc>>,
     /// As Cirrus listed them last. None until then.
     pub accounts: Option<Vec<AccountView>>,
     /// As they were told last. Without a feed they can be over.
     pub positions: BTreeMap<AccountId, Positions>,
+    /// The shares that each account has from before today, as they were told last.
+    pub holdings: BTreeMap<AccountId, BTreeMap<InstrumentId, i64>>,
     /// Of the last price of each contract.
     pub prices_at: BTreeMap<InstrumentId, DateTime<Utc>>,
 }
@@ -54,8 +58,11 @@ impl Shown {
         self.inner().clone()
     }
 
-    pub fn follows(&self, followed: Followed) {
-        self.inner().followed = Some(followed);
+    pub fn follows(&self, followed: Followed, now: DateTime<Utc>) {
+        let heard_at = followed.heard.iter().map(|account| (account.clone(), now));
+        let mut inner = self.inner();
+        inner.heard_at.extend(heard_at);
+        inner.followed = Some(followed);
     }
 
     pub fn not_ready(&self) {
@@ -72,20 +79,41 @@ impl Shown {
             nets: nets_of(rows),
             day_pnl: rows.iter().map(|row| row.day_pnl).sum(),
         };
-        let priced = rows
+        let prices = rows
             .iter()
-            .filter(|row| row.ltp.is_some_and(|price| price > Decimal::ZERO));
-        // A price without a time is one of now.
-        let times = priced.map(|row| {
-            let at = broker_time(row.ltp_at, now).unwrap_or(now);
-            (row.instrument_token.clone(), at)
-        });
+            .map(|row| (&row.instrument_token, row.ltp, row.ltp_at));
+        let times = times_of(prices, now);
         let mut inner = self.inner();
         inner.positions.insert(account.clone(), positions);
         inner.prices_at.extend(times);
     }
 
-    pub fn forget_positions(&self, account: &AccountId) {
-        self.inner().positions.remove(account);
+    /// `rows` are all of the account.
+    pub fn take_holdings(&self, account: &AccountId, rows: &[HoldingRow], now: DateTime<Utc>) {
+        let prices = rows
+            .iter()
+            .map(|row| (&row.instrument_token, row.ltp, row.ltp_at));
+        let times = times_of(prices, now);
+        let units = rows.iter();
+        let units = units.map(|row| (row.instrument_token.clone(), row.quantity));
+        let mut inner = self.inner();
+        inner.holdings.insert(account.clone(), units.collect());
+        inner.prices_at.extend(times);
     }
+
+    pub fn forget_positions(&self, account: &AccountId) {
+        let mut inner = self.inner();
+        inner.positions.remove(account);
+        inner.holdings.remove(account);
+    }
+}
+
+/// When each price was the last one. A price without a time is one of now.
+fn times_of<'a>(
+    prices: impl Iterator<Item = (&'a InstrumentId, Option<Decimal>, Option<DateTime<Utc>>)>,
+    now: DateTime<Utc>,
+) -> BTreeMap<InstrumentId, DateTime<Utc>> {
+    let known = prices.filter(|(_, price, _)| price.is_some_and(|price| price > Decimal::ZERO));
+    let times = known.map(|(id, _, at)| (id.clone(), broker_time(at, now).unwrap_or(now)));
+    times.collect()
 }

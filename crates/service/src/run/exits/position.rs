@@ -46,6 +46,9 @@ pub enum Proof {
 /// the feed said, which can be old, or it has said nothing since the start or
 /// since the connection was lost.
 pub fn may_be_turned(ctx: &Ctx, copy: &Copy) -> bool {
+    if copy.key.product.is_owned() {
+        return false;
+    }
     let net = ctx.known.net(&copy.follower, &copy.key);
     net.is_none_or(|net| is_turned(copy, net))
 }
@@ -56,6 +59,10 @@ fn is_turned(copy: &Copy, net: i64) -> bool {
 
 /// Whether an exit can close units of the user now.
 pub async fn prove(ctx: &Ctx, copy: &Copy) -> Proof {
+    // The broker sells no more shares than there are.
+    if copy.key.product.is_owned() {
+        return Proof::NotTurned;
+    }
     match net_now(ctx, copy).await {
         None => Proof::None,
         Some(net) if is_turned(copy, net) => Proof::Turned,
@@ -82,7 +89,29 @@ pub async fn new_net(ctx: &Ctx, account: &AccountId, key: &PositionKey) -> Optio
 async fn net_of(ctx: &Ctx, place: Place<'_>, is_asked_anew: bool) -> Option<i64> {
     let filled_at = last_fill(ctx, place).await?;
     let nets = nets_since(ctx, place.0, filled_at, is_asked_anew).await?;
-    Some(nets.get(place.1).copied().unwrap_or(0))
+    let net = nets.get(place.1).copied().unwrap_or(0);
+    match place.1.product.is_owned() {
+        true => Some(net.max(0) + holding_of(ctx, place).await?),
+        false => Some(net),
+    }
+}
+
+/// Shares from before today. What was sold of them today has left them already, and
+/// makes the position of the day negative.
+async fn holding_of(ctx: &Ctx, (account, key): Place<'_>) -> Option<i64> {
+    let cirrus = &ctx.cirrus;
+    let call = |token| async move { cirrus.holdings(&token, account).await };
+    match with_login(ctx, call).await {
+        Ok(rows) => {
+            let own = rows?.into_iter();
+            let own = own.filter(|row| row.instrument_token == key.instrument);
+            Some(own.map(|row| row.quantity).sum())
+        }
+        Err(error) => {
+            tracing::warn!(account = account.0, %error, "the holdings were not read");
+            None
+        }
+    }
 }
 
 /// All positions of the follower, read from the broker after the last try of this

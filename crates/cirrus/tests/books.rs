@@ -7,7 +7,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use common::*;
 use rust_decimal_macros::dec;
 use tradinx_cirrus::wire::AccountPositions;
-use tradinx_cirrus::{CirrusError, OrderData};
+use tradinx_cirrus::{CirrusError, ExitOrder, OrderData, OrderSide, SliceStatus};
 use tradinx_core::{AccountId, OrderState, Product, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeAccount, FakeCirrus};
 
@@ -192,6 +192,46 @@ async fn an_exit_names_the_stops_that_are_left() {
     let sent = client(fake.url()).exit(&token(), "key", &sell).await;
     let sent = sent.unwrap();
     assert_eq!((sent.exit_qty, sent.protection_errors.len()), (75, 1));
+}
+
+/// Those of today and those from before, with one order. An exit finds only the first.
+#[tokio::test]
+async fn shares_are_sold_from_positions_and_holdings() {
+    let (fake, f1) = (fake().await, AccountId("F1".into()));
+    fake.set_holding("F1", INSTRUMENT, 75);
+    fake.lead_fill(
+        "F1",
+        INSTRUMENT,
+        Product::Delivery,
+        Side::Buy,
+        75,
+        dec!(100),
+    );
+    let cirrus = client(fake.url());
+    let units = async || {
+        let rows = cirrus.holdings(&token(), &f1).await.unwrap().unwrap();
+        rows.iter().map(|row| row.quantity).sum::<i64>()
+    };
+    assert_eq!(units().await, 75);
+    let sell = |quantity| ExitOrder {
+        product: Product::Delivery,
+        ..exit("F1", quantity)
+    };
+    let sold = cirrus.sell_owned(&token(), "key", &sell(150)).await;
+    let sold = sold.unwrap();
+    assert_eq!((sold.exit_qty, sold.side), (150, OrderSide::Sell));
+    let [slice] = &sold.results[..] else {
+        panic!("{sold:?}");
+    };
+    assert_eq!(slice.status, SliceStatus::Accepted);
+    assert_eq!(units().await, 0);
+
+    let more = cirrus.sell_owned(&token(), "other", &sell(75)).await;
+    let refused = &more.unwrap().results[0];
+    assert_eq!(refused.status, SliceStatus::Rejected);
+    assert_eq!(refused.reason.as_deref(), Some("broker_rejected"));
+    let nothing = cirrus.sell_owned(&token(), "third", &sell(0)).await;
+    assert!(matches!(nothing, Err(CirrusError::Invalid(_))));
 }
 
 /// Only a read of the order book moves the time, and that brings the orders

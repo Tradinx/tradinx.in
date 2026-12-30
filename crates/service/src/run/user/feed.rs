@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
-use tradinx_cirrus::{FeedEvent, OrderData, PositionRow};
+use tradinx_cirrus::{FeedEvent, HoldingRow, OrderData, PositionRow};
 use tradinx_core::{AccountId, Seen};
 
-use super::super::entries::{forget_all_positions, forget_positions, take_orders, take_positions};
+use super::super::entries::{
+    forget_all_positions, forget_positions, take_holdings, take_orders, take_positions,
+};
 use super::rows::oldest_first;
 use super::state::UserLoop;
 use crate::store::StoreError;
@@ -16,11 +18,14 @@ use crate::store::StoreError;
 pub struct Set {
     orders: BTreeMap<AccountId, Vec<OrderData>>,
     positions: BTreeMap<AccountId, Vec<PositionRow>>,
+    holdings: BTreeMap<AccountId, Vec<HoldingRow>>,
     /// Orders that changed before the set was complete.
     changes: Vec<(AccountId, OrderData)>,
 }
 
 const POSITIONS: &str = "positions";
+/// Only their prices are used.
+const HOLDINGS: &str = "holdings";
 
 impl UserLoop {
     pub(super) async fn on_event(&mut self, event: Option<FeedEvent>) -> Result<(), StoreError> {
@@ -59,6 +64,12 @@ impl UserLoop {
                 }
                 None => take_positions(&self.ctx, &account, &rows),
             },
+            Some(FeedEvent::Holdings { account, rows }) => match &mut self.set {
+                Some(set) => {
+                    set.holdings.insert(account, rows);
+                }
+                None => take_holdings(&self.ctx, &account, &rows),
+            },
             Some(FeedEvent::Order { account, order }) => match &mut self.set {
                 Some(set) => set.changes.push((account, *order)),
                 None => self.on_order(&account, &order).await?,
@@ -91,7 +102,7 @@ impl UserLoop {
                 set.positions.remove(account);
             }
         }
-        if kind != Some(POSITIONS) {
+        if !matches!(kind, Some(POSITIONS | HOLDINGS)) {
             if let Some(set) = &mut self.set {
                 set.orders.remove(account);
             }
@@ -104,6 +115,9 @@ impl UserLoop {
         let set = self.set.take().unwrap_or_default();
         for (account, rows) in &set.positions {
             take_positions(&self.ctx, account, rows);
+        }
+        for (account, rows) in &set.holdings {
+            take_holdings(&self.ctx, account, rows);
         }
         for (account, orders) in &set.orders {
             self.hear(account, orders);

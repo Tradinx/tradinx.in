@@ -329,13 +329,21 @@ fn a_segment_that_is_not_allowed_is_off() {
 }
 
 #[test]
-fn delivery_is_not_supported() {
-    for product in [Product::Delivery, Product::Mtf] {
-        let mut case = Case::passing();
-        case.follower.products.insert(product);
-        case.fill.key = key(product);
-        assert_eq!(case.check(), Err(SkipReason::ProductNotSupported));
-    }
+fn margin_funding_is_not_supported() {
+    let mut case = Case::passing();
+    case.follower.products.insert(Product::Mtf);
+    case.fill.key = key(Product::Mtf);
+    assert_eq!(case.check(), Err(SkipReason::ProductNotSupported));
+}
+
+/// For a stock, carrying it forward is a delivery.
+#[test]
+fn delivery_goes_with_carry_forward() {
+    let mut case = Case::passing();
+    case.fill.key = key(Product::Delivery);
+    assert_eq!(case.check(), Ok(()));
+    case.follower.products.remove(&Product::Carryforward);
+    assert_eq!(case.check(), Err(SkipReason::ProductOff));
 }
 
 #[test]

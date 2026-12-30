@@ -66,7 +66,7 @@ pub fn see(
         return (book.with_order(order_id, progress), None);
     }
 
-    let (closes, opens) = split(net, order.side, units);
+    let (closes, opens) = split_of(&order.key, net, order.side, units);
     let (progress, price) = count_fill(&progress, order, closes, opens);
     let (kept, parts) = closed(&book.lead_layers, &order.key, closes);
     let fill = Fill {
@@ -81,7 +81,7 @@ pub fn see(
         opens,
         parts,
         net_before: net,
-        net_after: net + order.side.sign() * units,
+        net_after: net + order.side.sign() * (closes + opens),
     };
     let book = Book {
         lead_layers: opened(&kept, &order.key, order_id, opens),
@@ -147,6 +147,16 @@ fn count_fill(
     match counted.priced(order.known_average()) {
         Some((price, priced)) => (priced, Some(price)),
         None => (counted, None),
+    }
+}
+
+/// The same for this position. Shares are only sold as far as they were bought: the rest
+/// is of the lead's own from before.
+fn split_of(key: &PositionKey, net: i64, side: Side, units: i64) -> (i64, i64) {
+    let (closes, opens) = split(net, side, units);
+    match side == Side::Sell && key.product.is_owned() {
+        true => (closes, 0),
+        false => (closes, opens),
     }
 }
 

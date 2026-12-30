@@ -77,7 +77,7 @@ const SKIP_REASONS: Record<string, string> = {
   loginNeeded: 'The account was not logged in at its broker',
   segmentOff: 'You chose not to copy this kind of trade',
   productOff: 'You chose not to copy this order type',
-  productNotSupported: 'This order type cannot be copied',
+  productNotSupported: 'Bought with broker funding (MTF). TradinX does not copy that',
   tooLate: 'Later than your limit',
   marketClosed: 'The market was closed. An account with real money can only trade while it is open',
   noPrice: 'The price of the lead is not known',
@@ -111,7 +111,7 @@ export function copyWhy({ state, reason, text }: Pick<Copy, 'state' | 'reason' |
 export const isMissed = ({ state, reason }: Pick<Copy, 'state' | 'reason'>): boolean =>
   (state === 'skipped' || state === 'rejected') && !(reason !== null && NOTHING_TO_DO.has(reason))
 
-export const SEGMENTS: [Segment, string][] = [['options', 'Options'], ['futures', 'Futures'], ['stocks', 'Intraday stocks']]
+export const SEGMENTS: [Segment, string][] = [['options', 'Options'], ['futures', 'Futures'], ['stocks', 'Stocks']]
 export const PRODUCTS: [Product, string][] = [['intraday', 'Intraday'], ['carryForward', 'Carry forward']]
 
 export const sizeText = (size: Size): string =>

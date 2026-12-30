@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
 use tradinx_cirrus::AccountView;
 use tradinx_core::{AccountId, InstrumentId};
@@ -20,8 +21,14 @@ use crate::store::{SavedSetup, StoreError};
 #[serde(rename_all = "camelCase")]
 pub enum Feed {
     Connected,
+    /// It was there until a moment ago. Such a gap is normal, for example when the feed
+    /// changes to a new token, and what the lead does meanwhile is copied after it.
+    Connecting,
     Away,
 }
+
+/// A longer one is shown as what it is.
+const SHORT_GAP: TimeDelta = TimeDelta::seconds(10);
 
 pub struct Look {
     pub user: String,
@@ -31,6 +38,8 @@ pub struct Look {
     /// In which setup an account is.
     pub in_setups: BTreeMap<AccountId, String>,
     pub now: Now,
+    /// The time of `now`.
+    pub at: DateTime<Utc>,
 }
 
 impl Look {
@@ -49,6 +58,7 @@ impl Look {
             names,
             in_setups,
             now,
+            at: shared.desk.clock.now(),
         })
     }
 
@@ -68,8 +78,12 @@ impl Look {
 
     pub fn feed(&self, lead: &AccountId) -> Feed {
         let followed = self.now.followed.as_ref();
-        match followed.is_some_and(|now| now.heard.contains(lead)) {
-            true => Feed::Connected,
+        if followed.is_some_and(|now| now.heard.contains(lead)) {
+            return Feed::Connected;
+        }
+        let heard_at = self.now.heard_at.get(lead);
+        match heard_at.is_some_and(|at| self.at - *at < SHORT_GAP) {
+            true => Feed::Connecting,
             false => Feed::Away,
         }
     }

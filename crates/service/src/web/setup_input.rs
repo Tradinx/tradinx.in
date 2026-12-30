@@ -78,7 +78,9 @@ impl ProductName {
         match product {
             Product::Mis => Some(ProductName::Intraday),
             Product::Carryforward => Some(ProductName::CarryForward),
-            Product::Delivery | Product::Mtf => None,
+            // For a stock, carrying it forward is a delivery.
+            Product::Delivery => Some(ProductName::CarryForward),
+            Product::Mtf => None,
         }
     }
 }

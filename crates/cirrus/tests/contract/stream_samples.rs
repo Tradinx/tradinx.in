@@ -45,6 +45,28 @@ fn position(full: bool) -> PositionRow {
     }
 }
 
+fn holding(full: bool) -> HoldingRow {
+    HoldingRow {
+        account: account(),
+        instrument_token: InstrumentId("x".into()),
+        tradingsymbol: "x".into(),
+        quantity: 1,
+        ltp: full.then_some(dec!(1.5)),
+        prev_close: full.then_some(dec!(1.5)),
+        ltp_at: full.then(epoch),
+    }
+}
+
+pub fn holdings(full: bool) -> HoldingBooks {
+    HoldingBooks {
+        accounts: vec![AccountHoldings {
+            account: account(),
+            data: vec![holding(full)],
+        }],
+        missing: books(full).missing,
+    }
+}
+
 pub fn positions(full: bool) -> PositionBooks {
     PositionBooks {
         accounts: vec![AccountPositions {
@@ -93,11 +115,13 @@ fn samples(full: bool) -> Vec<(&'static str, Value)> {
     };
     let orders = message("snapshot", rows(ORDERS, [order(full)]));
     let positions = message("snapshot", rows(POSITIONS, [position(full)]));
+    let holdings = message("snapshot", rows(HOLDINGS, [holding(full)]));
     let moved = message("portfolio", rows(POSITIONS, [position(full)]));
     vec![
         ("StreamHello", message("hello", hello)),
         ("StreamSnapshot", orders),
         ("StreamSnapshot", positions),
+        ("StreamSnapshot", holdings),
         ("StreamPortfolio", moved),
         ("StreamMissing", message("missing", missing)),
         ("StreamOrderUpdate", message("order_update", update)),

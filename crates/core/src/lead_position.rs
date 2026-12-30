@@ -22,8 +22,8 @@ pub struct LeadDiffers {
 /// when the positions are not known, or while an order may still be on its way
 /// to the book.
 ///
-/// Only products that are copied count. The others leave the positions
-/// overnight, without an order.
+/// Shares that the lead owns do not count: they leave the positions overnight,
+/// without an order.
 pub fn lead_differs(book: &Book, positions: &[(PositionKey, i64)]) -> Vec<LeadDiffers> {
     let positions = summed(positions);
     let held = |key: &PositionKey| {
@@ -31,7 +31,7 @@ pub fn lead_differs(book: &Book, positions: &[(PositionKey, i64)]) -> Vec<LeadDi
         found.map_or(0, |(_, net)| *net)
     };
     let keys = book.lead_net.iter().chain(&positions).map(|(key, _)| key);
-    let keys: BTreeSet<&PositionKey> = keys.filter(|key| key.product.is_supported()).collect();
+    let keys: BTreeSet<&PositionKey> = keys.filter(|key| !key.product.is_owned()).collect();
     let rows = keys.into_iter().map(|key| LeadDiffers {
         key: key.clone(),
         expected: book.net(key),

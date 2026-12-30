@@ -52,6 +52,8 @@ pub struct World {
     pub calendar: Calendar,
     pub orders: Vec<FakeOrder>,
     pub positions: Positions,
+    /// Shares from before today, by account and instrument.
+    pub holdings: BTreeMap<(String, String), i64>,
     /// The positions of accounts that Cirrus only reads when it is asked to, as
     /// it has read them, with the time of that read.
     pub read_positions: BTreeMap<String, (DateTime<Utc>, Positions)>,

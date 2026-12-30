@@ -41,7 +41,8 @@ PATHS = {
 }
 SCHEMAS = """
 AccountMissingField AccountReadiness AccountUpdates AccountView CalendarEvent
-ErrorBody ErrorCode ErrorResponse ErrorStatus EventType ExitRequest MissingCode OAuthErrorCode
+ErrorBody ErrorCode ErrorResponse ErrorStatus EventType ExitRequest HoldingRow MissingCode
+OAuthErrorCode
 OAuthErrorResponse OAuthGrantType OAuthServerMetadata OAuthTokenRequest
 OAuthTokenResponse OrderData OrderInput OrderState OrderTag OrderType
 PartResult PlaceOrdersRequest PortfolioAccountData PortfolioData PortfolioKind

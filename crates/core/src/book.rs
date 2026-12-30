@@ -294,7 +294,12 @@ pub struct SeenClose {
 impl Book {
     /// The book at the moment copying starts. Nothing in it is copied.
     pub fn begin(setup_id: &str, orders: &[LeadOrder], positions: &[(PositionKey, i64)]) -> Book {
-        let lead_net = summed(positions);
+        let lead_net = summed(positions).into_iter();
+        let lead_net = lead_net.map(|(key, net)| {
+            let net = at_least_none(&key, net);
+            (key, net)
+        });
+        let lead_net: Vec<_> = lead_net.collect();
         let empty = Book {
             setup_id: setup_id.to_string(),
             version: 0,
@@ -366,7 +371,7 @@ impl Book {
 
     pub(crate) fn net(&self, key: &PositionKey) -> i64 {
         let found = self.lead_net.iter().find(|(saved, _)| saved == key);
-        found.map_or(0, |(_, net)| *net)
+        found.map_or(0, |(_, net)| at_least_none(key, *net))
     }
 
     pub(crate) fn progress(&self, order_id: &str) -> Option<&LeadProgress> {
@@ -429,6 +434,14 @@ impl Book {
 }
 
 /// One net per key. Rows with the same key are added up.
+/// Nobody is short in shares: a position below 0 says that others were sold.
+fn at_least_none(key: &PositionKey, net: i64) -> i64 {
+    match key.product.is_owned() {
+        true => net.max(0),
+        false => net,
+    }
+}
+
 pub(crate) fn summed(positions: &[(PositionKey, i64)]) -> Vec<(PositionKey, i64)> {
     positions.iter().fold(Vec::new(), |nets, (key, units)| {
         let found = nets.iter().find(|(saved, _)| saved == key);

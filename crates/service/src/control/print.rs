@@ -249,7 +249,7 @@ fn reason(reason: SkipReason) -> &'static str {
         SkipReason::LoginNeeded => "the account is not logged in",
         SkipReason::SegmentOff => "this segment is not copied",
         SkipReason::ProductOff => "this product is not copied",
-        SkipReason::ProductNotSupported => "this product cannot be copied",
+        SkipReason::ProductNotSupported => "units with broker funding (MTF) are not copied",
         SkipReason::TooLate => "it was too late",
         SkipReason::MarketClosed => "the market is closed, as far as TradinX knows",
         SkipReason::NoPrice => "the price of the lead is not known",

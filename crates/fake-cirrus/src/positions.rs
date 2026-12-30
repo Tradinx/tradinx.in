@@ -44,6 +44,18 @@ pub struct PositionRow<'a> {
     expiry: Option<&'a str>,
 }
 
+#[derive(Serialize)]
+pub struct HoldingRow<'a> {
+    account: &'a str,
+    instrument_token: &'a str,
+    tradingsymbol: &'a str,
+    product: &'static str,
+    quantity: i64,
+    ltp: f64,
+    prev_close: f64,
+    ltp_at: Option<DateTime<Utc>>,
+}
+
 fn double(value: Decimal) -> f64 {
     value.to_string().parse().expect("a number")
 }
@@ -98,8 +110,63 @@ impl World {
         self.positions.get(&key).map_or(0, |position| position.net)
     }
 
-    /// The position after `units` of this order have filled.
+    /// Shares that an account owns since before today.
+    pub fn holding(&self, account: &str, instrument: &str) -> i64 {
+        let key = (account.to_string(), instrument.to_string());
+        self.holdings.get(&key).copied().unwrap_or(0)
+    }
+
+    pub fn set_holding(&mut self, account: &str, instrument: &str, units: i64) {
+        let key = (account.to_string(), instrument.to_string());
+        self.holdings.insert(key, units);
+    }
+
+    /// All that the account can sell.
+    pub fn owned_shares(&self, account: &str, instrument: &str) -> i64 {
+        let bought = self.position(account, instrument, Product::Delivery);
+        self.holding(account, instrument) + bought.max(0)
+    }
+
+    /// The next day: shares are holdings from now on, and no position is left of them.
+    pub fn deliver(&mut self) {
+        let is_shares = |product: Product| product == Product::Delivery;
+        let all = std::mem::take(&mut self.positions).into_iter();
+        let (shares, rest): (Vec<_>, Vec<_>) = all.partition(|(key, _)| is_shares(key.2));
+        self.positions = rest.into_iter().collect();
+        for ((account, instrument, _), position) in shares {
+            let units = self.holding(&account, &instrument) + position.net.max(0);
+            self.set_holding(&account, &instrument, units);
+        }
+    }
+
+    pub fn holding_rows<'a>(&'a self, account: &str) -> Vec<HoldingRow<'a>> {
+        let all = self.holdings.iter();
+        let own = all.filter(|((owner, _), units)| owner == account && **units > 0);
+        let rows = own.filter_map(|((account, id), units)| {
+            let instrument = self.instruments.get(id)?;
+            Some(HoldingRow {
+                account,
+                instrument_token: id,
+                tradingsymbol: id,
+                product: product_name(Product::Delivery),
+                quantity: *units,
+                ltp: from_a_tick(instrument.last_price),
+                prev_close: from_a_tick(instrument.prev_close),
+                ltp_at: instrument.ltp_at,
+            })
+        });
+        rows.collect()
+    }
+
+    /// The position after `units` of this order have filled. What is sold of the
+    /// holdings leaves them at once, and the position of the day is below 0.
     pub fn move_position(&mut self, order: &FakeOrder, units: i64) {
+        if order.product == Product::Delivery && order.side == Side::Sell {
+            let (account, id) = (&order.account, &order.instrument);
+            let bought = self.position(account, id, Product::Delivery).max(0);
+            let left = self.holding(account, id) - (units - bought).max(0);
+            self.set_holding(&account.clone(), &id.clone(), left);
+        }
         let key = (
             order.account.clone(),
             order.instrument.clone(),

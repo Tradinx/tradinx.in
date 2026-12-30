@@ -55,6 +55,7 @@ async fn an_unknown_profit_is_null() {
 
     // Without the feed nobody knows what goes on.
     house.cut_off().await;
+    until(&house, &site, S1, |setup| setup["feed"] == "connecting").await;
     let setup = until(&house, &site, S1, |setup| setup["feed"] == "away").await;
     assert_eq!(
         (pnl(&setup), &setup["leadPnl"]),

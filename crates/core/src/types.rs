@@ -33,7 +33,23 @@ pub enum Product {
 impl Product {
     /// False for the products that are never copied.
     pub fn is_supported(self) -> bool {
-        !matches!(self, Product::Delivery | Product::Mtf)
+        self != Product::Mtf
+    }
+
+    /// True for shares that an account owns. They leave its positions overnight without
+    /// an order and go on as holdings. They are never short: whoever sells more than was
+    /// bought here sells shares from before.
+    pub fn is_owned(self) -> bool {
+        matches!(self, Product::Delivery | Product::Mtf)
+    }
+
+    /// What a follower chooses to get this product. For a stock, carrying it forward is
+    /// a delivery.
+    pub fn choice(self) -> Product {
+        match self {
+            Product::Delivery => Product::Carryforward,
+            product => product,
+        }
     }
 }
 

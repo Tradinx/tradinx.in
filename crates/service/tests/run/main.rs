@@ -49,6 +49,7 @@ mod pausing;
 mod reader;
 mod record;
 mod repeats;
+mod shares;
 mod stops;
 mod taking_over;
 mod told_twice;

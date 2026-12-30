@@ -117,6 +117,22 @@ pub struct PositionRow {
     pub expiry: Option<String>,
 }
 
+/// Shares that an account owns since before today. What it buys today is a position
+/// until the next day. What it sells today has left them already.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HoldingRow {
+    pub account: AccountId,
+    pub instrument_token: InstrumentId,
+    pub tradingsymbol: String,
+    pub quantity: i64,
+    #[serde(default, with = "number::shown")]
+    pub ltp: Option<Decimal>,
+    #[serde(default, with = "number::shown")]
+    pub prev_close: Option<Decimal>,
+    /// As for a position.
+    pub ltp_at: Option<DateTime<Utc>>,
+}
+
 /// `data` of the order book. An account without data is under `missing`, which
 /// never means that it has no orders.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,6 +152,19 @@ pub struct AccountOrders {
 pub struct PositionBooks {
     pub accounts: Vec<AccountPositions>,
     pub missing: Vec<MissingAccount>,
+}
+
+/// `data` of the holdings, with `missing` as for the order book.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HoldingBooks {
+    pub accounts: Vec<AccountHoldings>,
+    pub missing: Vec<MissingAccount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AccountHoldings {
+    pub account: AccountId,
+    pub data: Vec<HoldingRow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -232,7 +232,7 @@ fn check_follower(follower: &Follower) -> Result<(), SetupError> {
     let unsupported = follower
         .products
         .iter()
-        .find(|product| !product.is_supported());
+        .find(|product| !product.is_supported() || product.choice() != **product);
     match unsupported {
         Some(product) => Err(SetupError::ProductNotSupported(*product)),
         None => Ok(()),

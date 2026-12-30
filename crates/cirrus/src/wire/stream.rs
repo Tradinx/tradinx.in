@@ -9,6 +9,7 @@ use super::OrderData;
 /// The kind of the snapshot that every account with data has.
 pub const ORDERS: &str = "orders";
 pub const POSITIONS: &str = "positions";
+pub const HOLDINGS: &str = "holdings";
 /// Positions are sent again when their profit or loss moves with the price. The
 /// daily loss stop needs it, nothing else.
 pub const LIVE_PNL: &str = "live_pnl";

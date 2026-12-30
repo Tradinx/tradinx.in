@@ -1,6 +1,6 @@
 //! What the feed, or a read of the order book, brings.
 
-use tradinx_cirrus::{OrderData, PositionRow};
+use tradinx_cirrus::{HoldingRow, OrderData, PositionRow};
 use tradinx_core::AccountId;
 
 use super::super::exits::count_order;
@@ -29,6 +29,13 @@ pub fn take_positions(ctx: &Ctx, account: &AccountId, rows: &[PositionRow]) {
     ctx.known.take_positions(account, rows);
     ctx.quotes.take(rows, ctx.clock.now());
     ctx.shown.take_positions(account, rows, ctx.clock.now());
+}
+
+/// The same for the shares that the account has from before today. `rows` are all.
+pub fn take_holdings(ctx: &Ctx, account: &AccountId, rows: &[HoldingRow]) {
+    ctx.known.take_holdings(account, rows);
+    ctx.quotes.take_holdings(rows, ctx.clock.now());
+    ctx.shown.take_holdings(account, rows, ctx.clock.now());
 }
 
 /// Cirrus does not know the positions of this account now. Call it when the feed

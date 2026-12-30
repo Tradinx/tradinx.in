@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use tokio::sync::OwnedMutexGuard;
-use tradinx_cirrus::{OrderData, PositionRow};
+use tradinx_cirrus::{HoldingRow, OrderData, PositionRow};
 use tradinx_core::{broker_time, AccountId, InstrumentId, PositionKey, Side};
 
 use super::before_exit::{BeforeExit, LONGEST_LAG};
@@ -52,6 +52,8 @@ struct Inner {
     multipliers: BTreeMap<(AccountId, InstrumentId), Decimal>,
     /// What each account holds, as Cirrus told it last.
     positions: BTreeMap<AccountId, Nets>,
+    /// The shares that each account has from before today.
+    holdings: BTreeMap<AccountId, BTreeSet<InstrumentId>>,
     /// Until the account shows what an exit has closed.
     before_exits: BTreeMap<AccountId, BTreeMap<PositionKey, BeforeExit>>,
     /// When the last fill of each order was heard, by our clock.
@@ -164,10 +166,26 @@ impl Known {
         inner.positions.insert(account.clone(), nets);
     }
 
+    pub fn take_holdings(&self, account: &AccountId, rows: &[HoldingRow]) {
+        let own = rows.iter().map(|row| row.instrument_token.clone());
+        let mut inner = self.inner();
+        inner.holdings.insert(account.clone(), own.collect());
+    }
+
+    /// True when the account was told to have it, as a position or since before today.
+    pub fn lists(&self, account: &AccountId, key: &PositionKey) -> bool {
+        let inner = self.inner();
+        let nets = inner.positions.get(account);
+        let holdings = inner.holdings.get(account);
+        let is_held = || holdings.is_some_and(|own| own.contains(&key.instrument));
+        nets.is_some_and(|nets| nets.contains_key(key)) || key.product.is_owned() && is_held()
+    }
+
     /// From now on nobody knows what the account holds.
     pub fn forget_positions(&self, account: &AccountId) {
         let mut inner = self.inner();
         inner.positions.remove(account);
+        inner.holdings.remove(account);
         inner.before_exits.remove(account);
     }
 
@@ -175,6 +193,7 @@ impl Known {
     pub fn forget_all_positions(&self) {
         let mut inner = self.inner();
         inner.positions.clear();
+        inner.holdings.clear();
         inner.before_exits.clear();
     }
 

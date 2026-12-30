@@ -106,6 +106,7 @@ function Lead({ setup }: { setup: SetupDetail }) {
   const { accounts } = useShared()
   const isConnected = setup.feed === 'connected'
   const isOff = setup.state === 'off' || setup.state === 'beingTurnedOff'
+  const isShortGap = setup.feed === 'connecting' && !isOff
   return (
     <section className="lead" aria-label="Lead">
       <small>Lead</small>
@@ -113,7 +114,8 @@ function Lead({ setup }: { setup: SetupDetail }) {
       <p>
         {isConnected && <><Tag tone="ok" text="Live" /> Order feed connected</>}
         {!isConnected && isOff && <><Tag tone="mute" text="Not live" /> Not connected</>}
-        {!isConnected && !isOff && <><Tag tone="bad" text="Not live" /> <span>No connection. Nothing is copied until it is back.</span></>}
+        {isShortGap && <><Tag tone="mute" text="Connecting" /> Back in a moment</>}
+        {!isConnected && !isOff && !isShortGap && <><Tag tone="bad" text="Not live" /> <span>No connection. Nothing is copied until it is back.</span></>}
       </p>
       <dl>
         <Stat label="Net P&L"><Pnl amount={setup.leadPnl} /></Stat>

@@ -2,8 +2,13 @@
 
 use std::collections::HashSet;
 
+use tradinx_core::Product;
+
 use crate::error::CirrusError;
-use crate::wire::{AmendResult, EntryOrder, ExitResult, SliceResult, SliceStatus};
+use crate::wire::{
+    AmendResult, EntryOrder, ExitOrder, ExitResult, OrderSide, ProductCode, SliceResult,
+    SliceStatus,
+};
 
 const NOT_ANSWERED: &str = "Cirrus gave no answer for this order";
 
@@ -53,6 +58,27 @@ pub(crate) fn check_exit(exit: ExitResult) -> Result<ExitResult, CirrusError> {
         return Err(CirrusError::NoAnswer("an exit with no results".into()));
     }
     Ok(exit)
+}
+
+/// The answer to a sale of shares, as an exit of them would have it.
+pub(crate) fn sold(exit: &ExitOrder, results: Vec<SliceResult>) -> ExitResult {
+    ExitResult {
+        account: exit.account.clone(),
+        instrument_token: exit.instrument_token.clone(),
+        product: match exit.product {
+            Product::Mis => ProductCode::Mis,
+            Product::Carryforward => ProductCode::Carryforward,
+            Product::Delivery => ProductCode::Delivery,
+            Product::Mtf => ProductCode::Mtf,
+        },
+        // Nobody can be short in them.
+        net_qty: exit.quantity,
+        working_exit_qty: 0,
+        exit_qty: exit.quantity,
+        side: OrderSide::Sell,
+        protection_errors: Vec::new(),
+        results,
+    }
 }
 
 /// `Ok` only when every part was accepted, a refusal only when none was.

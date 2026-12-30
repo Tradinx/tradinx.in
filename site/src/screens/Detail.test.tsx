@@ -51,6 +51,14 @@ test('without a connection the lead does not look as if it held nothing', async 
   screen.getByRole('heading', { name: 'No live connection to Cirrus' })
 })
 
+test('a short gap in the feed does not look like a failure', async () => {
+  openPage('/setups/main', 'normal', (world) => change(world, { feed: 'connecting' }))
+  const lead = within(await screen.findByRole('region', { name: 'Lead' }))
+  lead.getByText('Connecting')
+  expect(lead.queryByText(/Nothing is copied/)).toBeNull()
+  expect(screen.queryByText('Not copying')).toBeNull()
+})
+
 test('an address without a setup says so', async () => {
   openPage('/setups/nobody')
   await screen.findByRole('heading', { level: 1, name: 'This setup is not there' })

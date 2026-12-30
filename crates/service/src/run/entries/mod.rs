@@ -23,7 +23,9 @@ mod request;
 pub(super) mod save;
 mod send;
 
-pub use feed::{forget_all_positions, forget_positions, take_orders, take_positions};
+pub use feed::{
+    forget_all_positions, forget_positions, take_holdings, take_orders, take_positions,
+};
 pub use follow::{follow_entries, settle_entry};
 pub use matching::{joined, match_entry, EntryProgress, OpenOrder};
 pub use price::{price_entries, saved_price};

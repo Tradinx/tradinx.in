@@ -197,7 +197,7 @@ fn check_allowed(
     if !product.is_supported() {
         return Err(SkipReason::ProductNotSupported);
     }
-    if !follower.products.contains(&product) {
+    if !follower.products.contains(&product.choice()) {
         return Err(SkipReason::ProductOff);
     }
     Ok(())

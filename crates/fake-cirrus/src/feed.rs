@@ -137,6 +137,21 @@ impl FakeCirrus {
         });
     }
 
+    /// The account owns so many shares since before today.
+    pub fn set_holding(&self, account: &str, instrument: &str, units: i64) {
+        self.change(|world| world.set_holding(account, instrument, units));
+    }
+
+    /// The next day: the shares that were bought are holdings now.
+    pub fn deliver(&self) {
+        self.change(|world| world.deliver());
+    }
+
+    /// The shares of an account that are holdings.
+    pub fn holding(&self, account: &str, instrument: &str) -> i64 {
+        self.world().holding(account, instrument)
+    }
+
     /// The positions of an account as Cirrus tells them now.
     pub fn position_rows(&self, account: &str) -> String {
         serde_json::to_string(&self.world().position_rows(account)).expect("JSON")

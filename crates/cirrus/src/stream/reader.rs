@@ -4,7 +4,7 @@ use serde::de::DeserializeOwned;
 use tradinx_core::AccountId;
 
 use super::FeedEvent;
-use crate::wire::{Head, Hello, Missing, OrderUpdate, Rows, ORDERS, POSITIONS};
+use crate::wire::{Head, Hello, Missing, OrderUpdate, Rows, HOLDINGS, ORDERS, POSITIONS};
 
 /// What to do after a message.
 #[derive(Debug, PartialEq)]
@@ -56,6 +56,14 @@ fn rows(name: &'static str, text: &str) -> Result<Option<FeedEvent>, Odd> {
             account,
             rows: parse(name, data.get())?,
         }),
+        // Nothing is decided by them, so odd ones do not end the feed.
+        HOLDINGS => match parse(name, data.get()) {
+            Ok(rows) => Some(FeedEvent::Holdings { account, rows }),
+            Err(Odd { name }) => {
+                tracing::warn!(name, "the holdings of an account cannot be read");
+                None
+            }
+        },
         _ => None,
     })
 }

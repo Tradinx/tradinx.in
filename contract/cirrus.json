@@ -1,5 +1,5 @@
 {
- "date": "2026-12-29",
+ "date": "2026-12-30",
  "error_statuses": {
   "access_denied": 400,
   "account_not_found": 404,
@@ -36,12 +36,24 @@
   "deployment_finished": 409,
   "deployment_limit_reached": 409,
   "deployment_not_found": 404,
+  "desk_changed": 409,
+  "desk_closing": 409,
+  "desk_exists": 409,
+  "desk_locked": 409,
+  "desk_not_flat": 409,
+  "desk_not_found": 404,
+  "desk_outcome_unknown": 504,
+  "desk_refused": 422,
+  "desk_rule_not_found": 404,
+  "desk_setup_not_found": 404,
+  "desk_shift_not_found": 404,
   "endpoint_not_found": 404,
   "exit_already_working": 422,
   "forbidden": 403,
   "go_live_in_progress": 409,
   "gone": 410,
   "gtt_refused": 422,
+  "held_exit_not_found": 404,
   "idempotency_key_required": 400,
   "idempotency_key_reused": 422,
   "instrument_not_found": 404,
@@ -70,6 +82,7 @@
   "listing_pending": 409,
   "live_not_enabled": 403,
   "logo_not_found": 404,
+  "loss_lock_looser": 422,
   "malformed_json": 400,
   "no_saved_version": 409,
   "not_active": 409,
@@ -814,6 +827,18 @@
       "null"
      ]
     },
+    "held_by_leg_id": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "intention_id": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
     "limit": {
      "format": "int32",
      "minimum": 0,
@@ -866,6 +891,13 @@
       {
        "type": "null"
       }
+     ]
+    },
+    "strike": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
      ]
     },
     "trading_limit": {
@@ -948,11 +980,22 @@
     "reference_not_found",
     "listing_not_found",
     "deployment_not_found",
+    "desk_not_found",
     "backtest_not_found",
     "schema_not_found",
     "capability_not_found",
     "order_not_found",
     "request_in_progress",
+    "loss_lock_looser",
+    "desk_shift_not_found",
+    "held_exit_not_found",
+    "desk_setup_not_found",
+    "desk_rule_not_found",
+    "desk_exists",
+    "desk_not_flat",
+    "desk_locked",
+    "desk_changed",
+    "desk_closing",
     "trigger_busy",
     "trigger_fired",
     "broker_held",
@@ -1003,6 +1046,7 @@
     "payload_too_large",
     "invalid_request",
     "alert_entry_not_backtestable",
+    "desk_refused",
     "invalid_document",
     "not_deployable",
     "acknowledgement_required",
@@ -1024,6 +1068,7 @@
     "temporarily_unavailable",
     "rate_limited",
     "broker_refused",
+    "desk_outcome_unknown",
     "broker_outcome_unknown",
     "service_unavailable",
     "bars_rebuild_unavailable",
@@ -1107,6 +1152,215 @@
     "account",
     "instrument_token",
     "product"
+   ],
+   "type": "object"
+  },
+  "HoldingRow": {
+   "additionalProperties": false,
+   "properties": {
+    "account": {
+     "type": "string"
+    },
+    "average_price": {
+     "format": "double",
+     "type": "number"
+    },
+    "broker_tradingsymbol": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "day_pnl": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "day_pnl_percent": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "exchange": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "expiry": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "indices": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "instrument_missing": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "instrument_token": {
+     "type": "string"
+    },
+    "instrument_type": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "invested_amount": {
+     "format": "double",
+     "type": "number"
+    },
+    "isin": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "lot_size": {
+     "format": "int64",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "ltp": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "ltp_at": {
+     "format": "date-time",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "ltp_stale": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "option_type": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "pledged_qty": {
+     "format": "int64",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "pnl": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "pnl_as_of": {
+     "format": "date-time",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "pnl_ltp": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "pnl_marked": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "pnl_percent": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "prev_close": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "product": {
+     "$ref": "#/components/schemas/Product"
+    },
+    "quantity": {
+     "format": "int64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "sector": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "strike": {
+     "format": "double",
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "symbol": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "t1_qty": {
+     "format": "int64",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "tradingsymbol": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account",
+    "instrument_token",
+    "tradingsymbol",
+    "product",
+    "quantity",
+    "average_price",
+    "invested_amount"
    ],
    "type": "object"
   },

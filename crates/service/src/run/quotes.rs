@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
-use tradinx_cirrus::PositionRow;
+use tradinx_cirrus::{HoldingRow, PositionRow};
 use tradinx_core::{broker_time, InstrumentId};
 
 use crate::india;
@@ -62,6 +62,28 @@ struct Inner {
     has_saved: bool,
 }
 
+/// The last price, its time, and the close of the day before.
+type Told = (Option<Decimal>, Option<DateTime<Utc>>, Option<Decimal>);
+
+impl Inner {
+    fn take(&mut self, instrument: &InstrumentId, (ltp, ltp_at, close): Told, now: DateTime<Utc>) {
+        let at = broker_time(ltp_at, now);
+        if let Some(price) = known(ltp) {
+            let last = self.last.get(instrument).copied();
+            let last = Last::after(last, at, price, now);
+            self.last.insert(instrument.clone(), last);
+        }
+        let Some((at, price)) = at.zip(known(close)) else {
+            return;
+        };
+        let close = Close { at, price };
+        let before = self.closes.get(instrument);
+        if before.is_none_or(|before| close.follows(before, now)) {
+            self.closes.insert(instrument.clone(), close);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Quotes(Mutex<Inner>);
 
@@ -74,19 +96,7 @@ impl Quotes {
         let mut inner = self.inner();
         for row in rows {
             let instrument = &row.instrument_token;
-            let at = broker_time(row.ltp_at, now);
-            if let Some(price) = known(row.ltp) {
-                let last = inner.last.get(instrument).copied();
-                let last = Last::after(last, at, price, now);
-                inner.last.insert(instrument.clone(), last);
-            }
-            if let Some((at, price)) = at.zip(known(row.prev_close)) {
-                let close = Close { at, price };
-                let before = inner.closes.get(instrument);
-                if before.is_none_or(|before| close.follows(before, now)) {
-                    inner.closes.insert(instrument.clone(), close);
-                }
-            }
+            inner.take(instrument, (row.ltp, row.ltp_at, row.prev_close), now);
             let last_day = row.expiry.as_deref().map(str::parse::<NaiveDate>);
             if let Some(Ok(last_day)) = last_day {
                 // An account can still list the contract that had this number
@@ -95,6 +105,15 @@ impl Quotes {
                 let known = known.or_insert(last_day);
                 *known = last_day.max(*known);
             }
+        }
+    }
+
+    /// Shares have no last day.
+    pub fn take_holdings(&self, rows: &[HoldingRow], now: DateTime<Utc>) {
+        let mut inner = self.inner();
+        for row in rows {
+            let prices = (row.ltp, row.ltp_at, row.prev_close);
+            inner.take(&row.instrument_token, prices, now);
         }
     }
 

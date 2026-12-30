@@ -24,7 +24,10 @@ TradinX is new software, and trading can lose money. When you copy to real accou
 
 ## What it does not do yet
 
-- Stocks that are held overnight are not copied. Intraday stocks, futures and options are, also those on commodities.
+- Stocks, futures and options are copied, also those on commodities. Stocks that the lead keeps overnight are copied too, when "Carry forward" is chosen for a follower. Shares that the lead had before copying began are not: a sale of them copies nothing.
+- To sell shares from before today, a broker needs the authorisation of the account holder (DDPI, or a TPIN on that day). TradinX cannot give it. Without it the broker refuses the sale in the follower, and TradinX shows that with the reason of the broker.
+- If TradinX does not run for a whole trading day, it does not see the sales of overnight stocks that the lead makes on that day. Close those in the followers yourself.
+- Stocks bought with broker funding (MTF) are not copied.
 - An account with real money gets its copies only while its exchange is open. Paper accounts get them at any hour.
 
 ## Run it

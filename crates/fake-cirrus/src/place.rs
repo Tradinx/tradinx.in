@@ -218,6 +218,23 @@ fn refusal(plan: &Plan<'_>) -> Option<(&'static str, String)> {
     }
 }
 
+/// Nobody can sell more shares than there are, less those that open orders sell.
+fn not_owned(world: &World, terms: &Terms<'_>, plan: &Plan<'_>) -> Option<(&'static str, String)> {
+    if terms.product != Product::Delivery || terms.side != Side::Sell {
+        return None;
+    }
+    let (account, id) = (&plan.account.id, &terms.instrument.id);
+    let open = world.orders.iter().filter(|order| {
+        order.account == *account
+            && order.instrument == *id
+            && order.product == terms.product
+            && order.side == terms.side
+    });
+    let open: i64 = open.map(|order| order.open_units()).sum();
+    let is_enough = world.owned_shares(account, id) - open >= plan.quantity;
+    (!is_enough).then(|| ("broker_rejected", "Insufficient holdings".into()))
+}
+
 fn add_to_book(world: &mut World, terms: &Terms<'_>, plan: &Plan<'_>, price: Decimal) -> usize {
     let index = world.open_order(NewOrder {
         account: &plan.account.id,
@@ -256,7 +273,8 @@ fn unknown(plan: &Plan<'_>) -> Option<Option<OrderState>> {
 /// Sends one slice to the broker, or does not.
 pub fn send_slice(world: &mut World, terms: &Terms<'_>, plan: &Plan<'_>) -> Slice {
     let mut slice = blank(terms, plan);
-    if let Some((reason, message)) = refusal(plan) {
+    let refused = refusal(plan).or_else(|| not_owned(world, terms, plan));
+    if let Some((reason, message)) = refused {
         slice.reason = Some(reason);
         slice.message = Some(message);
         return slice;

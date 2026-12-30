@@ -167,6 +167,7 @@ impl World {
             }
         }
         for (account, (user, _)) in self.accounts.clone() {
+            self.publish_holdings(&account, &user);
             let rows = text(&self.position_rows(&account));
             let holds = self.holds(&account);
             let has_changed = self.is_news(&format!("units of {account}"), &holds);
@@ -179,6 +180,18 @@ impl World {
             self.streams
                 .tell_some(is_meant, || Out::Message(message.clone()));
         }
+    }
+
+    fn publish_holdings(&mut self, account: &str, user: &str) {
+        let rows = text(&self.holding_rows(account));
+        let was_told = self.is_news(&format!("holdings of {account}"), &rows);
+        if !was_told || self.holdings.keys().all(|(owner, _)| owner != account) {
+            return;
+        }
+        let message = message("portfolio", account, Some("holdings"), &rows);
+        let is_meant = |open: &Open| open.user == user;
+        self.streams
+            .tell_some(is_meant, || Out::Message(message.clone()));
     }
 
     /// Tells the positions of an account again, also when they are the same.
@@ -262,7 +275,10 @@ impl World {
         let rows = text(&self.position_rows(id));
         let has_positions = rows != "[]" && account.stale_kind != Some("positions");
         let positions = has_positions.then(|| message("snapshot", id, Some("positions"), &rows));
-        [orders, stale, positions].into_iter().flatten().collect()
+        let rows = text(&self.holding_rows(id));
+        let holdings = (rows != "[]").then(|| message("snapshot", id, Some("holdings"), &rows));
+        let all = [orders, stale, positions, holdings];
+        all.into_iter().flatten().collect()
     }
 
     fn hello(&self, user: &str) -> String {
