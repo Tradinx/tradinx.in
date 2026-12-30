@@ -1,14 +1,15 @@
 //! Sold options that a follower holds without the cover that the lead has: an entry of a
-//! bought option was refused, was left out or filled in part. This is worked out from the
-//! book once a second, so it makes no difference how the entry ended, and a restart
-//! changes nothing. Nothing is exited because of it: only the user can weigh that.
+//! bought option was refused, was left out or filled in part, or the size of the follower
+//! gives too few of them. This is worked out from the book once a second, so it makes no
+//! difference how the entry ended, and a restart changes nothing. Nothing is exited because
+//! of it: only the user can weigh that.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use tradinx_core::{
     contracts_of_sold, is_same_series, uncovered, AccountId, Book, Contracts, InAccount,
-    PositionKey, Setup, Uncovered,
+    PositionKey, Setup, Uncovered, WhyBare,
 };
 
 use super::super::known::has_passed;
@@ -148,7 +149,10 @@ impl UserLoop {
             let mut told = told.iter();
             told.any(|alert| look.is_about(alert, found) != Some(false))
         };
-        let new = look.found.iter().filter(|found| found.is_missed);
+        let new = look
+            .found
+            .iter()
+            .filter(|found| found.why != WhyBare::AsTheLead);
         for found in new.filter(|found| !is_told(found)) {
             let key = &found.sold[0].0;
             let place = (look.setup_id.clone(), look.account.clone(), key.clone());
@@ -206,7 +210,11 @@ struct CoverLook {
 
 impl CoverLook {
     fn alert(&self, key: &PositionKey, found: &Uncovered) -> Alert {
-        cover_missing((&self.setup_id, &self.account), key, &found.sold)
+        cover_missing(
+            (&self.setup_id, &self.account),
+            key,
+            (&found.sold, found.why),
+        )
     }
 
     fn knows(&self, alert: &Alert) -> bool {

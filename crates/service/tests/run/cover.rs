@@ -2,7 +2,7 @@
 
 use tradinx::alerts::AlertKind;
 use tradinx::run::Seen;
-use tradinx_core::{Copy, CopyState, Side, SkipReason};
+use tradinx_core::{Copy, CopyState, Side, Size, SkipReason};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::daily_loss::{turn_off, turn_on_again};
@@ -157,6 +157,34 @@ async fn exit_now_buys_back_the_units_without_cover() {
     house.lead(Side::Buy, 150);
     house.until_held_of("F1", INSTRUMENT, 0).await;
     assert_eq!(house.position("F1"), 0);
+}
+
+/// The lead buys the cover in one order and sells in two. Each is one lot for F1, so only
+/// the lead is covered.
+#[tokio::test]
+async fn sold_units_without_cover_because_of_the_size_are_told() {
+    let house = with_calls("cover_rounded").await;
+    house
+        .change_setup(|setup| setup.followers[0].size = Size::FixedLots(1))
+        .await;
+    let mut service = house.start().await;
+    in_charge(&service).await;
+    house.turn_on(&service, "S1").await;
+    house.lead_of("L1", OTHER, Side::Buy, 150);
+    house.until_held_of("F1", OTHER, 75).await;
+    house.lead(Side::Sell, 75);
+    house.until_held_of("F1", INSTRUMENT, -75).await;
+    house.pass_with_looks(3).await;
+    assert_eq!(house.alerts().await, []);
+
+    house.lead(Side::Sell, 75);
+
+    house.until_held_of("F1", INSTRUMENT, -150).await;
+    house.pass_with_looks(3).await;
+    let told = house.until_alert(AlertKind::CoverMissing).await.alert;
+    assert_eq!(told.units, Some(75));
+    assert!(told.text.contains("the size"), "{}", told.text);
+    assert_eq!(service.told(), [AlertKind::CoverMissing]);
 }
 
 /// A lead that sells without cover is copied as it trades.

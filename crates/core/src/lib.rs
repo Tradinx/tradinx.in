@@ -73,4 +73,4 @@ pub use setup::{validate, Follower, FollowerState, Halt, Setup, SetupError, Setu
 pub use step::{on_lead_order, Step};
 pub use still_held::StillHeld;
 pub use types::{AccountId, InstrumentId, OrderState, PositionKey, Product, Segment, Side};
-pub use uncovered::{contracts_of_sold, uncovered, InAccount, Uncovered};
+pub use uncovered::{contracts_of_sold, uncovered, InAccount, Uncovered, WhyBare};
