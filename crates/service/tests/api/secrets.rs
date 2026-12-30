@@ -5,6 +5,7 @@ use tradinx::alerts::{Alert, AlertKind};
 use tradinx_core::{CopyState, InstrumentId, Product, Side};
 use tradinx_fake_cirrus::Behaviour;
 
+use crate::acts::ask;
 use crate::house::{account, setup, House, INSTRUMENT, OTHER};
 use crate::site::{input, put, started};
 use crate::world::USER;
@@ -77,6 +78,11 @@ async fn no_answer_holds_a_token_or_a_full_account_number() {
     let (lead, follower) = (site.account(LEAD).await, site.account(FOLLOWER).await);
     let later = site.account(LATER).await;
     let leave = || Some(json!({ "leaveOpen": true }));
+    // So that the numbers do not fit.
+    house.lead_of(FOLLOWER, INSTRUMENT, Side::Sell, 75);
+    house.looked_at().await;
+    let of_follower = format!("/v1/setups/S2/followers/{follower}");
+    let (stop, exit) = (format!("{of_follower}/stop"), format!("{of_follower}/exit"));
     let s1 = site.setup("S1").await["version"].clone();
     let s2 = site.setup("S2").await["version"].clone();
     let change = |follower: &str, version: &Value| {
@@ -84,6 +90,9 @@ async fn no_answer_holds_a_token_or_a_full_account_number() {
         wanted["version"] = version.clone();
         Some(wanted)
     };
+    let misfit = ask(&house, &site, &exit, json!({})).await;
+    assert_eq!(misfit.reason(), "doesNotFit");
+    answers.push(misfit);
     for (method, path, body, status) in [
         (
             "POST",
@@ -97,6 +106,7 @@ async fn no_answer_holds_a_token_or_a_full_account_number() {
         // It has another version now.
         ("PUT", "/v1/setups/S2", change(&follower, &s2), 409),
         ("POST", "/v1/setups/S2/on", None, 409),
+        ("POST", &stop, None, 409),
         ("POST", "/v1/setups/S2/off", None, 409),
         ("POST", "/v1/disconnect", None, 409),
         ("POST", "/v1/setups/S2/off", leave(), 200),

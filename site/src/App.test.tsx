@@ -1,6 +1,7 @@
 import { act, screen, waitFor } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 import { goBack, openPage, press } from './testing/page.tsx'
+import { ACCOUNTS_MS } from './pace.ts'
 import { hidePage } from './testing/world.ts'
 
 test('home leads to the login with Cirrus and says what TradinX does', async () => {
@@ -74,12 +75,12 @@ test('a hidden page asks nothing, in none of its parts', async () => {
   const { world } = openPage('/setups/main')
   await screen.findByRole('heading', { level: 1, name: 'Index options' })
   const seen = world.requests.length
-  await act(() => vi.advanceTimersByTimeAsync(60_000))
+  await act(() => vi.advanceTimersByTimeAsync(ACCOUNTS_MS + 1000))
   const paths = new Set(world.requests.slice(seen).map((row) => row.path))
   expect(paths).toEqual(new Set(['/accounts', '/alerts', '/me', '/setups/main']))
   act(() => hidePage(true))
   const before = world.requests.length
-  await act(() => vi.advanceTimersByTimeAsync(120_000))
+  await act(() => vi.advanceTimersByTimeAsync(2 * ACCOUNTS_MS))
   expect(world.requests.length).toBe(before)
 })
 

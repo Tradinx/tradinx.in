@@ -64,11 +64,6 @@ impl Look {
         let written = format!("{:?}", saved.as_written());
         self.numbers.opaque("version", &written)
     }
-
-    /// A text of the service for the site.
-    pub fn text(&self, text: &str) -> String {
-        self.numbers.hide(text)
-    }
 }
 
 /// The names of all that these places hold.

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { Copy, Follower } from './api/types.ts'
-import { copyTag, copyWhy, followerTag, isMissed, setupTag, sizeText } from './words.ts'
+import { copyTag, copyWhy, doneText, followerTag, isMissed, setupTag, sizeText, withDoubt } from './words.ts'
 
 const copy = { state: 'skipped', reason: 'maxLots', text: null } as Copy
 
@@ -52,4 +52,16 @@ test('a start that is under way is shown as such', () => {
 test('sizes', () => {
   expect(sizeText({ multiplier: '0.50' })).toBe('0.5x the lead')
   expect(sizeText({ fixedLots: 1 })).toBe('1 lot each time')
+})
+
+test('what the service can say has words of its own', () => {
+  for (const reason of ['coverMissed', 'leadPositionUnclear']) expect(copyWhy({ ...copy, reason })).not.toBe('No reason was given')
+  expect(doneText('closedElsewhere')).toMatch(/nothing else to do/)
+  expect(doneText('heldFewer')).toMatch(/not counted any more/)
+  expect(followerTag({ state: 'leaving', leftOut: null }, 'on', false).text).toBe('Exiting, then stops')
+})
+
+test('units in doubt are named only when there are some', () => {
+  expect(withDoubt('Done.', 0)).toBe('Done.')
+  expect(withDoubt('Done.', 75)).toMatch(/^Done\. .* 75 more/)
 })

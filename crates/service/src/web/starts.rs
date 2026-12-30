@@ -45,6 +45,15 @@ impl Starts {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// By setup. Whoever shows a setup takes them before its state is read: a start that
+    /// ends in between would look like one that nobody has asked for.
+    pub fn all_of(&self, user: &str) -> BTreeMap<String, Start> {
+        let rows = self.rows();
+        let own = rows.rows.iter().filter(|((owner, _), _)| owner == user);
+        own.map(|((_, setup_id), (_, start))| (setup_id.clone(), start.clone()))
+            .collect()
+    }
+
     pub fn of(&self, user: &str, setup_id: &str) -> Option<Start> {
         let rows = self.rows();
         let row = rows.rows.get(&key(user, setup_id));

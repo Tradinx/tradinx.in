@@ -19,7 +19,13 @@ export const holdsCopied = (units: OpenUnits[]): Result =>
 
 /** What the made-up service does by itself a little later. */
 export type Later = (afterMs: number, change: (state: State) => Partial<State>) => void
-export type Context = { state: State; later: Later; settings: Settings }
+export type Context = {
+  state: State
+  later: Later
+  settings: Settings
+  /** Null when the numbers fit, or when the user has seen that they do not. */
+  misfit: (numbersSeen: string | null) => Result | null
+}
 
 export type Settings = {
   /** How long turning on and an exit take. */
@@ -32,6 +38,8 @@ export type Settings = {
   alertError: 'doesNotFit' | 'changed' | null
   /** What the account holds then. */
   holds: number
+  /** Units that an earlier exit may have closed. */
+  inDoubt: number
   /** Turning off finds an entry order that has left already. */
   entryMayFill: boolean
   exitMayBeOut: boolean
@@ -44,7 +52,7 @@ export class World {
   readonly now: () => number
   /** Every request that has arrived, for tests. */
   requests: Request[] = []
-  settings: Settings = { workMs: 1500, fillMs: 1200, startError: null, alertError: null, holds: 60, entryMayFill: false, exitMayBeOut: false }
+  settings: Settings = { workMs: 1500, fillMs: 1200, startError: null, alertError: null, holds: 60, inDoubt: 0, entryMayFill: false, exitMayBeOut: false }
   #state: State
   #dues: { at: number; change: (state: State) => Partial<State> }[] = []
 
@@ -109,7 +117,7 @@ export class World {
     const { method, path, origin } = request
     if (method !== 'GET' && origin !== this.site) return refuse(403, 'wrongOrigin', 'This came from another website.')
     if (!this.#state.isLoggedIn) return refuse(401, 'notLoggedIn', 'Log in first.')
-    const context: Context = { state: this.#state, later: this.#later, settings: this.settings }
+    const context: Context = { state: this.#state, later: this.#later, settings: this.settings, misfit: this.#misfit }
     const [, area = '', id = '', act = '', account = '', accountAct = ''] = path.split('/').map(decodeURIComponent)
     const route = `${method} ${[area, id && '*', act, account && '*', accountAct].filter(Boolean).join('/')}`
     const answers: Record<string, () => Result> = {
@@ -142,12 +150,12 @@ export class World {
     const refusal = this.#refuseAlert(id, body)
     if (refusal) return refusal
     this.#later(this.settings.workMs, (state) => ({ alerts: state.alerts.filter((row) => row.id !== id) }))
-    return { answer: answer(202, {}) }
+    return { answer: answer(202, { inDoubt: this.settings.inDoubt }) }
   }
 
   #doneAlert(id: string, body: unknown): Result {
     return this.#refuseAlert(id, body)
-      ?? { answer: answer(200, {}), change: { alerts: this.#state.alerts.filter((row) => row.id !== id) } }
+      ?? { answer: answer(200, { inDoubt: 0 }), change: { alerts: this.#state.alerts.filter((row) => row.id !== id) } }
   }
 
   /** Null when the user has seen what is true now. */
@@ -162,11 +170,13 @@ export class World {
       return { answer: answer(409, { error }), change: { alerts: this.#state.alerts.map((row) => (row.id === id ? next : row)) } }
     }
     if (seen !== alert.seen) return refuse(409, 'changed', 'This alert has changed. Read it again.', { alert })
-    if (this.settings.alertError === 'doesNotFit' && numbersSeen !== `holds ${this.settings.holds}`) {
-      const units = [openUnits('upstox', { id: 'NFO:45003', name: 'BANKNIFTY 29 Dec 59500 CE', lot: 30 }, 2)]
-      return refuse(409, 'doesNotFit', `The account holds ${this.settings.holds} units, but without these units it should hold 30.`, { units, numbers: `holds ${this.settings.holds}` })
-    }
-    return null
+    return this.#misfit(numbersSeen)
+  }
+
+  #misfit = (numbersSeen: string | null): Result | null => {
+    if (this.settings.alertError !== 'doesNotFit' || numbersSeen === `holds ${this.settings.holds}`) return null
+    const units = [openUnits('upstox', { id: 'NFO:45003', name: 'BANKNIFTY 29 Dec 59500 CE', lot: 30 }, 2)]
+    return refuse(409, 'doesNotFit', `The account holds ${this.settings.holds} units, but without these units it should hold 30.`, { units, numbers: `holds ${this.settings.holds}` })
   }
 
   #disconnect(body: unknown): Result {

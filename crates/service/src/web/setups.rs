@@ -1,6 +1,6 @@
 //! Setups: shown, made, changed and deleted.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -10,7 +10,7 @@ use axum::Extension;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::Serialize;
-use tradinx_core::{AccountId, Setup};
+use tradinx_core::{AccountId, Setup, SetupState};
 
 use super::body::{leave_open, object, whole, Body};
 use super::copies::{newest_of_today, CopyView};
@@ -18,6 +18,7 @@ use super::errors::{json, ApiError};
 use super::guard::User;
 use super::look::{labels_of, refused, Look};
 use super::setup_input::SetupInput;
+use super::starts::Start;
 use super::views::{money, open_units, unreadable, OpenUnits, SetupView, Whole};
 use super::{apart, ok, Answer, Shared};
 use crate::control::rows;
@@ -34,11 +35,21 @@ const ID_LETTERS: usize = 20;
 struct Read {
     setup: Setup,
     left: LeftPlaces,
+    /// Of one that is off.
+    start: Option<Start>,
 }
 
-async fn read(shared: &Shared, user: &str, setup: Setup) -> Result<Read, StoreError> {
+/// `starts` are from before the setup was read.
+async fn read(
+    shared: &Shared,
+    user: &str,
+    setup: Setup,
+    starts: &BTreeMap<String, Start>,
+) -> Result<Read, StoreError> {
     let left = left_places(&shared.desk.store, user, &setup.id).await?;
-    Ok(Read { setup, left })
+    let start = starts.get(&setup.id).cloned();
+    let start = start.filter(|_| setup.state == SetupState::Off);
+    Ok(Read { setup, left, start })
 }
 
 impl Read {
@@ -49,7 +60,7 @@ impl Read {
             setup: &self.setup,
             left: &self.left,
             is_not_off: desk.runner.is_not_off(&look.user, id),
-            start: shared.starts.of(&look.user, id),
+            start: self.start.clone(),
             prices_at: prices_at(look, self.places().chain(&of_lead)),
         };
         let accounts = look.now.accounts.as_deref();
@@ -66,10 +77,11 @@ impl Read {
 
 pub async fn list(State(shared): State<Shared>, Extension(User(user)): Extension<User>) -> Answer {
     let look = Look::at(&shared, &user).await?;
+    let starts = shared.starts.all_of(&user);
     let found = shared.desk.store.found_setups(&user).await?;
     let mut all = Vec::new();
     for setup in found.rows {
-        all.push(read(&shared, &user, setup).await?);
+        all.push(read(&shared, &user, setup, &starts).await?);
     }
     let labels = labels_of(&shared, &user, all.iter().flat_map(Read::places)).await;
     let readable = all.iter().map(|row| row.view(&shared, &look, &labels));
@@ -79,10 +91,12 @@ pub async fn list(State(shared): State<Shared>, Extension(User(user)): Extension
 }
 
 /// The setup as it is now, for the answer to a change.
-async fn shown(shared: &Shared, user: &str, id: &str, status: StatusCode) -> Answer {
+pub async fn shown(shared: &Shared, user: &str, id: &str, status: StatusCode) -> Answer {
     let look = Look::at(shared, user).await?;
+    let starts = shared.starts.all_of(user);
     let setup = shared.desk.store.setup(user, id).await?;
-    let row = read(shared, user, setup.ok_or_else(ApiError::not_found)?).await?;
+    let setup = setup.ok_or_else(ApiError::not_found)?;
+    let row = read(shared, user, setup, &starts).await?;
     let labels = labels_of(shared, user, row.places()).await;
     Ok(json(status, &row.view(shared, &look, &labels)))
 }
@@ -119,6 +133,7 @@ pub async fn detail(
     Path(id): Path<String>,
 ) -> Answer {
     let look = Look::at(&shared, &user).await?;
+    let starts = shared.starts.all_of(&user);
     let found = shared.desk.store.found_setups(&user).await?;
     let Found {
         rows,
@@ -126,7 +141,7 @@ pub async fn detail(
     } = found;
     let copies = newest_of_today(&shared, &look, &id).await?;
     if let Some(setup) = rows.into_iter().find(|setup| setup.id == id) {
-        let row = read(&shared, &user, setup).await?;
+        let row = read(&shared, &user, setup, &starts).await?;
         let of_lead = held_by(&look, &row.setup.lead);
         let places = row.places().chain(of_lead.iter().flatten());
         let labels = labels_of(&shared, &user, places).await;

@@ -7,6 +7,7 @@
 //! Account numbers, and IDs that hold one, never leave as they are (`numbers`).
 
 mod accounts;
+mod alert_acts;
 mod alerts;
 mod body;
 mod copies;
@@ -16,12 +17,16 @@ mod guard;
 mod labels;
 mod look;
 mod me;
+mod misfit;
 mod numbers;
+mod refusals;
 mod remembered;
 mod setup_input;
 mod setups;
 mod starts;
+mod states;
 mod views;
+mod wording;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -146,8 +151,32 @@ fn table() -> Vec<(&'static str, &'static str, MethodRouter<Shared>)> {
         ("DELETE", "/v1/setups/{id}", delete(setups::remove)),
         ("POST", "/v1/setups/{id}/on", post(starts::on)),
         ("POST", "/v1/setups/{id}/off", post(starts::off)),
+        ("POST", "/v1/setups/{id}/pause", post(states::pause)),
+        ("POST", "/v1/setups/{id}/resume", post(states::resume)),
+        (
+            "POST",
+            "/v1/setups/{id}/followers/{account}/pause",
+            post(states::pause_follower),
+        ),
+        (
+            "POST",
+            "/v1/setups/{id}/followers/{account}/resume",
+            post(states::resume_follower),
+        ),
+        (
+            "POST",
+            "/v1/setups/{id}/followers/{account}/stop",
+            post(states::stop_follower),
+        ),
+        (
+            "POST",
+            "/v1/setups/{id}/followers/{account}/exit",
+            post(states::exit_follower),
+        ),
         ("GET", "/v1/copies", get(copies::list)),
         ("GET", "/v1/alerts", get(alerts::list)),
+        ("POST", "/v1/alerts/{id}/exit", post(alert_acts::exit)),
+        ("POST", "/v1/alerts/{id}/done", post(alert_acts::done)),
         ("POST", "/v1/disconnect", post(disconnect::disconnect)),
     ]
 }

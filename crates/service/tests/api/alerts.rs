@@ -7,7 +7,7 @@ use crate::house::{account, House};
 use crate::site::{off, Site};
 use crate::world::USER;
 
-fn of(kind: AlertKind, name: Option<&str>, text: &str) -> Alert {
+pub fn of(kind: AlertKind, name: Option<&str>, text: &str) -> Alert {
     Alert {
         kind,
         setup_id: name.map(|_| "S1".to_string()),

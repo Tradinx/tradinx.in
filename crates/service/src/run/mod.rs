@@ -39,7 +39,7 @@ pub(crate) use paper::is_paper;
 pub use runner::{Health, Runner, RunnerParts};
 pub(crate) use shown::Now;
 pub use special::{DayKind, MarketCalendar, MarketDay};
-pub(crate) use user::Place;
+pub(crate) use user::{can_be_done, can_be_there, offers_exit, Place};
 pub use user::{
     AllAsked, Applied, ChangeError, DeleteError, Deleted, Done, DoneError, ExitAsked, ExitNowError,
     InDoubt, NotReady, Resumed, Says, Seen, StateError, TakeLeadError, TakenOver, TurnOnError,

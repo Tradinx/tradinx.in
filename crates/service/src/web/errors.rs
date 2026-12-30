@@ -4,10 +4,21 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
+use super::alerts::AlertView;
 use super::look::KnownUnits;
 use super::views::OpenUnits;
 use crate::control::wire::{Reason, Refusal};
 use crate::store::StoreError;
+
+/// What the user must look at before asking again.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IsNow {
+    /// Which numbers do not fit. Sent back, it says that the user has seen these.
+    Numbers(String),
+    /// The alert as it is now.
+    Alert(AlertView),
+}
 
 /// Why, for the page in `reason` and for a person in `text`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -20,22 +31,39 @@ pub struct ApiError {
     /// Copied units that nobody would exit any more.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub units: Option<Vec<OpenUnits>>,
+    #[serde(flatten)]
+    pub now: Option<Box<IsNow>>,
     #[serde(skip)]
     pub status: StatusCode,
     /// In seconds.
     #[serde(skip)]
-    retry_after: Option<i64>,
+    pub retry_after: Option<i64>,
 }
 
 impl ApiError {
-    fn new(status: StatusCode, reason: &'static str, text: impl Into<String>) -> ApiError {
+    pub fn new(status: StatusCode, reason: &'static str, text: impl Into<String>) -> ApiError {
         ApiError {
             reason,
             text: text.into(),
             field: None,
             units: None,
+            now: None,
             status,
             retry_after: None,
+        }
+    }
+
+    pub const DOES_NOT_FIT: &'static str = "doesNotFit";
+
+    /// The account holds something else than the setups count.
+    pub fn does_not_fit(text: String) -> ApiError {
+        ApiError::new(StatusCode::CONFLICT, ApiError::DOES_NOT_FIT, text)
+    }
+
+    pub fn with(self, now: Option<IsNow>) -> ApiError {
+        ApiError {
+            now: now.map(Box::new),
+            ..self
         }
     }
 

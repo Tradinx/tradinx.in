@@ -20,7 +20,12 @@ fn header<'a>(answer: &'a Answer, name: &str) -> Option<&'a str> {
 fn every_route() -> Vec<(&'static str, String)> {
     let all = routes().into_iter();
     let all: Vec<_> = all
-        .map(|(method, path)| (method, path.replace("{id}", "S1")))
+        .map(|(method, path)| {
+            (
+                method,
+                path.replace("{id}", "S1").replace("{account}", "F1"),
+            )
+        })
         .collect();
     assert!(all.len() >= 12);
     all

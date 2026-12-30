@@ -3,5 +3,5 @@
 export const ALWAYS_MS = 5000
 /** For the page of a setup that is on. */
 export const LIVE_MS = 2000
-/** Names and logins change seldom. A page that comes back into view asks at once anyway. */
-export const ACCOUNTS_MS = 30_000
+/** Each time TradinX has to ask Cirrus. Names and logins change seldom, and a page that comes back into view asks at once anyway. */
+export const ACCOUNTS_MS = 300_000

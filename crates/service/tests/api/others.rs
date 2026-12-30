@@ -40,6 +40,11 @@ async fn one_user_never_sees_or_changes_what_another_has() {
     let other = site.of(&house, OTHER_USER).await;
     let (lead, follower) = (other.account("L7").await, other.account("F7").await);
 
+    raise(&house).await;
+    let alerts = site.get("/v1/alerts").await.done();
+    let alert = alerts[0]["id"].as_str().unwrap().to_string();
+    let f1 = site.account("F1").await;
+
     let with_id = routes()
         .into_iter()
         .filter(|(_, path)| path.contains("{id}"));
@@ -56,10 +61,15 @@ async fn one_user_never_sees_or_changes_what_another_has() {
             _ => Some(json!({ "leaveOpen": true })),
         };
         let ask = |id: &str| {
-            let (other, path, body) = (other.clone(), path.replace("{id}", id), body.clone());
+            let path = path.replace("{id}", id).replace("{account}", &f1);
+            let (other, body) = (other.clone(), body.clone());
             async move { other.ask(method, &path, body).await }
         };
-        let (of_another, of_nobody) = (ask("S1").await, ask("S9").await);
+        let own = match path.contains("alerts") {
+            true => &alert,
+            false => "S1",
+        };
+        let (of_another, of_nobody) = (ask(own).await, ask("S9").await);
         assert_eq!(of_another.status, 404, "{method} {path}: {of_another:?}");
         assert_eq!(of_another.reason(), "notFound");
         assert_eq!(of_another.text, of_nobody.text, "{method} {path}");
@@ -67,7 +77,14 @@ async fn one_user_never_sees_or_changes_what_another_has() {
     // Not even a mistake in the body tells the two apart.
     let empty = other.ask("PUT", "/v1/setups/S1", Some(json!({}))).await;
     assert_eq!(empty.status, 404);
-    raise(&house).await;
+    // An account that follows is there only in its own setup.
+    let mine = input("Mine", &lead, &[&follower]);
+    let mine = other.ask("POST", "/v1/setups", Some(mine)).await.done();
+    let path = format!("/v1/setups/{}/followers", mine["id"].as_str().unwrap());
+    let answer = other.ask("POST", &format!("{path}/{f1}/stop"), None).await;
+    assert_eq!(answer.status, 404);
+    let own = format!("/v1/setups/{}", mine["id"].as_str().unwrap());
+    assert_eq!(other.ask("DELETE", &own, None).await.status, 200);
     for list in ["/v1/setups", "/v1/alerts"] {
         assert_eq!(other.get(list).await.done(), json!([]), "{list}");
     }

@@ -43,6 +43,8 @@ impl FakeAccount {
 #[derive(Clone, Debug)]
 pub struct FakeInstrument {
     pub id: String,
+    /// What Cirrus calls it when it is asked for by its ID. None for the ID.
+    pub symbol: Option<String>,
     pub lot_size: i64,
     pub tick_size: Decimal,
     /// Larger orders are split into slices of at most this many units.
@@ -70,6 +72,7 @@ impl FakeInstrument {
     pub fn new(id: &str, lot_size: i64, last_price: Decimal) -> Self {
         FakeInstrument {
             id: id.into(),
+            symbol: None,
             lot_size,
             tick_size: Decimal::new(5, 2),
             freeze_qty: None,

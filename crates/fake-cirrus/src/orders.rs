@@ -97,7 +97,7 @@ pub fn instrument(world: &World, id: &str) -> Result<Reply, Reply> {
     })?;
     Ok(success(Instrument {
         instrument_token: &found.id,
-        tradingsymbol: &found.id,
+        tradingsymbol: found.symbol.as_ref().unwrap_or(&found.id),
         exchange: &found.exchange,
         instrument: found.kind.as_deref(),
         underlying_symbol: found.underlying_symbol.as_deref(),

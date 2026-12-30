@@ -78,7 +78,7 @@ const setFollower = (id: string, edit: Partial<Follower>) => (setup: SetupDetail
 export function onSetup(context: Context, id: string, act: string, body: unknown, account?: string): Result {
   const setup = context.state.setups.find((row) => row.id === id)
   if (!setup) return refuse(404, 'notFound', 'There is no such setup.')
-  if (account !== undefined) return onFollower(context, id, act, account)
+  if (account !== undefined) return onFollower(context, setup, act, account, body)
   switch (act) {
     case 'on': return turnOn(context, setup, body)
     case 'off': {
@@ -107,14 +107,22 @@ function turnOn(context: Context, setup: SetupDetail, body: unknown): Result {
   return { answer: answer(202, {}), change: change(context.state, setup.id, (row) => ({ ...row, start: { state: 'underWay' } })) }
 }
 
-function onFollower(context: Context, id: string, act: string, account: string): Result {
+function onFollower(context: Context, setup: SetupDetail, act: string, account: string, body: unknown): Result {
+  const { id } = setup
+  const own = { ...setup, followers: setup.followers.filter((row) => row.account === account) }
+  const isHeld = holdsAny(own) && !leavesOpen(body)
   switch (act) {
     case 'pause': return changed(context, id, setFollower(account, { state: 'paused' }))
-    case 'resume': return changed(context, id, setFollower(account, { state: 'on' }))
-    case 'stop': return changed(context, id, setFollower(account, { state: 'stopped' }))
-    case 'exit':
+    case 'resume':
+      if (isHeld && own.followers[0]?.state === 'stopped') return holdsCopied(openOf(own))
+      return changed(context, id, setFollower(account, { state: 'on' }))
+    case 'stop': return isHeld ? holdsCopied(openOf(own)) : changed(context, id, setFollower(account, { state: 'stopped' }))
+    case 'exit': {
+      const refusal = context.misfit((body as { numbersSeen: string | null }).numbersSeen)
+      if (refusal) return refusal
       context.later(context.settings.workMs, (state) => change(state, id, setFollower(account, { open: [], state: 'stopped' })))
-      return { answer: answer(202, {}) }
+      return { ...changed(context, id, setFollower(account, { state: 'leaving' })), answer: answer(202, { inDoubt: 0, isWaiting: false }) }
+    }
     default: return refuse(404, 'notFound', 'There is no such thing.')
   }
 }

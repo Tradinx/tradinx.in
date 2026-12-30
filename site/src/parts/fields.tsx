@@ -47,6 +47,7 @@ export function LimitFields<T extends Limits>({ value, onChange }: FieldsProps<T
         <NumberField key={name} label={label} unit={unit} value={value[name]} error={errors[name]}
           onChange={(text) => onChange({ ...value, [name]: text })} />
       ))}
+      <p className="limits-note">The price may always move by at least one price step, however small this limit is.</p>
     </div>
   )
 }

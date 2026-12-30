@@ -46,6 +46,11 @@ impl Known {
         label.map_or(&instrument.0, |label| &label.name)
     }
 
+    pub fn all(&self) -> impl Iterator<Item = (&InstrumentId, &str)> {
+        let all = self.0.iter();
+        all.map(|(instrument, label)| (instrument, label.name.as_str()))
+    }
+
     pub fn lot_size(&self, instrument: &InstrumentId) -> Option<i64> {
         self.0.get(instrument)?.lot_size
     }

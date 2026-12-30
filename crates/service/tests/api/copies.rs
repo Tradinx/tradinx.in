@@ -124,7 +124,7 @@ async fn copies_are_found_by_account_and_state() {
     });
     house.lead(Side::Buy, 75);
     let is_over =
-        || async { house.open_copies().await.is_empty() && house.copies("F2").await.len() == 1 };
+        || async { house.copies("F2").await.len() == 1 && house.open_copies().await.is_empty() };
     house.pass_until("nothing was copied", is_over).await;
     let site = open(&house, &service).await;
     let (f1, f2) = (site.account("F1").await, site.account("F2").await);

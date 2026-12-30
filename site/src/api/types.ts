@@ -40,7 +40,8 @@ export type OpenUnits = {
   isSold: boolean
 }
 
-export type FollowerState = 'on' | 'paused' | 'lossStop' | 'stopped'
+/** `leaving`: everything of it is being exited, and then it stops. */
+export type FollowerState = 'on' | 'paused' | 'lossStop' | 'stopped' | 'leaving'
 export type Follower = FollowerInput & {
   state: FollowerState
   /** Why it gets no entries, whatever its state is. */
@@ -111,7 +112,8 @@ export type SetupDetail = Setup & {
   copies: Copy[]
 }
 
-export type AlertAct = 'exit' | 'done' | 'brokerLogin' | 'cirrusLogin'
+/** `stillThere`: the units are not gone after all, so nothing changes. */
+export type AlertAct = 'exit' | 'done' | 'stillThere' | 'brokerLogin' | 'cirrusLogin'
 export type Alert = {
   id: string
   /** Which version of the alert the user has read. */
@@ -131,3 +133,5 @@ export type Me = { email: string | null; paperOnly: boolean; isCopying: boolean;
 /** `leftOpen` is null when it is not known. */
 export type TurnedOff = { leftOpen: OpenUnits[] | null; exitMayBeOut: boolean; entryMayFill: boolean }
 export type Deleted = { lossNotKept: string[] }
+/** Of a button of an alert and of "Exit all". `inDoubt` are units that an earlier exit may have closed. An alert names them. */
+export type ActDone = { inDoubt: number }

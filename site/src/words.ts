@@ -28,6 +28,7 @@ const FOLLOWER_TAGS: Record<FollowerState, TagWords> = {
   paused: { tone: 'warn', text: 'Paused' },
   lossStop: { tone: 'warn', text: 'Paused until tomorrow' },
   stopped: { tone: 'mute', text: 'Stopped' },
+  leaving: { tone: 'warn', text: 'Exiting, then stops' },
 }
 
 const COPY_TAGS: Record<CopyState, TagWords> = {
@@ -77,6 +78,8 @@ const SKIP_REASONS: Record<string, string> = {
   dailyLoss: 'The daily loss stop was hit',
   belowOneLot: 'Less than one lot',
   dayUnreadable: 'Nobody knows what this account has lost today',
+  leadPositionUnclear: 'The lead does not hold what its orders say. An alert asks you about it',
+  coverMissed: 'The bought option that limits the loss of this sold one was not copied here',
   alreadyFlat: 'Nothing to exit, no copied position here',
   positionTurned: 'The account holds the other side, and not from copying',
   turnedOnAgain: 'The setup was turned on again meanwhile',
@@ -113,6 +116,15 @@ const DONE_TEXTS: Record<string, string> = {
   unknownResult: `${CHECK_FIRST} TradinX stops looking for the order and will not exit these units.`,
   exitNeeded: `${CHECK_FIRST} TradinX counts these units as gone and will not exit them.`,
   lateFillNotExited: `${CHECK_FIRST} TradinX counts these units as gone and will not exit them.`,
+  leftBehind: `${CHECK_FIRST} TradinX does not know these units any more and will not exit them.`,
+  heldFewer: `${CHECK_FIRST} The missing units are not counted any more, and TradinX will not exit them.`,
+  closedElsewhere: 'TradinX does not count these units any more. If you closed them yourself, there is nothing else to do.',
+  exitedTooMuch: `${CHECK_FIRST} If the alert says that units still count as held, they count as gone after this.`,
   positionChanged: 'Compare the followers with the lead first. TradinX then goes on from what the lead holds now.',
 }
+export const STILL_THERE_TEXT = `${CHECK_FIRST} The units go on counting as copied, and are exited with the lead.`
 export const doneText = (kind: string): string => lookUp(DONE_TEXTS, kind) ?? CHECK_FIRST
+
+/** Nobody knows what became of them, and an exit for them could close units of the user. */
+export const withDoubt = (text: string, inDoubt: number): string =>
+  inDoubt === 0 ? text : `${text} An earlier exit may have closed ${inDoubt} more. Look at the alerts for them.`

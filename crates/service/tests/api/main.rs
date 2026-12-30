@@ -1,5 +1,6 @@
 //! The API of the site against the whole service. They need Docker.
 
+mod acts;
 mod alerts;
 #[allow(dead_code)]
 #[path = "../login/browser.rs"]
@@ -20,6 +21,7 @@ mod setups;
 mod shown;
 mod site;
 mod starts;
+mod states;
 mod unreadable;
 #[allow(dead_code)]
 #[path = "../login/world.rs"]

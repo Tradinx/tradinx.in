@@ -387,6 +387,6 @@ impl UserLoop {
 }
 
 /// The alerts about units that a book has and that nothing closes.
-fn offers_exit(kind: AlertKind) -> bool {
+pub(crate) fn offers_exit(kind: AlertKind) -> bool {
     matches!(kind, AlertKind::ExitNeeded | AlertKind::LateFillNotExited)
 }

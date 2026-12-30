@@ -179,6 +179,20 @@ pub struct Finish {
     pub answer: oneshot::Sender<Result<Done, DoneError>>,
 }
 
+/// True for an alert that the user can end now. `PositionChanged` is one that
+/// `Runner::take_lead_position` ends.
+pub(crate) fn can_be_done(row: &SavedAlert) -> bool {
+    match asks(row, &Says::Gone) {
+        Err(DoneError::AsksForTheLead) => row.alert.lead_holds.is_some(),
+        asked => asked.is_ok(),
+    }
+}
+
+/// True when the user can also say that the units are still there after all.
+pub(crate) fn can_be_there(row: &SavedAlert) -> bool {
+    row.parts.iter().any(|part| part.uncounted > 0) && asks(row, &Says::StillThere).is_ok()
+}
+
 /// Those that wait for positions.
 pub(super) enum Asked {
     Done(Finish),
