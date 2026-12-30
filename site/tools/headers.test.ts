@@ -21,7 +21,8 @@ test('a build that cannot allow the API fails', () => {
   expect(() => allowApi('/*\n  X: y\n', 'https://api.example')).toThrow()
 })
 
-test('only files with a hash in their name are kept for long', () => {
-  expect(headersOf(file, '/assets/index-1.js')['Cache-Control']).toContain('immutable')
-  expect(headersOf(file, '/index.html')['Cache-Control']).toBeUndefined()
+test('nothing is kept without asking, because the host sends the same header with a 404', () => {
+  for (const path of ['/assets/site/index-1.js', '/assets/index-1.js', '/index.html']) {
+    expect(headersOf(file, path)['Cache-Control']).toBeUndefined()
+  }
 })

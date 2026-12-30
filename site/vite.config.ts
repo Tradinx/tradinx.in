@@ -6,6 +6,8 @@ import { publicFiles } from './tools/front.ts'
 import { allowApi } from './tools/headers.ts'
 import { legalOf } from './tools/legal.ts'
 
+/** Not `assets` itself: browsers can have kept a 404 from there for a year. */
+const FILES = 'assets/site'
 const FONT_LICENCE = 'node_modules/@fontsource-variable/onest/LICENSE'
 
 async function frontPage(define: Record<string, string>): Promise<string> {
@@ -24,7 +26,7 @@ const finish = (apiUrl: string, siteUrl: string, define: Record<string, string>)
   async closeBundle() {
     const headers = 'dist/_headers'
     await writeFile(headers, allowApi(await readFile(headers, 'utf8'), apiUrl))
-    await copyFile(FONT_LICENCE, 'dist/assets/onest-licence.txt')
+    await copyFile(FONT_LICENCE, `dist/${FILES}/onest-licence.txt`)
     if (siteUrl === '') return
     const files = publicFiles(await readFile('dist/index.html', 'utf8'), await frontPage(define), siteUrl)
     for (const [name, text] of Object.entries(files)) await writeFile(`dist/${name}`, text)
@@ -47,7 +49,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [finish(apiUrl, env.VITE_SITE_URL ?? '', define), ...(apiUrl === '' && mode !== 'test' ? [madeUp] : [])],
     define,
-    build: { assetsInlineLimit: 0, modulePreload: { polyfill: false } },
+    build: { assetsDir: FILES, assetsInlineLimit: 0, modulePreload: { polyfill: false } },
     test: {
       environment: 'jsdom',
       setupFiles: ['src/testing/setup.ts'],
