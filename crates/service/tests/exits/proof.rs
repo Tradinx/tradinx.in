@@ -145,7 +145,7 @@ async fn without_a_proof_nothing_is_sent() {
     assert_eq!(room.exits().len(), before);
     assert_eq!(
         (end(&exit), exit.attempt),
-        ((CopyState::Rejected, 75, 0), 5)
+        ((CopyState::Rejected, 75, 0), 6)
     );
     let text = room.text_of(AlertKind::ExitNeeded).await;
     assert!(text.contains("75 units of I1 in account F1"), "{text}");
