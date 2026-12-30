@@ -2,7 +2,7 @@
 
 TradinX copies trades between one person's own broker accounts, using a broker's public API.
 
-It is in early development. Do not use it with real money yet.
+TradinX is new software. When you copy to real accounts, begin with one lot and one follower, and look at the first orders yourself in your broker's app.
 
 ## Run it
 

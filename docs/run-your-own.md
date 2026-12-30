@@ -4,7 +4,7 @@ This guide brings TradinX onto your own computer and copies your first trade bet
 
 You type commands into a terminal. On a Mac that is the program Terminal, and on Linux it has the same or a similar name. On Windows, use the Ubuntu terminal of WSL. Type or paste one command at a time and press Enter. Wait until it is done before you type the next one.
 
-TradinX is in early development. Do not use it with real money yet.
+TradinX is new software. When you copy to real accounts, begin with one lot and one follower, and look at the first orders yourself in your broker's app.
 
 ## 1. What you need
 
