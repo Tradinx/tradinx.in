@@ -238,7 +238,10 @@ async fn a_contract_is_not_over_while_orders_can_be_missing() {
         })
         .await;
 
-    assert_eq!(house.book().await.unwrap().lead_net, []);
+    // The sale can be counted before the contract is over. Then a row of 0 units stays
+    // until the book is tidied.
+    let nets = house.book().await.unwrap().lead_net;
+    assert!(nets.iter().all(|(_, net)| *net == 0), "{nets:?}");
     let sold = house.entries("F1").await;
     let sold = sold.iter().filter(|copy| copy.side == Side::Sell);
     assert_eq!(sold.count(), 0);
