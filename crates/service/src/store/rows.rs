@@ -128,6 +128,9 @@ pub(super) struct CopyRow {
     pub version: u64,
     pub position: u32,
     pub write: ObjectId,
+    /// When a fill of it was counted last, by our clock. None before the first one.
+    #[serde(default)]
+    pub filled_at: Option<BsonDateTime>,
     pub copy: Copy,
 }
 
@@ -144,6 +147,7 @@ impl CopyRow {
             version: place.0,
             position: place.1,
             write,
+            filled_at: None,
             copy: copy.clone(),
         }
     }

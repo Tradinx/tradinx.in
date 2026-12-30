@@ -82,7 +82,7 @@ const SKIP_REASONS: Record<string, string> = {
   marketClosed: 'The market was closed, as far as TradinX knows',
   noPrice: 'The price of the lead is not known',
   priceMoved: 'The price moved further than your limit',
-  holdsOtherSide: 'The account held the other side',
+  holdsOtherSide: 'The account showed units on the other side',
   maxLots: 'Too many lots would be open',
   dailyLoss: 'The daily loss stop was hit',
   belowOneLot: 'Less than one lot',
@@ -129,7 +129,7 @@ const DONE_TEXTS: Record<string, string> = {
   heldFewer: `${CHECK_FIRST} The missing units are not counted any more, and TradinX will not exit them.`,
   closedElsewhere: 'TradinX does not count these units any more. If you closed them yourself, there is nothing else to do.',
   exitedTooMuch: `${CHECK_FIRST} If the alert says that units still count as held, they count as gone after this.`,
-  entryLeftOut: 'Nothing is sent. As long as the account holds these units, no entry on the other side is copied to it.',
+  entryLeftOut: 'Nothing is sent. As long as the account shows these units, no entry on the other side is copied to it.',
   positionChanged: 'Compare the followers with the lead first. TradinX then goes on from what the lead holds now.',
 }
 export const STILL_THERE_TEXT = `${CHECK_FIRST} The units go on counting as copied, and are exited with the lead.`

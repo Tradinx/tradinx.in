@@ -3,9 +3,12 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
+use futures_util::future::join;
 use tradinx_cirrus::{CirrusError, ExitOrder};
 use tradinx_core::{Copy, ExitTry};
 
+use super::super::before_exit::LONGEST_LAG;
 use super::super::calendar::is_open;
 use super::super::entries::count::book_of;
 use super::super::hours::{Market, Purpose};
@@ -73,7 +76,10 @@ impl Request<'_> {
                 Err(error) => return Ok(self.refused(without_login(error))),
             };
             market = market_by_now(ctx, &copy.key.instrument, market).await;
-            let is_dropped = self.is_dropped().await?;
+            // Nothing may come between the last look and the request, not even the clock.
+            let now = ctx.clock.now();
+            let (is_dropped, is_all_shown) = join(self.is_dropped(), self.is_all_shown(now)).await;
+            let is_dropped = is_dropped?;
             ctx.store.check_lease(&ctx.lease).await?;
             if is_dropped {
                 return Ok(self.refused(Refusal::not_certain()));
@@ -86,8 +92,10 @@ impl Request<'_> {
                 return Ok(Asked::refused(Refusal::not_certain()));
             }
             let _sending = ctx.gate.send().ok_or(StoreError::LeaseLost)?;
-            let now = ctx.clock.now();
-            ctx.known.exit_leaves(&copy.follower, &copy.key, now);
+            if !self.is_repeat && copy.tries.len() == 1 {
+                let place = (&copy.follower, &copy.key);
+                ctx.known.exit_leaves(place, is_all_shown, now);
+            }
             let result = ctx.cirrus.exit(&token, &key, &order).await;
             if !matches!(result, Err(CirrusError::Unauthorized)) {
                 return Ok(asked(copy, result, self.is_repeat));
@@ -113,6 +121,18 @@ impl Request<'_> {
         let setup = ctx.setup(&copy.setup_id);
         let (setup, book) = tokio::try_join!(setup, book_of(ctx, copy))?;
         Ok(why_dropped(copy, setup.as_ref()).is_some() || !is_exiting(&book, copy))
+    }
+
+    /// Whether the account had the time to show every fill of our own. It is only for the
+    /// entries after this exit, so an error does not hold the exit back.
+    async fn is_all_shown(&self, now: DateTime<Utc>) -> bool {
+        let (ctx, copy) = (self.ctx, self.copy);
+        let since = now - LONGEST_LAG;
+        let found = ctx.store.may_have_filled(&ctx.user, copy, since).await;
+        if let Err(error) = &found {
+            tracing::warn!(copy = copy.id, %error, "nobody knows what filled before this exit");
+        }
+        found == Ok(false)
     }
 
     /// Why it does not leave now. Nothing is waited for here.

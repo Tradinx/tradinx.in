@@ -92,7 +92,7 @@ impl Work for SaveDone<'_> {
         // First, so that the rules do not go on from what it says.
         store.close_as_read(by, self.change.seen, session).await?;
         store
-            .replace_copies(user, self.change.exits, write, session)
+            .replace_copies(user, self.change.exits, (write, now), session)
             .await?;
         let mut told = Vec::new();
         for (book, is_off) in &self.books {

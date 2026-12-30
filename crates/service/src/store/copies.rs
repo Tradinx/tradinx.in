@@ -1,6 +1,6 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use mongodb::bson::oid::ObjectId;
-use mongodb::bson::{doc, serialize_to_bson, Bson, Document};
+use mongodb::bson::{doc, serialize_to_bson, Bson, DateTime as BsonDateTime, Document};
 use mongodb::ClientSession;
 use serde::Serialize;
 use tradinx_core::{AccountId, Book, Copy, CopyKind, CopyState, Halt, PositionKey, Setup};
@@ -204,6 +204,36 @@ impl Store {
         Ok(self.found_sorted(filter).await?.rows)
     }
 
+    /// True when orders of ours may have changed the position of this exit since then: a
+    /// fill was counted, or another order is on its way, has no known end or can still
+    /// show up.
+    pub async fn may_have_filled(
+        &self,
+        user: &str,
+        exit: &Copy,
+        since: DateTime<Utc>,
+    ) -> Result<bool, StoreError> {
+        let on_its_way = [CopyState::Sent, CopyState::Unknown];
+        let is_other = doc! { "$ne": &exit.id };
+        let any = [
+            doc! { "filled_at": { "$gte": bson_date(since) } },
+            doc! { "copy.id": is_other, "state": { "$in": to_bson(&on_its_way)? } },
+        ];
+        let any = [&any[..], &with_old_orders(since)].concat();
+        // No order is open for longer than a day.
+        let of_today = bson_date(since - TimeDelta::days(1));
+        let filter = doc! {
+            "user": user,
+            "copy.follower": &exit.follower.0,
+            "copy.key": to_bson(&exit.key)?,
+            "created_at": { "$gte": of_today },
+            "$or": any,
+        };
+        let copies = self.copies();
+        let found = limited(async { copies.count_documents(filter).limit(1).await });
+        Ok(found.await? > 0)
+    }
+
     /// The other exits of today for the position of this one whose units are in
     /// no book: those that found units gone, those of an earlier book, and those that
     /// the user has said are done.
@@ -272,18 +302,20 @@ impl Store {
         &self,
         user: &str,
         changes: &[(Copy, Copy)],
-        write: ObjectId,
+        (write, now): (ObjectId, DateTime<Utc>),
         session: &mut ClientSession,
     ) -> Result<Vec<u64>, Failure> {
         let mut versions = Vec::new();
         for (before, after) in changes {
             let row = self.copy_row(user, &before.id, session).await?;
             let row = row.filter(|row| row.copy == *before);
-            versions.push(row.ok_or(StoreError::Conflict)?.version);
+            let row = row.ok_or(StoreError::Conflict)?;
+            versions.push(row.version);
             let change = doc! { "$set": {
                 "state": to_bson(&after.state)?,
                 "copy": to_bson(after)?,
                 "write": write,
+                "filled_at": filled_at(&row, after, now),
             } };
             let copies = self.copies();
             let update = copies.update_one(by_id(user, &after.id), change);
@@ -435,6 +467,7 @@ impl Work for SaveCopy<'_> {
             "state": &self.new_state,
             "copy": &self.new_copy,
             "write": self.write,
+            "filled_at": filled_at(&row, self.change.after, now),
         } };
         let copies = store.copies();
         let update = copies.update_one(by_id(self.user, &self.change.after.id), change);
@@ -446,7 +479,7 @@ impl Work for SaveCopy<'_> {
         }
         // They are compared with what was read, so nothing is marked before.
         let others = store
-            .replace_copies(self.user, self.change.others, self.write, session)
+            .replace_copies(self.user, self.change.others, (self.write, now), session)
             .await?;
         self.write_off(store, session).await?;
         if let Some(exit) = self.change.exit {
@@ -610,6 +643,13 @@ fn with_old_orders(now: DateTime<Utc>) -> [Document; 3] {
         doc! { "created_at": today, "copy.never_placed": { "$gt": 0 } },
         doc! { "copy.still_open.open_units": { "$gt": 0 } },
     ]
+}
+
+fn filled_at(row: &CopyRow, after: &Copy, now: DateTime<Utc>) -> Option<BsonDateTime> {
+    match after.filled_units > row.copy.filled_units {
+        true => Some(bson_date(now)),
+        false => row.filled_at,
+    }
 }
 
 fn is_open() -> Result<Document, StoreError> {

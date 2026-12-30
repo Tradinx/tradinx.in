@@ -412,3 +412,50 @@ async fn exits_that_are_written_off_are_found_without_reading_old_copies() {
     let read = look.get_i32("docsExamined").unwrap();
     assert!(read <= 1 + copies.len() as i32, "{read} read: {plan}");
 }
+
+/// Whether the account can show all fills of our own when the last copy, an exit, leaves.
+#[tokio::test]
+async fn a_fill_that_was_counted_just_now_is_found() {
+    let (db, lease, book, copies) = with_copies("may_have_filled").await;
+    let (store, minute) = (&db.store, TimeDelta::seconds(60));
+    let exit = Copy {
+        id: "X1".into(),
+        ..copies[0].clone()
+    };
+    let may_have = || async {
+        let since = db.clock.now() - minute;
+        store.may_have_filled(USER, &exit, since).await.unwrap()
+    };
+    // Those that wait have placed nothing.
+    assert!(!may_have().await);
+    let on_its_way = sent(&copies[0]);
+    let saved = store.save_copy(&lease, USER, &copies[0], &on_its_way, None);
+    saved.await.unwrap();
+    assert!(may_have().await);
+    let after = filled(&copies[0], 10);
+    let changed = counted(&book, &copies[0], 10);
+    let saved = store.save_copy(&lease, USER, &on_its_way, &after, Some(&changed));
+    saved.await.unwrap();
+    assert!(may_have().await);
+    // A change without a fill is none.
+    db.clock.advance(5);
+    let told = Copy {
+        message: Some("late".into()),
+        ..after.clone()
+    };
+    let saved = store.save_copy(&lease, USER, &after, &told, None);
+    saved.await.unwrap();
+    db.clock.advance(55);
+    assert!(may_have().await);
+
+    db.clock.advance(1);
+
+    assert!(!may_have().await);
+    let other = Copy {
+        follower: account("G"),
+        ..exit.clone()
+    };
+    let since = db.clock.now() - TimeDelta::days(1);
+    assert_eq!(store.may_have_filled(USER, &exit, since).await, Ok(true));
+    assert_eq!(store.may_have_filled(USER, &other, since).await, Ok(false));
+}
