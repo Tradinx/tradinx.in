@@ -1,0 +1,118 @@
+/** All words for the states, reasons and kinds of the API. */
+
+import type { Copy, CopyState, Follower, FollowerState, Product, Segment, SetupState, Size, Start } from './api/types.ts'
+import { add } from './decimal.ts'
+import { lotsText } from './format.ts'
+
+export type Tone = 'ok' | 'warn' | 'bad' | 'mute'
+export type TagWords = { tone: Tone; text: string }
+
+export const NOT_KNOWN = 'Not known'
+
+/** A newer API may send a name that this site does not know yet. */
+const lookUp = <T>(table: Record<string, T>, name: string | null): T | undefined =>
+  name !== null && Object.hasOwn(table, name) ? table[name] : undefined
+
+const UNKNOWN_TAG: TagWords = { tone: 'bad', text: NOT_KNOWN }
+
+const SETUP_TAGS: Record<SetupState, TagWords> = {
+  on: { tone: 'ok', text: 'On' },
+  paused: { tone: 'warn', text: 'Paused' },
+  off: { tone: 'mute', text: 'Off' },
+  beingTurnedOff: { tone: 'warn', text: 'Being turned off' },
+  unreadable: { tone: 'bad', text: 'Cannot be read' },
+}
+
+const FOLLOWER_TAGS: Record<FollowerState, TagWords> = {
+  on: { tone: 'ok', text: 'Copying' },
+  paused: { tone: 'warn', text: 'Paused' },
+  lossStop: { tone: 'warn', text: 'Paused until tomorrow' },
+  stopped: { tone: 'mute', text: 'Stopped' },
+}
+
+const COPY_TAGS: Record<CopyState, TagWords> = {
+  copied: { tone: 'ok', text: 'Copied' },
+  skipped: { tone: 'warn', text: 'Skipped' },
+  rejected: { tone: 'bad', text: 'Rejected' },
+  partlyCopied: { tone: 'warn', text: 'Partly copied' },
+  waiting: { tone: 'mute', text: 'Waiting' },
+  notKnown: UNKNOWN_TAG,
+}
+export const COPY_STATES = Object.keys(COPY_TAGS) as CopyState[]
+export const isCopyState = (text: string | null): text is CopyState => text !== null && Object.hasOwn(COPY_TAGS, text)
+
+export function setupTag(state: SetupState, start: Start): TagWords {
+  if (start?.state === 'underWay') return { tone: 'warn', text: 'Turning on' }
+  return lookUp(SETUP_TAGS, state) ?? UNKNOWN_TAG
+}
+
+const NOT_COPYING: TagWords = { tone: 'warn', text: 'Not copying' }
+
+/** `needsLogin`: not even exits are copied there. */
+export function followerTag(follower: Pick<Follower, 'state' | 'leftOut'>, setup: SetupState, needsLogin: boolean): TagWords {
+  const own = lookUp(FOLLOWER_TAGS, follower.state) ?? UNKNOWN_TAG
+  const isRunning = (setup === 'on' || setup === 'paused') && follower.state !== 'stopped'
+  if (isRunning && (needsLogin || (setup === 'on' && follower.state === 'on' && follower.leftOut !== null))) return NOT_COPYING
+  if (setup === 'on') return own
+  if (setup === 'paused') return follower.state === 'on' ? FOLLOWER_TAGS.paused : own
+  return setupTag(setup, null)
+}
+
+export const copyTag = (state: CopyState): TagWords => lookUp(COPY_TAGS, state) ?? UNKNOWN_TAG
+
+const SKIP_REASONS: Record<string, string> = {
+  setupPaused: 'The setup was paused or off',
+  followerPaused: 'This account was paused',
+  followerStopped: 'This account was stopped',
+  loginNeeded: 'The account was not logged in at its broker',
+  segmentOff: 'You chose not to copy this kind of trade',
+  productOff: 'You chose not to copy this order type',
+  productNotSupported: 'This order type cannot be copied',
+  tooLate: 'Later than your limit',
+  marketClosed: 'The market was closed, as far as TradinX knows',
+  noPrice: 'The price of the lead is not known',
+  priceMoved: 'The price moved further than your limit',
+  holdsOtherSide: 'The account still held the other side',
+  maxLots: 'Too many lots would be open',
+  dailyLoss: 'The daily loss stop was hit',
+  belowOneLot: 'Less than one lot',
+  dayUnreadable: 'Nobody knows what this account has lost today',
+  alreadyFlat: 'Nothing to exit, no copied position here',
+  positionTurned: 'The account holds the other side, and not from copying',
+  turnedOnAgain: 'The setup was turned on again meanwhile',
+  closedBefore: 'The units were closed before',
+  onlyPaper: 'Only paper accounts get copies here',
+}
+/** What an entry ran into after a part of it had filled. */
+const PARTLY_REASONS: Record<string, string> = { priceMoved: 'Price moved before the rest filled' }
+/** Skips by which nothing was missed. */
+const NOTHING_TO_DO = new Set(['alreadyFlat', 'closedBefore'])
+
+export function copyWhy({ state, reason, text }: Pick<Copy, 'state' | 'reason' | 'text'>): string {
+  const partly = state === 'partlyCopied' ? lookUp(PARTLY_REASONS, reason) : undefined
+  const known = partly ?? lookUp(SKIP_REASONS, reason) ?? text
+  if (known) return known
+  if (state === 'notKnown') return 'Nobody answered what became of this order'
+  return reason !== null || state === 'skipped' || state === 'rejected' ? 'No reason was given' : ''
+}
+
+export const isMissed = ({ state, reason }: Pick<Copy, 'state' | 'reason'>): boolean =>
+  (state === 'skipped' || state === 'rejected') && !(reason !== null && NOTHING_TO_DO.has(reason))
+
+export const SEGMENTS: [Segment, string][] = [['options', 'Options'], ['futures', 'Futures'], ['stocks', 'Intraday stocks']]
+export const PRODUCTS: [Product, string][] = [['intraday', 'Intraday'], ['carryForward', 'Carry forward']]
+
+export const sizeText = (size: Size): string =>
+  'fixedLots' in size ? `${lotsText(size.fixedLots)} each time` : `${add(size.multiplier, '0')}x the lead`
+
+export const sideText = (side: Copy['side']): string => (side === 'buy' ? 'Buy' : 'Sell')
+
+const CHECK_FIRST = 'Do this only after you checked the position in your broker’s app.'
+/** What "Mark as done" changes, by the kind of the alert. */
+const DONE_TEXTS: Record<string, string> = {
+  unknownResult: `${CHECK_FIRST} TradinX stops looking for the order and will not exit these units.`,
+  exitNeeded: `${CHECK_FIRST} TradinX counts these units as gone and will not exit them.`,
+  lateFillNotExited: `${CHECK_FIRST} TradinX counts these units as gone and will not exit them.`,
+  positionChanged: 'Compare the followers with the lead first. TradinX then goes on from what the lead holds now.',
+}
+export const doneText = (kind: string): string => lookUp(DONE_TEXTS, kind) ?? CHECK_FIRST
