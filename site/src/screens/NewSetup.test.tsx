@@ -2,7 +2,7 @@ import { act, screen, waitFor } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
 import { expect, test } from 'vitest'
 import { emptyDraft, START_SIZE, STARTING_LIMITS, startingRules } from '../draft.ts'
-import { writeDraft } from '../stored.ts'
+import { readDraft, writeDraft } from '../stored.ts'
 import { goBack, openPage, press } from '../testing/page.tsx'
 import { asked } from '../testing/world.ts'
 
@@ -147,4 +147,36 @@ test('an account that is gone does not hold up a draft that was kept', async () 
   await press(user, 'Continue')
   await screen.findByRole('heading', { name: 'Which accounts should copy it?' })
   expect(await isDisabled('Continue')).toBe(false)
+})
+
+test('when the answer to a new setup is lost, the page finds it and does not make a second one', async () => {
+  const { world, user } = openPage('/new-setup')
+  await toSizes(user)
+  for (const _ of [1, 2]) await press(user, 'Continue')
+  const handle = world.handle.bind(world)
+  world.handle = async (request) => {
+    const reply = await handle(request)
+    if (request.method === 'POST') throw new TypeError('Failed to fetch')
+    return reply
+  }
+  await press(user, 'Turn on copying')
+  await screen.findByText('The setup is saved, but it is not turned on.')
+  expect(window.location.pathname).toBe('/setups/s3')
+  expect(asked(world, 'POST')).toEqual(['POST /setups'])
+  expect(readDraft().lead).toBeNull()
+})
+
+test('when a new setup did not arrive, nothing is lost and it can be tried again', async () => {
+  const { world, user } = openPage('/new-setup')
+  await toSizes(user)
+  for (const _ of [1, 2]) await press(user, 'Continue')
+  const handle = world.handle.bind(world)
+  world.handle = async (request) => {
+    if (request.method === 'POST') throw new TypeError('Failed to fetch')
+    return handle(request)
+  }
+  await press(user, 'Turn on copying')
+  await screen.findByText(/TradinX did not answer. It may have been done all the same/)
+  expect((await screen.findByRole<HTMLButtonElement>('button', { name: 'Turn on copying' })).disabled).toBe(false)
+  expect(readDraft().lead).toBe('kotak')
 })

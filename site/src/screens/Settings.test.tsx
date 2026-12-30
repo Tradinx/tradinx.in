@@ -1,4 +1,5 @@
 import { screen, waitFor } from '@testing-library/react'
+import type { UserEvent } from '@testing-library/user-event'
 import { expect, test } from 'vitest'
 import { dialog, openPage, press } from '../testing/page.tsx'
 import { asked } from '../testing/world.ts'
@@ -40,6 +41,7 @@ test('what_is_open_is_asked_first_and_named, before disconnecting', async () => 
   const question = await dialog('Disconnect from Cirrus?')
   await waitFor(() => expect(question.getAllByRole('listitem')).toHaveLength(11))
   await user.click(question.getByRole('button', { name: 'Disconnect' }))
+  await press(user, 'I have read this')
   await screen.findByRole('heading', { name: 'Trade in one account. Copy it to the rest.' })
   screen.getByText(/TradinX is disconnected from Cirrus/)
   expect(world.requests.filter((row) => row.path === '/disconnect').map((row) => row.body)).toEqual([{ leaveOpen: false }, { leaveOpen: true }])
@@ -56,4 +58,53 @@ test('log out leads home', async () => {
   await press(user, 'Log out')
   await screen.findByRole('heading', { name: 'Trade in one account. Copy it to the rest.' })
   expect(asked(world, 'POST')).toEqual(['POST /auth/logout'])
+})
+
+const disconnect = async (user: UserEvent) => {
+  await press(user, 'Disconnect from Cirrus')
+  const question = await dialog('Disconnect from Cirrus?')
+  await waitFor(() => expect(question.getAllByRole('listitem').length).toBeGreaterThan(0))
+  await user.click(question.getByRole('button', { name: 'Disconnect' }))
+  return question
+}
+
+test('what stays open after disconnecting is said before anything else, although the login is gone', async () => {
+  const { world, user } = openPage('/settings')
+  world.settings = { ...world.settings, entryMayFill: true, exitMayBeOut: true }
+  await disconnect(user)
+  await screen.findByRole('heading', { level: 1, name: 'TradinX is disconnected from Cirrus' })
+  expect(screen.getAllByRole('listitem')).toHaveLength(11)
+  screen.getByText(/2 lots/, { selector: 'li:first-child b' })
+  screen.getByText(/An entry order has already left and can still fill/)
+  screen.getByText(/An exit has already left and can still fill/)
+  expect(screen.queryByText('You are not logged in')).toBeNull()
+  const asked = world.requests.length
+  await new Promise((done) => setTimeout(done, 100))
+  expect(world.requests).toHaveLength(asked)
+  await press(user, 'I have read this')
+  await screen.findByText(/TradinX is disconnected from Cirrus. Nothing is copied/)
+})
+
+test('when disconnecting is refused half way, it says so and reads the setups again', async () => {
+  const { world, user } = openPage('/settings')
+  const handle = world.handle.bind(world)
+  world.handle = async (request) => {
+    if (request.path !== '/disconnect') return handle(request)
+    world.set({ setups: world.state.setups.map((row) => ({ ...row, state: 'off' })) })
+    const units = [{ ...world.state.setups[0]!.followers[0]!.open![0]!, units: 650, lots: '10' }]
+    return { status: 409, body: { error: { reason: 'holdsCopied', text: 'Copied units are still open.', units } } }
+  }
+  const before = () => asked(world, 'GET').filter((row) => row === 'GET /setups').length
+  const seen = before()
+  const question = await disconnect(user)
+  await question.findByText('10 lots')
+  question.getByText('Some setups may be off already.')
+  await waitFor(() => expect(before()).toBeGreaterThan(seen))
+})
+
+test('log out everywhere leads home', async () => {
+  const { world, user } = openPage('/settings')
+  await press(user, 'Log out everywhere')
+  await screen.findByRole('heading', { name: 'Trade in one account. Copy it to the rest.' })
+  expect(asked(world, 'POST')).toEqual(['POST /logout-everywhere'])
 })

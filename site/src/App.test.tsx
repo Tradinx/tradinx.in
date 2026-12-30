@@ -1,7 +1,8 @@
 import { act, screen, waitFor } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 import { goBack, openPage, press } from './testing/page.tsx'
-import { ACCOUNTS_MS } from './pace.ts'
+import type { World } from '../fake/world.ts'
+import { ACCOUNTS_MS, ALWAYS_MS } from './pace.ts'
 import { hidePage } from './testing/world.ts'
 
 test('home leads to the login with Cirrus and says what TradinX does', async () => {
@@ -23,6 +24,9 @@ test('a_401_leads_to_the_login_and_back', async () => {
   const link = await screen.findByRole('link', { name: 'Login with Cirrus' })
   expect(link.getAttribute('href')).toBe(`/auth/start?next=${encodeURIComponent('/setups/main?x=1')}`)
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  // Cirrus can have ended it, and then nobody exits what is open.
+  screen.getByText(/Then all setups are off, exits included/)
+  expect(screen.queryByText(/do not need/)).toBeNull()
 })
 
 test('a session that ends while the page is open leads to the login too', async () => {
@@ -88,4 +92,35 @@ test.each(['__proto__', 'constructor', 'other'])('an ending that is none says no
   openPage(`/?login=${ending}`)
   screen.getByRole('heading', { level: 1 })
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+const withoutAccounts = (world: World) => {
+  const handle = world.handle.bind(world)
+  world.handle = async (request) => (request.path === '/accounts'
+    ? { status: 503, body: { error: { reason: 'notReady', text: 'Not ready.' } } } : handle(request))
+  return () => { world.handle = handle }
+}
+
+test('without the names of the accounts nothing is exited or stopped, and they are asked for again soon', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  let back = () => {}
+  openPage('/setups/main', 'normal', (world) => { back = withoutAccounts(world) })
+  await screen.findByText('The names of your accounts are not known now.')
+  const buttons = screen.getAllByRole<HTMLButtonElement>('button', { name: /^(Exit all|Stop)/ })
+  expect(buttons).toHaveLength(8)
+  expect(buttons.every((row) => row.disabled)).toBe(true)
+  expect(screen.getAllByRole('heading', { level: 3 })[0]?.textContent).toBe('Account (name not known now)')
+  back()
+  await act(() => vi.advanceTimersByTimeAsync(ALWAYS_MS + 1000))
+  expect((await screen.findByRole<HTMLButtonElement>('button', { name: 'Exit all in Dhan 1190' })).disabled).toBe(false)
+  expect(screen.queryByText('The names of your accounts are not known now.')).toBeNull()
+})
+
+test('the long ID of an account that is not listed is never on the page', async () => {
+  const id = 'BgrDXHirQ7m2k9LpVw3nTzRf5sYc8uJa1eGdKb6xMhN'
+  openPage('/setups/main', 'normal', (world) => world.set({
+    setups: world.state.setups.map((row) => ({ ...row, followers: row.followers.map((one, i) => (i === 0 ? { ...one, account: id } : one)) })),
+  }))
+  await screen.findByRole('heading', { level: 3, name: 'Account not listed, BgrDXH' })
+  expect(document.body.textContent).not.toContain(id)
 })

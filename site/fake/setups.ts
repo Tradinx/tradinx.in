@@ -3,13 +3,13 @@
 import type { ApiError, Follower, FollowerInput, OpenUnits, Setup, SetupDetail, SetupChange, SetupInput } from '../src/api/types.ts'
 import { follower } from './data.ts'
 import type { State } from './scenes.ts'
-import { answer, type Context, holdsCopied, refuse, type Result } from './world.ts'
+import { answer, type Context, holdsCopied, refuse, type Result, turnedOff } from './world.ts'
 
 const openOf = (setup: Setup): OpenUnits[] => setup.followers.flatMap((row) => row.open ?? [])
 const isKnown = (setup: Setup): boolean => setup.followers.every((row) => row.open !== null)
 const holdsAny = (setup: Setup): boolean => !isKnown(setup) || openOf(setup).length > 0
 
-export function setupAnswer({ leadPnl: _pnl, leadOpen: _open, feed: _feed, copies: _copies, ...setup }: SetupDetail): Setup {
+export function setupAnswer({ leadPnl: _pnl, leadOpen: _open, copies: _copies, ...setup }: SetupDetail): Setup {
   return setup
 }
 
@@ -35,7 +35,7 @@ const newFollower = (input: FollowerInput): Follower => ({ ...follower(input.acc
 
 const newSetup = (id: string, input: SetupInput): SetupDetail => ({
   id, name: input.name, state: 'off', lead: input.lead, followers: input.followers.map(newFollower), start: null, notLoggedIn: [], version: '1',
-  leadPnl: null, leadOpen: null, feed: 'away', pricesAt: null, copies: [],
+  leadPnl: null, leadOpen: null, feed: 'away', pricesAt: null, lossNotKept: [], copies: [],
 })
 
 export function saveSetup({ state }: Context, id: string | null, body: unknown): Result {
@@ -84,8 +84,8 @@ export function onSetup(context: Context, id: string, act: string, body: unknown
     case 'off': {
       const open = openOf(setup)
       if (holdsAny(setup) && !leavesOpen(body)) return holdsCopied(open)
-      const result = changed(context, id, (row) => ({ ...row, state: 'off', start: null, feed: 'away' }))
-      return { ...result, answer: answer(200, { leftOpen: isKnown(setup) ? open : null, exitMayBeOut: context.settings.exitMayBeOut, entryMayFill: context.settings.entryMayFill }) }
+      const result = changed(context, id, (row) => ({ ...row, state: 'off', start: null, feed: 'away', lossNotKept: [] }))
+      return { ...result, answer: answer(200, turnedOff(isKnown(setup) ? open : null, context.settings)) }
     }
     case 'pause': return changed(context, id, (row) => ({ ...row, state: 'paused' }))
     case 'resume': return changed(context, id, (row) => ({ ...row, state: 'on' }))

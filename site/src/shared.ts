@@ -21,10 +21,14 @@ export function useShared(): Shared {
 
 export type AccountName = { name: string; tail: string }
 
+/** Enough of a long ID to tell two accounts apart. */
+const SHOWN_OF_ID = 6
+
 /** An account that is not in the list still gets a name that tells it apart. */
 export function nameOf(accounts: Account[] | null, id: string): AccountName {
-  const account = accounts?.find((row) => row.id === id)
-  return account ? { name: account.name, tail: account.tail } : { name: 'Account', tail: id }
+  if (accounts === null) return { name: 'Account', tail: '(name not known now)' }
+  const account = accounts.find((row) => row.id === id)
+  return account ? { name: account.name, tail: account.tail } : { name: 'Account', tail: `not listed, ${id.slice(0, SHOWN_OF_ID)}` }
 }
 
 export const fullName = (accounts: Account[] | null, id: string): string => {

@@ -4,6 +4,9 @@ import { copyTag, copyWhy, doneText, exitAllText, followerTag, isMissed, setupTa
 
 const copy = { state: 'skipped', reason: 'maxLots', text: null } as Copy
 
+const ON = { state: 'on', start: null, feed: 'connected' } as const
+const PAUSED = { ...ON, state: 'paused' } as const
+
 test('a known reason has our words', () => {
   expect(copyWhy(copy)).toBe('Too many lots would be open')
   expect(copyWhy({ ...copy, reason: 'priceMoved', state: 'partlyCopied' })).toBe('Price moved before the rest filled')
@@ -26,7 +29,7 @@ test('a copy without a problem says nothing, and one without an answer says so',
 
 test('a state that the site does not know is never shown as a good one', () => {
   expect(copyTag('exploded' as Copy['state'])).toEqual({ tone: 'bad', text: 'Not known' })
-  expect(setupTag('exploded' as never, null)).toEqual({ tone: 'bad', text: 'Not known' })
+  expect(setupTag({ ...ON, state: 'exploded' as never })).toEqual({ tone: 'bad', text: 'Not known' })
 })
 
 test('an exit with nothing to exit is not counted as missed', () => {
@@ -37,16 +40,28 @@ test('an exit with nothing to exit is not counted as missed', () => {
 
 test('a follower shows what counts for it now, so the setup comes first', () => {
   const follower = { state: 'on', leftOut: null } as Follower
-  expect(followerTag(follower, 'on', false).text).toBe('Copying')
-  expect(followerTag(follower, 'paused', false).text).toBe('Paused')
-  expect(followerTag({ ...follower, state: 'stopped' }, 'paused', true).text).toBe('Stopped')
-  expect(followerTag(follower, 'paused', true).text).toBe('Not copying')
-  expect(followerTag(follower, 'off', true).text).toBe('Off')
-  expect(followerTag(follower, 'unreadable', false).text).toBe('Cannot be read')
+  expect(followerTag(follower, ON, false).text).toBe('Copying')
+  expect(followerTag(follower, PAUSED, false).text).toBe('Paused')
+  expect(followerTag({ ...follower, state: 'stopped' }, PAUSED, true).text).toBe('Stopped')
+  expect(followerTag(follower, PAUSED, true).text).toBe('Not copying')
+  expect(followerTag(follower, { ...ON, state: 'off' }, true).text).toBe('Off')
+  expect(followerTag(follower, { ...ON, state: 'unreadable' }, false).text).toBe('Cannot be read')
+})
+
+test('without the orders of the lead nothing looks as if it were copied', () => {
+  const follower = { state: 'on', leftOut: null } as Follower
+  for (const setup of [ON, PAUSED]) {
+    const away = { ...setup, feed: 'away' as const }
+    expect(setupTag(away).text).toBe('Not copying')
+    expect(followerTag(follower, away, false).text).toBe('Not copying')
+    expect(followerTag({ ...follower, state: 'stopped' }, away, false).text).toBe('Stopped')
+  }
+  expect(setupTag({ ...ON, state: 'off', feed: 'away' }).text).toBe('Off')
+  expect(setupTag({ ...ON, state: 'beingTurnedOff', feed: 'away' }).text).toBe('Being turned off')
 })
 
 test('a start that is under way is shown as such', () => {
-  expect(setupTag('off', { state: 'underWay' })).toEqual({ tone: 'warn', text: 'Turning on' })
+  expect(setupTag({ ...ON, state: 'off', start: { state: 'underWay' }, feed: 'away' })).toEqual({ tone: 'warn', text: 'Turning on' })
 })
 
 test('sizes', () => {
@@ -58,7 +73,7 @@ test('what the service can say has words of its own', () => {
   for (const reason of ['coverMissed', 'leadPositionUnclear']) expect(copyWhy({ ...copy, reason })).not.toBe('No reason was given')
   expect(doneText('closedElsewhere')).toMatch(/nothing else to do/)
   expect(doneText('heldFewer')).toMatch(/not counted any more/)
-  expect(followerTag({ state: 'leaving', leftOut: null }, 'on', false).text).toBe('Exiting, then stops')
+  expect(followerTag({ state: 'leaving', leftOut: null }, ON, false).text).toBe('Exiting, then stops')
 })
 
 test('units in doubt are named only when there are some', () => {

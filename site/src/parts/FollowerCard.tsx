@@ -21,7 +21,7 @@ export function FollowerCard({ setup, follower, onChanged }: CardProps) {
     <article className={`follower ${follower.state}`}>
       <header>
         <div><h3><AccountLabel id={follower.account} /></h3><p>{sizeText(follower.size)}</p></div>
-        <Tag {...followerTag(follower, setup.state, needsLogin)} />
+        <Tag {...followerTag(follower, setup, needsLogin)} />
       </header>
       <dl>
         <Stat label="Net P&L"><Pnl amount={follower.pnlToday} /></Stat>
@@ -41,6 +41,8 @@ function FollowerButtons({ setup, follower, onChanged }: CardProps): ReactNode {
   const [asking, setAsking] = useState<'stop' | 'exit' | 'resume' | null>(null)
   const name = fullName(accounts.value, follower.account)
   const path = `/setups/${encodeURIComponent(setup.id)}/followers/${encodeURIComponent(follower.account)}`
+  // Without its name nobody can say whether it is the right one.
+  const isNamed = accounts.value !== null
   const { state } = follower
   const canResume = state === 'paused' || state === 'stopped'
 
@@ -73,8 +75,8 @@ function FollowerButtons({ setup, follower, onChanged }: CardProps): ReactNode {
         {setup.state === 'on' && (state === 'on' || canResume) && (
           <button type="button" className="btn" disabled={action.isBusy} onClick={once(toggle)} aria-label={`${canResume ? 'Resume' : 'Pause'} ${name}`}>{canResume ? 'Resume' : 'Pause'}</button>
         )}
-        {state !== 'stopped' && <button type="button" className="btn" onClick={() => setAsking('stop')} aria-label={`Stop ${name}`}>Stop</button>}
-        <button type="button" className="btn danger" disabled={state === 'leaving' || follower.open?.length === 0} onClick={() => setAsking('exit')} aria-label={`Exit all in ${name}`}>Exit all</button>
+        {state !== 'stopped' && <button type="button" className="btn" disabled={!isNamed} onClick={() => setAsking('stop')} aria-label={`Stop ${name}`}>Stop</button>}
+        <button type="button" className="btn danger" disabled={!isNamed || state === 'leaving' || follower.open?.length === 0} onClick={() => setAsking('exit')} aria-label={`Exit all in ${name}`}>Exit all</button>
         <Link className="btn" to={PATHS.follower(setup.id, follower.account)} aria-label={`Edit size and limits of ${name}`}>Edit</Link>
       </div>
       <Problem failure={action.failure} />

@@ -3,6 +3,7 @@ import { send } from '../api/client.ts'
 import type { Deleted, OpenUnits, Setup, TurnedOff } from '../api/types.ts'
 import { useAction } from '../api/useAction.ts'
 import { useShared } from '../shared.ts'
+import { LossNotKept } from './LossNotKept.tsx'
 import { once } from './once.ts'
 import { OpenQuestion, Problem } from './questions.tsx'
 import { areSameUnits, mayBeOpen, type Open, openIn, UnitList } from './units.tsx'
@@ -139,6 +140,7 @@ export function useSetupControls(setup: Setup, { onChanged, onTurnedOff, onDelet
     notes: (
       <>
         <Problem failure={action.failure} />
+        {setup.lossNotKept.length > 0 && <p className="notice" role="status"><span><LossNotKept accounts={setup.lossNotKept} /></span></p>}
         <StartNote setup={setup} onAnyway={(named) => setAsking({ about: 'on', named })} />
         {asking && questions[asking.about](asking.named)}
       </>

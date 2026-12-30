@@ -209,3 +209,30 @@ test('more than one page of copies: the numbers say what they are about', async 
   }))
   expect(await statOf('Orders copied')).toContain('100+')
 })
+
+test('without the orders of the lead a setup is not shown as on', async () => {
+  openPage('/overview', 'feed')
+  const card = within((await screen.findByRole('heading', { level: 3, name: 'Index options' })).closest('article')!)
+  card.getByText('Not copying')
+  expect(card.queryByText('On')).toBeNull()
+  card.getByText(/The orders of Zerodha 4821 do not reach TradinX now/)
+  const off = within(screen.getByRole('heading', { level: 3, name: 'Practice run' }).closest('article')!)
+  off.getByText('Off')
+  expect(off.queryByText(/do not reach TradinX/)).toBeNull()
+})
+
+test('a follower that is not logged in at its broker is named', async () => {
+  openPage('/overview', 'normal', (world) => world.set({ setups: world.state.setups.map((row) => ({ ...row, notLoggedIn: row.id === 'main' ? ['dhan', 'fyers'] : [] })) }))
+  const named = await screen.findByText('Broker login needed in Dhan 1190 and Fyers 0258.')
+  expect(named.parentElement?.textContent).toContain('Until then nothing is copied there, exits included')
+})
+
+test.each(['/overview', '/setups/main'])('a loss that did not count after turning on is said on %s', async (path) => {
+  openPage(path, 'normal', (world) => world.set({ setups: world.state.setups.map((row) => ({ ...row, lossNotKept: row.id === 'main' ? ['dhan'] : [] })) }))
+  await screen.findByText(/What Dhan 1190 has lost today does not count/)
+})
+
+test('after the last setup is deleted the result is not known, and not 0', async () => {
+  openPage('/overview', 'normal', (world) => world.set({ setups: [] }))
+  expect(await statOf('Net P&L, followers')).toBe('Net P&L, followersNot known')
+})

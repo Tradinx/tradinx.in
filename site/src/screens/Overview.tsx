@@ -10,12 +10,13 @@ import { Alerts } from '../parts/Alerts.tsx'
 import { Blank, Pnl, PricesAt, Stat, Tag } from '../parts/basics.tsx'
 import { CopyTable } from '../parts/CopyTable.tsx'
 import { Loaded, OldValues } from '../parts/live.tsx'
+import { LossNotKept } from '../parts/LossNotKept.tsx'
 import { Page } from '../parts/Page.tsx'
 import { useSetupControls } from '../parts/setupControls.tsx'
 import { openIn } from '../parts/units.tsx'
 import { Link, PATHS } from '../route.tsx'
 import { fullName, useShared } from '../shared.ts'
-import { NOT_KNOWN, setupTag } from '../words.ts'
+import { isCutOff, NOT_KNOWN, setupTag } from '../words.ts'
 
 const LATEST = 4
 
@@ -62,9 +63,7 @@ type TodayProps = {
 
 function Today({ setups, copies, refresh }: TodayProps) {
   const [notKept, setNotKept] = useState<string[]>([])
-  const { accounts } = useShared()
   if (setups.length === 0 && copies?.rows.length === 0 && notKept.length === 0) return <FirstUse />
-  const names = listText(notKept.map((id) => fullName(accounts.value, id)))
   return (
     <>
       <h2>Today</h2>
@@ -72,7 +71,7 @@ function Today({ setups, copies, refresh }: TodayProps) {
       <h2>Your setups</h2>
       {notKept.length > 0 && (
         <div className="notice" role="status">
-          <div>What {names} has lost today does not count for its daily loss stop any more, because a price is missing.</div>
+          <div><LossNotKept accounts={notKept} /></div>
           <button type="button" className="btn" onClick={() => setNotKept([])}>Close</button>
         </div>
       )}
@@ -130,8 +129,10 @@ function SetupCard({ setup, refresh, onDeleted }: { setup: Setup; refresh: () =>
           : <p>{setup.lead === null ? 'Lead not known' : nameOf(setup.lead)} to {setup.followers.map((row) => nameOf(row.account)).join(', ')}.
             {setup.state === 'off' && units.length > 0 && ` Still open, and nothing closes it: ${openText(units)}.`}
             {setup.state === 'off' && notKnownIn.length > 0 && ` What is still open in ${listText(notKnownIn.map(nameOf))} is not known. Check your broker’s app.`}</p>}
+        {isCutOff(setup) && <p><b>The orders of {setup.lead === null ? 'the lead' : nameOf(setup.lead)} do not reach TradinX now.</b> Until they do, nothing is copied, exits included. Check whether the account is logged in at its broker.</p>}
+        {setup.notLoggedIn.length > 0 && <p><b>Broker login needed in {listText(setup.notLoggedIn.map(nameOf))}.</b> Until then nothing is copied there, exits included.</p>}
       </div>
-      <Tag {...setupTag(setup.state, setup.start)} />
+      <Tag {...setupTag(setup)} />
       <div className="row">{controls.next()}{controls.remove}<Link className="btn solid" to={page} aria-label={`Open ${setup.name}`}>Open</Link></div>
       {controls.notes}
     </article>

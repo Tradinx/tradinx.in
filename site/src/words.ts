@@ -1,6 +1,6 @@
 /** All words for the states, reasons and kinds of the API. */
 
-import type { Copy, CopyState, Follower, FollowerState, Product, Segment, SetupState, Size, Start, ExitAllDone } from './api/types.ts'
+import type { Copy, CopyState, Follower, FollowerState, Product, Segment, Setup, SetupState, Size, ExitAllDone } from './api/types.ts'
 import { add } from './decimal.ts'
 import { lotsText } from './format.ts'
 
@@ -42,21 +42,30 @@ const COPY_TAGS: Record<CopyState, TagWords> = {
 export const COPY_STATES = Object.keys(COPY_TAGS) as CopyState[]
 export const isCopyState = (text: string | null): text is CopyState => text !== null && Object.hasOwn(COPY_TAGS, text)
 
-export function setupTag(state: SetupState, start: Start): TagWords {
-  if (start?.state === 'underWay') return { tone: 'warn', text: 'Turning on' }
-  return lookUp(SETUP_TAGS, state) ?? UNKNOWN_TAG
-}
-
 const NOT_COPYING: TagWords = { tone: 'warn', text: 'Not copying' }
 
+type SetupNow = Pick<Setup, 'state' | 'start' | 'feed'>
+
+/** On or paused, but what the lead does does not reach TradinX: not even exits are copied. */
+export const isCutOff = ({ state, feed }: Pick<Setup, 'state' | 'feed'>): boolean =>
+  (state === 'on' || state === 'paused') && feed === 'away'
+
+export function setupTag(setup: SetupNow): TagWords {
+  if (setup.start?.state === 'underWay') return { tone: 'warn', text: 'Turning on' }
+  if (isCutOff(setup)) return NOT_COPYING
+  return lookUp(SETUP_TAGS, setup.state) ?? UNKNOWN_TAG
+}
+
 /** `needsLogin`: not even exits are copied there. */
-export function followerTag(follower: Pick<Follower, 'state' | 'leftOut'>, setup: SetupState, needsLogin: boolean): TagWords {
+export function followerTag(follower: Pick<Follower, 'state' | 'leftOut'>, setup: SetupNow, needsLogin: boolean): TagWords {
   const own = lookUp(FOLLOWER_TAGS, follower.state) ?? UNKNOWN_TAG
-  const isRunning = (setup === 'on' || setup === 'paused') && follower.state !== 'stopped'
-  if (isRunning && (needsLogin || (setup === 'on' && follower.state === 'on' && follower.leftOut !== null))) return NOT_COPYING
-  if (setup === 'on') return own
-  if (setup === 'paused') return follower.state === 'on' ? FOLLOWER_TAGS.paused : own
-  return setupTag(setup, null)
+  const { state } = setup
+  const isRunning = (state === 'on' || state === 'paused') && follower.state !== 'stopped'
+  const isLeftOut = state === 'on' && follower.state === 'on' && follower.leftOut !== null
+  if (isRunning && (needsLogin || isCutOff(setup) || isLeftOut)) return NOT_COPYING
+  if (state === 'on') return own
+  if (state === 'paused') return follower.state === 'on' ? FOLLOWER_TAGS.paused : own
+  return setupTag({ ...setup, start: null })
 }
 
 export const copyTag = (state: CopyState): TagWords => lookUp(COPY_TAGS, state) ?? UNKNOWN_TAG

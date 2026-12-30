@@ -1,6 +1,6 @@
 /** The made-up API itself: what it knows, and what each route answers and changes. */
 
-import type { ApiError, Copy, OpenUnits, SetupDetail } from '../src/api/types.ts'
+import type { ApiError, Copy, OpenUnits, SetupDetail, TurnedOff } from '../src/api/types.ts'
 import { indiaDay } from '../src/format.ts'
 import { copiesOf, NEXT_FILL, openUnits } from './data.ts'
 import { type Scene, sceneOf, type State } from './scenes.ts'
@@ -16,6 +16,9 @@ export const refuse = (status: number, reason: string, text: string, more: Parti
 })
 export const holdsCopied = (units: OpenUnits[]): Result =>
   refuse(409, 'holdsCopied', 'Copied units are still open.', { units })
+
+export const turnedOff = (leftOpen: OpenUnits[] | null, { exitMayBeOut, entryMayFill }: Settings): TurnedOff =>
+  ({ leftOpen, exitMayBeOut, entryMayFill })
 
 /** What the made-up service does by itself a little later. */
 export type Later = (afterMs: number, change: (state: State) => Partial<State>) => void
@@ -135,6 +138,7 @@ export class World {
       [`POST setups/*/followers/*/${accountAct}`]: () => onSetup(context, id, accountAct, request.body, account),
       'POST alerts/*/exit': () => this.#exitAlert(id, request.body),
       'POST alerts/*/done': () => this.#doneAlert(id, request.body),
+      'POST logout-everywhere': () => ({ answer: answer(200, {}), change: { isLoggedIn: false } }),
       'POST disconnect': () => this.#disconnect(request.body),
     }
     return answers[route]?.() ?? refuse(404, 'notFound', 'There is no such thing.')
@@ -183,7 +187,7 @@ export class World {
     const open = this.#state.setups.flatMap((row) => row.followers.flatMap((one) => one.open ?? []))
     const isKnown = this.#state.setups.every((row) => row.followers.every((one) => one.open !== null))
     if ((!isKnown || open.length > 0) && !(body as { leaveOpen: boolean }).leaveOpen) return holdsCopied(open)
-    return { answer: answer(200, {}), change: { isLoggedIn: false } }
+    return { answer: answer(200, turnedOff(isKnown ? open : null, this.settings)), change: { isLoggedIn: false } }
   }
 }
 

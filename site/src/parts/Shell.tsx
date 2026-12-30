@@ -11,9 +11,12 @@ import { Brand } from './basics.tsx'
 const TOAST_MS = 5000
 const LINKS: [string, string][] = [[PATHS.overview, 'Overview'], [PATHS.history, 'History'], [PATHS.settings, 'Settings']]
 
+/** Without them no account has a name, so the first answer is asked for as often as anything else. */
+const accountsPace = (last: Account[] | null): number => (last === null ? ALWAYS_MS : ACCOUNTS_MS)
+
 /** The frame of every page after the login, and what all of them share. */
 export function Shell({ children }: { children: ReactNode }) {
-  const accounts = useLive('accounts', (signal) => get<Account[]>('/accounts', signal), ACCOUNTS_MS)
+  const accounts = useLive('accounts', (signal) => get<Account[]>('/accounts', signal), accountsPace)
   const alerts = useLive('alerts', (signal) => get<Alert[]>('/alerts', signal), ALWAYS_MS)
   const me = useLive('me', (signal) => get<Me>('/me', signal), ALWAYS_MS)
   const [toast, say] = useToast()
@@ -25,6 +28,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <main className="page" tabIndex={-1}>
           {me.value?.isCopying === false && <NotCopying />}
           {me.value === null && me.failure && <CopyingNotKnown />}
+          {accounts.value === null && accounts.failure && me.value !== null && <NamesNotKnown />}
           {children}
         </main>
       </div>
@@ -42,6 +46,12 @@ const NotCopying = () => (
 const CopyingNotKnown = () => (
   <p className="notice bad" role="alert">
     <span><b>Nobody knows whether TradinX is copying now.</b> That includes exits. Check your positions in your broker’s app until this goes away.</span>
+  </p>
+)
+
+const NamesNotKnown = () => (
+  <p className="notice bad" role="alert">
+    <span><b>The names of your accounts are not known now.</b> Exit all and Stop wait until they are here again, so that you do not use them in the wrong account.</span>
   </p>
 )
 

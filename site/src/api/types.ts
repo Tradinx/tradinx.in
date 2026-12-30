@@ -76,6 +76,10 @@ export type Setup = {
   notLoggedIn: string[]
   version: string
   pricesAt: string | null
+  /** Whether the orders of the lead reach TradinX. Without them nothing is copied. */
+  feed: 'connected' | 'away'
+  /** Accounts whose loss of today does not count, since the setup was turned on. */
+  lossNotKept: string[]
 }
 
 export type CopyState = 'waiting' | 'copied' | 'partlyCopied' | 'skipped' | 'rejected' | 'notKnown'
@@ -108,7 +112,6 @@ export type SetupDetail = Setup & {
   leadPnl: string | null
   /** Null: not known. */
   leadOpen: OpenUnits[] | null
-  feed: 'connected' | 'away'
   copies: Copy[]
 }
 

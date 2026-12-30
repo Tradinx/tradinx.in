@@ -18,6 +18,9 @@ const LOGIN_ENDS: Record<string, string> = {
   disconnected: 'TradinX is disconnected from Cirrus. Nothing is copied any more, exits included.',
 }
 
+/** Added to the address of this page after the end of a connection. */
+export const DISCONNECTED = '?login=disconnected'
+
 const FanOut = () => (
   <div className="fan">
     <div className="fan-lead"><small>Lead</small><b>Zerodha</b><span>Buy 2 lots</span><span className="num">118.40</span></div>

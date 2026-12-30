@@ -8,10 +8,11 @@ import { Alerts } from '../parts/Alerts.tsx'
 import { Blank, NotThere, Pnl, PricesAt, Stat, Tag } from '../parts/basics.tsx'
 import { Feed } from '../parts/Feed.tsx'
 import { FollowerCard } from '../parts/FollowerCard.tsx'
+import { LeftOpen } from '../parts/LeftOpen.tsx'
 import { Loaded, OldValues } from '../parts/live.tsx'
 import { Page } from '../parts/Page.tsx'
 import { useSetupControls } from '../parts/setupControls.tsx'
-import { openSum, UnitList } from '../parts/units.tsx'
+import { openSum } from '../parts/units.tsx'
 import { Link, PATHS, usePlace } from '../route.tsx'
 import { fullName, useShared } from '../shared.ts'
 import { NOT_KNOWN, setupTag } from '../words.ts'
@@ -58,7 +59,7 @@ function SetupPage({ setup, refresh, old }: { setup: SetupDetail; refresh: () =>
   return (
     <>
       <div className="head">
-        <h1>{setup.name}</h1><Tag {...setupTag(setup.state, setup.start)} />
+        <h1>{setup.name}</h1><Tag {...setupTag(setup)} />
         <div className="row push">
           {isReadable && <Link className="btn" to={PATHS.editSetup(setup.id)} aria-label={`Edit ${setup.name}`}>Edit</Link>}
           {controls.off}{controls.next('solid')}
@@ -80,20 +81,12 @@ const Unreadable = () => (
   <Blank title="This setup cannot be read">What is open in it is not known. Check your broker’s app.</Blank>
 )
 
-function OffNote({ result: { leftOpen, exitMayBeOut, entryMayFill }, onClose }: { result: TurnedOff; onClose: () => void }) {
-  return (
-    <div className="notice" role="status">
-      <div>
-        <b>This setup is off.</b>
-        {leftOpen === null && <p>What is still open is not known. Nothing closes it by itself. Check your broker’s app.</p>}
-        {leftOpen !== null && leftOpen.length > 0 && <><p>These units stay open, and nothing closes them by itself:</p><UnitList units={leftOpen} /></>}
-        {entryMayFill && <p>An entry order has already left and can still fill. What it opens stays open, and nothing closes it by itself. Look in your broker’s app.</p>}
-        {exitMayBeOut && <p>An exit has already left and can still fill. Look at the position in your broker’s app before you exit anything yourself.</p>}
-      </div>
-      <button type="button" className="btn" onClick={onClose}>Close</button>
-    </div>
-  )
-}
+const OffNote = ({ result, onClose }: { result: TurnedOff; onClose: () => void }) => (
+  <div className="notice" role="status">
+    <div><b>This setup is off.</b><LeftOpen result={result} /></div>
+    <button type="button" className="btn" onClick={onClose}>Close</button>
+  </div>
+)
 
 function Board({ setup, refresh }: { setup: SetupDetail; refresh: () => void }) {
   return (
