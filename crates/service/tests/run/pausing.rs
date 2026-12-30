@@ -270,6 +270,8 @@ async fn a_follower_of_a_setup_that_is_off_stops_at_once() {
 async fn no_exit_is_repeated_after_a_stop() {
     let (house, service) = House::holding("stop_repeat", &["F1"], 75).await;
     let wait = Duration::from_secs(4);
+    // It is over only when the stop is saved.
+    house.world.time.hold_wait(Some(wait));
     house.fake().script(Behaviour::AskToWait { wait, times: 1 });
     let sent = house.sends();
     house.lead(Side::Sell, 75);
@@ -280,6 +282,7 @@ async fn no_exit_is_repeated_after_a_stop() {
     assert_eq!(refused, Err(StateError::HoldsCopied));
 
     changed(&house, &service, What::StopAll).await;
+    house.world.time.hold_wait(None);
 
     let is_told = || async { house.alert(AlertKind::ExitNeeded).await.is_some() };
     house.pass_until("no alert", is_told).await;
