@@ -152,14 +152,11 @@ impl UserLoop {
         account: &AccountId,
         keys: &[PositionKey],
     ) -> Result<(), StateError> {
-        let mut first = None;
-        for key in keys {
-            match self.why_no_exit(account, key).await {
-                None => return Ok(()),
-                Some(why) => first = first.or(Some(why)),
-            }
+        if keys.is_empty() {
+            return Ok(());
         }
-        first.map_or(Ok(()), |why| Err(StateError::CannotExit(why)))
+        let why = self.why_no_exit(account).await;
+        why.map_or(Ok(()), |why| Err(StateError::CannotExit(why)))
     }
 
     /// None when the account has what the setups count, or when the user knows what it

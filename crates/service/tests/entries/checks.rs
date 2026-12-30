@@ -1,6 +1,6 @@
 //! What is looked at again just before an entry is sent.
 
-use tradinx_core::{CopyState, FollowerState, LeadOrder, SetupState, Side, SkipReason};
+use tradinx_core::{CopyState, FollowerState, SetupState, Side, SkipReason};
 
 use crate::desk::*;
 
@@ -89,28 +89,6 @@ async fn an_entry_that_is_too_late_is_left_out() {
     desk.world.time.pass(11);
     let sent = desk.send(&copies).await;
     assert_only_the_second_is_sent(&desk, SkipReason::TooLate, sent).await;
-}
-
-#[tokio::test]
-async fn after_closing_only_commodities_are_sent() {
-    let mut desk = Desk::new("closed", &["F1"]).await;
-    // From 10:30 to 15:29:55, in India.
-    desk.jump(5 * 3600 - 5).await;
-    let before = desk.buy(75).await;
-    assert_eq!(states(&desk.send(&before).await), [CopyState::Sent]);
-    let stock = desk.lead("2", Side::Buy, 75).await;
-    let copper = LeadOrder {
-        key: key(COPPER),
-        ..lead_order("3", Side::Buy, 75)
-    };
-    let copper = desk.step(&copper).await.copies;
-    desk.pass(6).await;
-
-    let sent = desk.send(&[stock, copper].concat()).await;
-
-    assert_eq!(states(&sent), [CopyState::Skipped, CopyState::Sent]);
-    assert_eq!(sent[0].reason, Some(SkipReason::MarketClosed));
-    assert_eq!(desk.orders_of("F1").len(), 2);
 }
 
 /// The setup was turned off and on again. The new book knows nothing of the

@@ -14,13 +14,11 @@ use tokio::time::{timeout_at, Instant};
 use tradinx_cirrus::InstrumentRow;
 use tradinx_core::{Contracts, InstrumentId, OptionContract};
 
-use super::calendar::is_any_open;
-use super::hours::{Market, Purpose};
+use super::hours::Market;
 use super::login::with_login;
 use super::Ctx;
 use crate::india;
 
-const MOST_LOOKUPS: u32 = 3;
 /// Between two questions about an instrument that nobody waits for.
 const SELDOM: Duration = Duration::from_secs(10 * 60);
 
@@ -123,19 +121,11 @@ impl Lookup {
         }
     }
 
-    /// None when it failed, or when it takes long and does not matter.
+    /// None when it failed, or when it takes long.
     async fn wait(mut self, ctx: &Ctx) -> Option<Market> {
-        let mut end = self.began_at + ctx.timings.market_wait;
-        loop {
-            let answer = self.answer.wait_for(Option::is_some);
-            match timeout_at(end, answer).await {
-                Ok(Ok(answer)) => return market_in(answer.as_ref()),
-                Ok(Err(_)) => return None,
-                Err(_) if are_all_open(ctx) => return None,
-                // The markets can open while it waits, so it looks again.
-                Err(_) => end = Instant::now() + ctx.timings.market_wait,
-            }
-        }
+        let end = self.began_at + ctx.timings.market_wait;
+        let answer = timeout_at(end, self.answer.wait_for(Option::is_some)).await;
+        market_in(answer.ok()?.ok()?.as_ref())
     }
 }
 
@@ -208,43 +198,10 @@ pub async fn until_answered(ctx: &Ctx, instrument: &InstrumentId) {
     let _ = lookup.answer.wait_for(Option::is_some).await;
 }
 
-/// While every market is open it does not matter for an entry which one it is.
-fn are_all_open(ctx: &Ctx) -> bool {
-    is_any_open(ctx, Purpose::Entry)
-}
-
-/// None when Cirrus does not say it, or not soon enough while every market is
-/// open. Otherwise this can take long, so call it before the clock is read.
+/// None when Cirrus does not say it, or not soon enough. No order may be held up by it.
 pub async fn market_of(ctx: &Ctx, instrument: &InstrumentId) -> Option<Market> {
-    for number in 1..=MOST_LOOKUPS {
-        let retry = match are_all_open(ctx) {
-            true => ctx.timings.market_retry,
-            false => ctx.timings.retry_wait,
-        };
-        let lookup = ctx.markets.lookup(ctx, instrument, retry);
-        let market = lookup.wait(ctx).await;
-        if market.is_some() {
-            return market;
-        }
-        if number == MOST_LOOKUPS || are_all_open(ctx) {
-            break;
-        }
-        ctx.clock.pause(ctx.timings.retry_wait).await;
-    }
-    None
-}
-
-/// `known` is what `market_of` gave before a wait. When it was not known, it can
-/// matter by now, and then Cirrus is asked again.
-pub async fn market_by_now(
-    ctx: &Ctx,
-    instrument: &InstrumentId,
-    known: Option<Market>,
-) -> Option<Market> {
-    match known {
-        None if !are_all_open(ctx) => market_of(ctx, instrument).await,
-        known => known,
-    }
+    let retry = ctx.timings.market_retry;
+    ctx.markets.lookup(ctx, instrument, retry).wait(ctx).await
 }
 
 async fn look_up(ctx: &Ctx, instrument: &InstrumentId) -> Answer {

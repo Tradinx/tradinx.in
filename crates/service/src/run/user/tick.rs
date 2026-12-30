@@ -90,7 +90,7 @@ impl UserLoop {
         Ok(())
     }
 
-    /// An exit that waited for a market is asked for when it opens.
+    /// An exit that failed after closing is asked for again when its market opens.
     async fn look_at_the_markets(&mut self) {
         let open = open_now(&self.ctx);
         if !open.is_subset(&self.were_open) {

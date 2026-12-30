@@ -58,7 +58,7 @@ fn an_entry_after_closing_says_so() {
         ..copy_row(CopyState::Skipped)
     };
     let shown = &copies(&[row])[0].1;
-    assert!(shown.ends_with("skipped: the market is closed, as far as TradinX knows"));
+    assert!(shown.ends_with("skipped: the market was closed"));
 }
 
 /// A name that somebody else chose must not write on the terminal.

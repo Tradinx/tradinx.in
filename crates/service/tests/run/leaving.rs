@@ -490,14 +490,6 @@ async fn it_says_why_not() {
     );
     house.change_account("F1", |row| row.status = "ready");
     house.looked_at().await;
-    house.world.time.pass(14 * HOUR);
-    in_charge(&service).await;
-    house.looked_at().await;
-    let answer = all_pressed(&house, &service).await;
-    assert_eq!(
-        answer,
-        Err(StateError::CannotExit(ExitNowError::MarketClosed))
-    );
     remove(&house).await;
     let answer = all_pressed(&house, &service).await;
     assert_eq!(

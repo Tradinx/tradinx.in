@@ -28,7 +28,7 @@ TradinX is new software, and trading can lose money. When you copy to real accou
 - To sell shares from before today, a broker needs the authorisation of the account holder (DDPI, or a TPIN on that day). TradinX cannot give it. Without it the broker refuses the sale in the follower, and TradinX shows that with the reason of the broker.
 - If TradinX does not run for a whole trading day, it does not see the sales of overnight stocks that the lead makes on that day. Close those in the followers yourself.
 - Stocks bought with broker funding (MTF) are not copied.
-- An account with real money gets its copies only while its exchange is open. Paper accounts get them at any hour.
+- Copies go out at any hour. After closing, the broker of an account with real money decides: it refuses the order, or keeps it for the next opening. TradinX shows a refusal with its reason, and cancels an order that has not filled after 10 seconds. An exit that failed because of that is tried again when the market opens.
 
 ## Run it
 

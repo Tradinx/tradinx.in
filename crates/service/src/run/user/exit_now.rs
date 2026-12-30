@@ -15,9 +15,6 @@ use tradinx_core::{
     Setup, Side, Step, Whose,
 };
 
-use super::super::calendar::is_open;
-use super::super::hours::Purpose;
-use super::super::market::market_now;
 use super::begin::NotReady;
 use super::conflicts::Conflicts;
 use super::done::{filled, position_of, Asked, Position, Reading, Seen, IS_CLOSED, MOST_READS};
@@ -65,7 +62,6 @@ pub enum ExitNowError {
     PositionUnknown,
     NotYet(NotYet),
     LoginNeeded,
-    MarketClosed,
     /// It takes longer than a request may wait. An alert says what became of it.
     GoesOn,
     Store(StoreError),
@@ -96,7 +92,6 @@ impl fmt::Display for ExitNowError {
             ExitNowError::LoginNeeded => {
                 "The account is not logged in to its broker. Log in there and try again."
             }
-            ExitNowError::MarketClosed => "The market is closed. Try again when it is open.",
             ExitNowError::GoesOn => "This takes longer. Look at the alerts in a minute.",
         };
         f.write_str(text)
@@ -196,7 +191,7 @@ impl UserLoop {
         let Some(place) = place.filter(|_| offers_exit(seen.kind)) else {
             return Ok(ExitNowError::NoExit.into());
         };
-        if let Some(why) = self.why_no_exit(place.0, place.1).await {
+        if let Some(why) = self.why_no_exit(place.0).await {
             return Ok(why.into());
         }
         let open = self.ctx.store.open_alerts(&self.ctx.user).await?;
@@ -325,26 +320,14 @@ impl UserLoop {
     }
 
     /// An exit that cannot be sent now would only fail.
-    pub(super) async fn why_no_exit(
-        &self,
-        account: &AccountId,
-        key: &PositionKey,
-    ) -> Option<ExitNowError> {
+    pub(super) async fn why_no_exit(&self, account: &AccountId) -> Option<ExitNowError> {
         if self.has_no_access().await {
             return Some(ExitNowError::AccessRemoved);
         }
         if self.away.contains_key(account) {
             return Some(ExitNowError::LoginNeeded);
         }
-        let market = market_now(&self.ctx, &key.instrument);
-        let is_open = is_open(
-            &self.ctx,
-            account,
-            &key.instrument,
-            market.as_ref(),
-            Purpose::Exit,
-        );
-        (!is_open).then_some(ExitNowError::MarketClosed)
+        None
     }
 
     /// The book with the exit in it, and the exit.

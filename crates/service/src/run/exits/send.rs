@@ -46,6 +46,7 @@ const WAITS: [Duration; 6] = [
 /// Whoever asks for an exit has made up their mind about the position of now. After a
 /// restart that can be long ago.
 const LONGEST_ASKED: Duration = Duration::from_secs(5 * 60);
+const CLOSED: &str = "The market is closed, and the order did not fill.";
 const ASKED_LONG_AGO: &str = "It could not be sent within 5 minutes after it was asked for.";
 
 /// What one round leads to.
@@ -96,8 +97,13 @@ impl Sending<'_> {
         let watched = watch(ctx, copy_id).await?;
         let copy = &watched.copy;
         let is_seen_as_now = is_seen_as_now(&book_of(ctx, copy).await?, copy);
-        let is_last = copy.tries.len() > WAITS.len();
+        let is_late = has_only_rested(copy) && is_after_closing(ctx, copy).await;
+        let is_last = is_late || copy.tries.len() > WAITS.len();
         if let Some(ending) = after_try(copy, &watched.progress, is_last, is_seen_as_now) {
+            let ending = match ending {
+                Ending::Failed { .. } if is_late => Ending::failed(CLOSED.into()),
+                ending => ending,
+            };
             return Ok(Round::End(ending));
         }
         ctx.clock.pause(self.wait_after(copy)).await;
@@ -124,18 +130,6 @@ impl Sending<'_> {
         if copy.asked_while.is_some() && has_passed(copy.created_at, LONGEST_ASKED, ctx.clock.now())
         {
             return Ok(Round::End(Ending::failed(ASKED_LONG_AGO.into())));
-        }
-        let instrument = &copy.key.instrument;
-        let market = market_of(ctx, instrument).await;
-        ask_after_closing(ctx, instrument, market.as_ref(), Purpose::Exit).await;
-        if !is_open(
-            ctx,
-            &copy.follower,
-            &copy.key.instrument,
-            market.as_ref(),
-            Purpose::Exit,
-        ) {
-            return Ok(Round::End(Ending::failed(Refusal::closed().text)));
         }
         // The user can have closed some in between, and then ask for the exit too.
         let is_asked = copy.asked_while.is_some();
@@ -178,7 +172,6 @@ impl Sending<'_> {
         let request = Request {
             ctx,
             copy: &tried,
-            market,
             is_repeat: false,
             is_proven: must_prove,
             others: &others,
@@ -245,6 +238,24 @@ impl Sending<'_> {
         change_copy(self.ctx, &copy.id, |copy| answer.on(copy)).await?;
         Ok(Round::Again)
     }
+}
+
+/// The broker took the last try and did not fill it.
+fn has_only_rested(copy: &Copy) -> bool {
+    copy.tries.last().is_some_and(|last| last.refusal.is_none())
+}
+
+/// Some brokers keep an order until the market opens. More of them would rest too. What
+/// is owed is asked for again when it opens. A market that is not known counts as open:
+/// nobody would ask again.
+async fn is_after_closing(ctx: &Ctx, copy: &Copy) -> bool {
+    let instrument = &copy.key.instrument;
+    let Some(market) = market_of(ctx, instrument).await else {
+        return false;
+    };
+    let market = Some(&market);
+    ask_after_closing(ctx, instrument, market, Purpose::Exit).await;
+    !is_open(ctx, &copy.follower, instrument, market, Purpose::Exit)
 }
 
 fn without_proof(proof: &Proof) -> Option<Refusal> {

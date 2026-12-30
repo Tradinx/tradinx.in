@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use tokio::time::timeout;
-use tradinx_core::{Copy, CopyState, LeadOrder, Side, SkipReason};
+use tradinx_core::{Copy, CopyState, LeadOrder, Side};
 use tradinx_fake_cirrus::{Behaviour, Gate};
 
 use crate::desk::*;
@@ -39,20 +39,21 @@ async fn send_in_time(desk: &Desk, copies: &[Copy]) -> Vec<Copy> {
 }
 
 #[tokio::test]
-async fn a_lookup_that_hangs_does_not_delay_entries_while_all_markets_are_open() {
-    let desk = desk_at("lookup_hangs", 0, MARKET_WAIT).await;
-    let copies = three_orders(&desk).await;
-    let gate = Gate::new();
-    desk.fake().script(Behaviour::HoldRead(gate.clone()));
+async fn a_lookup_that_hangs_does_not_delay_entries_at_any_hour() {
+    for (name, seconds) in [("lookup_hangs", 0), ("lookup_night", until(20, 30))] {
+        let desk = desk_at(name, seconds, MARKET_WAIT).await;
+        let copies = three_orders(&desk).await;
+        let gate = Gate::new();
+        desk.fake().script(Behaviour::HoldRead(gate.clone()));
 
-    let sent = send_in_time(&desk, &copies).await;
+        let sent = send_in_time(&desk, &copies).await;
 
-    assert_eq!(states(&sent), [CopyState::Sent; 6]);
-    assert_eq!((desk.requests().len(), desk.lookups()), (3, 1));
-    gate.open();
+        assert_eq!(states(&sent), [CopyState::Sent; 6], "{name}");
+        assert_eq!((desk.requests().len(), desk.lookups()), (3, 1), "{name}");
+        gate.open();
+    }
 }
 
-/// At 15:29 it does not matter yet, and at 15:31 it does.
 #[tokio::test]
 async fn a_lookup_that_took_too_long_is_still_remembered() {
     let desk = desk_at("lookup_goes_on", until(15, 29), MARKET_WAIT).await;
@@ -117,70 +118,4 @@ async fn a_failure_is_remembered_for_5_seconds() {
         assert_eq!(states(&sent), [CopyState::Sent; 2]);
         assert_eq!(desk.lookups(), lookups, "order {number}");
     }
-}
-
-/// In the evening the answer decides, so the entry waits for it and asks again.
-#[tokio::test]
-async fn a_failed_lookup_is_repeated_while_the_answer_matters() {
-    let desk = desk_at("lookup_again", until(15, 40), MARKET_WAIT).await;
-    let code = "instruments_unavailable";
-    desk.fake()
-        .script(Behaviour::RefuseReads { code, times: 2 });
-    let sent = desk.send(&three_orders(&desk).await).await;
-    assert_eq!(states(&sent), [CopyState::Sent; 6]);
-    assert_eq!(desk.lookups(), 3, "all of them share every try");
-}
-
-/// The answer takes longer than an entry waits when every market is open.
-#[tokio::test]
-async fn an_entry_waits_for_a_slow_answer_that_matters() {
-    let desk = desk_at("slow_answer", until(15, 40), MARKET_WAIT).await;
-    let copies = desk.buy(75).await;
-    let gate = Gate::new();
-    desk.fake().script(Behaviour::HoldRead(gate.clone()));
-
-    let (sent, ()) = tokio::join!(send_in_time(&desk, &copies), async {
-        gate.reached().await;
-        tokio::time::sleep(3 * MARKET_WAIT).await;
-        gate.open();
-    });
-
-    assert_eq!(states(&sent), [CopyState::Sent; 2]);
-    assert_eq!(desk.lookups(), 1);
-}
-
-#[tokio::test]
-async fn an_entry_that_gets_too_old_while_its_market_is_read_is_not_sent() {
-    let desk = desk_at("slow_instrument", until(15, 40), MARKET_WAIT).await;
-    let copies = desk.buy(75).await;
-    let gate = Gate::new();
-    desk.fake().script(Behaviour::HoldRead(gate.clone()));
-
-    let (sent, ()) = tokio::join!(send_in_time(&desk, &copies), async {
-        gate.reached().await;
-        desk.pass(25).await;
-        gate.open();
-    });
-
-    assert_eq!(states(&sent), [CopyState::Skipped; 2]);
-    assert_eq!(sent[0].reason, Some(SkipReason::TooLate));
-    assert_eq!(desk.requests().len(), 0);
-}
-
-/// The wait after a refusal ends when the first markets have closed. Now it
-/// matters which market it is, so Cirrus is asked again.
-#[tokio::test]
-async fn a_market_is_asked_for_again_when_it_begins_to_matter() {
-    let desk = desk_at("lookup_later", until(15, 30) - 1, MARKET_WAIT).await;
-    let code = "instruments_unavailable";
-    desk.fake()
-        .script(Behaviour::RefuseReads { code, times: 1 });
-    let code = "service_unavailable";
-    desk.fake()
-        .script(Behaviour::RefuseTimes { code, times: 1 });
-
-    let sent = desk.sent(75).await;
-
-    assert_eq!(states(&sent), [CopyState::Sent; 2]);
-    assert_eq!((desk.requests().len(), desk.lookups()), (2, 2));
 }

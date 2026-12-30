@@ -10,10 +10,7 @@ use tradinx_core::{
     Book, Contracts, Copy, Cover, Follower, Setup, Side, Size, SkipReason,
 };
 
-use super::super::calendar::known;
-use super::super::hours::{is_open, Market, Purpose};
 use super::super::market::{contracts_now, contracts_of};
-use super::super::special::{Contract, Known};
 use super::super::Ctx;
 use super::save::{is_waiting, Tries};
 use crate::india;
@@ -26,12 +23,6 @@ pub struct Checked {
     pub copy: Copy,
     setup: Option<Setup>,
     book: Option<Book>,
-    /// None when it is not known.
-    market: Option<Market>,
-    /// Of days that are not like others.
-    days: Known,
-    /// It trades at any hour.
-    is_paper: bool,
     /// The lead does not hold what its orders say.
     is_unclear: bool,
     /// Those that say whether it is a sold option without its cover.
@@ -40,25 +31,17 @@ pub struct Checked {
 
 impl Checked {
     /// Reads the newest setup and book.
-    pub async fn read(
-        ctx: &Ctx,
-        copy: &Copy,
-        market: Option<&Market>,
-    ) -> Result<Checked, StoreError> {
+    pub async fn read(ctx: &Ctx, copy: &Copy) -> Result<Checked, StoreError> {
         let mut tries = Tries::default();
         loop {
-            match Checked::read_once(ctx, copy, market).await {
+            match Checked::read_once(ctx, copy).await {
                 Err(error) if tries.go_on(ctx, &error).await => {}
                 result => return result,
             }
         }
     }
 
-    async fn read_once(
-        ctx: &Ctx,
-        copy: &Copy,
-        market: Option<&Market>,
-    ) -> Result<Checked, StoreError> {
+    async fn read_once(ctx: &Ctx, copy: &Copy) -> Result<Checked, StoreError> {
         let book = ctx.store.book(&ctx.user, &copy.setup_id).await?;
         let setup = ctx.setup(&copy.setup_id).await?;
         let follower = setup.as_ref().and_then(|setup| follower_of(setup, copy));
@@ -71,9 +54,6 @@ impl Checked {
             copy: copy.clone(),
             setup,
             book,
-            market: market.cloned(),
-            days: known(ctx),
-            is_paper: ctx.papers.is_listed(&copy.follower),
             is_unclear: ctx.unclear.has(&copy.setup_id, &copy.key.instrument),
             contracts,
         })
@@ -85,7 +65,8 @@ impl Checked {
     }
 
     /// Whether the entry may be sent `wait` after `now`. `filled_at` is the time
-    /// of the lead's fill. Without a wait this is the last look.
+    /// of the lead's fill. Without a wait this is the last look. The hours of the market
+    /// do not matter: what the broker does with the order then is for the broker to say.
     pub fn allows(
         &self,
         filled_at: Option<DateTime<Utc>>,
@@ -96,18 +77,7 @@ impl Checked {
         // A time that does not exist is too late.
         let at = wait.and_then(|wait| now.checked_add_signed(wait));
         let at = at.ok_or(SkipReason::TooLate)?;
-        self.allows_at(filled_at, at)?;
-        // It can become known during the wait.
-        let is_told_later = self.market.is_none() && at > now;
-        let of = Contract {
-            instrument: Some(&self.copy.key.instrument),
-            market: self.market.as_ref(),
-        };
-        match is_told_later || self.is_paper || is_open(of, Purpose::Entry, at, &self.days) {
-            true => Ok(()),
-            // The broker could keep the order for the next day.
-            false => Err(SkipReason::MarketClosed),
-        }
+        self.allows_at(filled_at, at)
     }
 
     fn allows_at(

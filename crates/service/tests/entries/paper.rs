@@ -80,23 +80,6 @@ async fn nobody_is_asked_while_real_accounts_are_allowed() {
     assert_eq!(reads(&desk), 0);
 }
 
-/// From 10:30 to 20:30, in India. Nobody was asked before.
-#[tokio::test]
-async fn after_closing_a_paper_account_gets_its_entry_and_a_real_one_does_not() {
-    let mut desk = on_paper("paper_night", &["F1", "F2"]).await;
-    desk.use_broker("F1", Some("paper"));
-    desk.use_broker("F2", Some("some-broker"));
-    desk.jump(10 * 3600).await;
-
-    let sent = desk.sent(75).await;
-
-    assert_eq!(states(&sent), [CopyState::Sent, CopyState::Skipped]);
-    assert_eq!(sent[1].reason, Some(SkipReason::MarketClosed));
-    let requests = desk.requests();
-    assert_eq!(requests.len(), 1);
-    assert!(!requests[0].body.contains("F2"), "{}", requests[0].body);
-}
-
 /// Just before the lead buys again.
 #[tokio::test]
 async fn an_account_that_has_become_a_real_one_gets_no_entry() {

@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use tradinx_core::{Copy, SkipReason};
 
-use super::super::market::market_of;
 use super::check::Checked;
 use super::save::skip;
 use super::send::{Ended, Sending};
@@ -18,9 +17,8 @@ impl Sending<'_> {
     /// One that may not be sent any more has ended, at the latest after the longest
     /// delay of its follower. Only this entry waits: call it for each on its own.
     pub(super) async fn wait_for_cover(&self, copy: Copy) -> Result<Copy, Ended> {
-        let market = market_of(self.ctx, &copy.key.instrument).await;
         loop {
-            let checked = match Checked::read(self.ctx, &copy, market.as_ref()).await {
+            let checked = match Checked::read(self.ctx, &copy).await {
                 Ok(checked) => checked,
                 Err(error) => {
                     tracing::error!(copy = copy.id, %error, "an entry was not checked");

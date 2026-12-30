@@ -1,7 +1,10 @@
 //! Counting: from the orders that are known to the saved copy and the book.
 
-use tradinx_core::{Book, Copy, CopyKind};
+use tradinx_core::{Book, Copy, CopyKind, SkipReason};
 
+use super::super::calendar::is_open;
+use super::super::hours::Purpose;
+use super::super::market::market_now;
 use super::super::Ctx;
 use super::answer::Answer;
 use super::counted::{updated, why_unfilled, Change, Situation};
@@ -22,6 +25,20 @@ pub async fn count(ctx: &Ctx, copy_id: &str, answer: Option<&Answer>) -> Result<
     }
 }
 
+/// Some brokers keep an order until the market opens, so the price is not why it did not
+/// fill.
+fn is_after_closing(ctx: &Ctx, copy: &Copy) -> bool {
+    let instrument = &copy.key.instrument;
+    let market = market_now(ctx, instrument);
+    !is_open(
+        ctx,
+        &copy.follower,
+        instrument,
+        market.as_ref(),
+        Purpose::Exit,
+    )
+}
+
 /// The copy is read before the book: when somebody ends the entry in between,
 /// the copy is no longer the saved one and nothing is written.
 async fn count_once(ctx: &Ctx, copy_id: &str, answer: Option<&Answer>) -> Result<Copy, StoreError> {
@@ -34,7 +51,12 @@ async fn count_once(ctx: &Ctx, copy_id: &str, answer: Option<&Answer>) -> Result
     let now = ctx.clock.now();
     let after = match match_entry(&answered, &ctx.known.orders(&before.follower)) {
         Some(progress) => {
-            let why = why_unfilled(&before, setup.as_ref(), now);
+            let why = match why_unfilled(&before, setup.as_ref(), now) {
+                SkipReason::PriceMoved if is_after_closing(ctx, &before) => {
+                    SkipReason::MarketClosed
+                }
+                why => why,
+            };
             updated(&answered, &progress, why)
         }
         None => answered,

@@ -60,7 +60,7 @@ pub struct Timings {
     pub login_wait: Duration,
     /// Before the next try of a call that did nothing. Cirrus can ask for more.
     pub retry_wait: Duration,
-    /// How long an entry waits to know its market while every market is open.
+    /// How long an order waits for what Cirrus says about its instrument.
     pub market_wait: Duration,
     /// How long nobody asks again for a market after a failure.
     pub market_retry: Duration,

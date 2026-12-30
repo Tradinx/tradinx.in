@@ -14,11 +14,9 @@ use chrono::{DateTime, Utc};
 use futures_util::future::{join, join_all};
 use tradinx_core::{Copy, CopyKind, CopyState, Secret, SkipReason};
 
-use super::super::hours::{Market, Purpose};
 use super::super::ids::client_tag;
 use super::super::login::Login;
-use super::super::market::{market_by_now, market_of};
-use super::super::paper::{ask_after_closing, ask_who_is_paper, may_enter, Since};
+use super::super::paper::{ask_who_is_paper, may_enter, Since};
 use super::super::Ctx;
 use super::check::Checked;
 use super::own_units::is_against;
@@ -149,11 +147,9 @@ impl<'a> Sending<'a> {
     ) -> (Option<Prepared>, Vec<Copy>) {
         let (mut left, mut ended, mut wait) = (copies, Vec::new(), wait);
         let mut since = self.heard;
-        while let Some(first) = left.first() {
-            let instrument = first.key.instrument.clone();
-            let market = market_of(self.ctx, &instrument).await;
+        while !left.is_empty() {
             if !wait.is_zero() {
-                let (in_time, late) = self.check_all(left, market.as_ref(), wait, since).await;
+                let (in_time, late) = self.check_all(left, wait, since).await;
                 ended.extend(late);
                 left = copies_of(&in_time);
                 if left.is_empty() {
@@ -165,10 +161,7 @@ impl<'a> Sending<'a> {
             match login.token(self.ctx).await {
                 Ok(token) => {
                     ask_who_is_paper(self.ctx, since).await;
-                    let market = market_by_now(self.ctx, &instrument, market).await;
-                    let market = market.as_ref();
-                    ask_after_closing(self.ctx, &instrument, market, Purpose::Entry).await;
-                    let (ready, late) = self.check_all(left, market, Duration::ZERO, since).await;
+                    let (ready, late) = self.check_all(left, Duration::ZERO, since).await;
                     ended.extend(late);
                     let prepared = Prepared { token, ready };
                     return (Some(prepared).filter(|it| !it.ready.is_empty()), ended);
@@ -188,24 +181,15 @@ impl<'a> Sending<'a> {
     async fn check_all(
         &self,
         copies: Vec<Copy>,
-        market: Option<&Market>,
         wait: Duration,
         since: Since,
     ) -> (Vec<Checked>, Vec<Copy>) {
-        let checks = copies
-            .iter()
-            .map(|copy| self.check(copy, market, wait, since));
+        let checks = copies.iter().map(|copy| self.check(copy, wait, since));
         divided(join_all(checks).await)
     }
 
-    async fn check(
-        &self,
-        copy: &Copy,
-        market: Option<&Market>,
-        wait: Duration,
-        since: Since,
-    ) -> Result<Checked, Ended> {
-        let checked = match Checked::read(self.ctx, copy, market).await {
+    async fn check(&self, copy: &Copy, wait: Duration, since: Since) -> Result<Checked, Ended> {
+        let checked = match Checked::read(self.ctx, copy).await {
             Ok(checked) => checked,
             Err(error) => {
                 tracing::error!(copy = copy.id, %error, "an entry was not checked");

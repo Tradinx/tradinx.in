@@ -251,7 +251,7 @@ fn reason(reason: SkipReason) -> &'static str {
         SkipReason::ProductOff => "this product is not copied",
         SkipReason::ProductNotSupported => "units with broker funding (MTF) are not copied",
         SkipReason::TooLate => "it was too late",
-        SkipReason::MarketClosed => "the market is closed, as far as TradinX knows",
+        SkipReason::MarketClosed => "the market was closed",
         SkipReason::NoPrice => "the price of the lead is not known",
         SkipReason::PriceMoved => "the price moved too far",
         SkipReason::HoldsOtherSide => "the account still holds the other side",

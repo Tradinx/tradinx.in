@@ -193,7 +193,7 @@ Leave this running in a second terminal, and trade in the lead:
 docker compose exec tradinx tradinx copies --follow
 ```
 
-Each line is one order for one follower: when, which setup, which account, what, and what became of it. `copied` is good. `skipped` and `refused` come with the reason. Paper accounts get copies at any hour. An account with real money only gets them while its market is open, so in the evening each one is `skipped` there. Ctrl-C ends the watching and nothing else. When TradinX itself is stopped, the watching ends too. Without `--follow` it shows the newest copies and ends.
+Each line is one order for one follower: when, which setup, which account, what, and what became of it. `copied` is good. `skipped` and `refused` come with the reason. Copies go out at any hour. In the evening the broker of an account with real money usually refuses them, or does not fill them, and the line says so. Ctrl-C ends the watching and nothing else. When TradinX itself is stopped, the watching ends too. Without `--follow` it shows the newest copies and ends.
 
 ## 9. Alerts
 

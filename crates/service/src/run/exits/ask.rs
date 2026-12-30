@@ -9,13 +9,10 @@ use tradinx_cirrus::{CirrusError, ExitOrder};
 use tradinx_core::{Copy, ExitTry};
 
 use super::super::before_exit::LONGEST_LAG;
-use super::super::calendar::is_open;
 use super::super::entries::count::book_of;
-use super::super::hours::{Market, Purpose};
 use super::super::ids::exit_key;
 use super::super::known::has_passed;
 use super::super::login::Login;
-use super::super::market::market_by_now;
 use super::super::Ctx;
 use super::answer::{asked, Asked, Refusal};
 use super::ending::{is_exiting, why_dropped};
@@ -41,7 +38,6 @@ pub fn is_too_late(ctx: &Ctx, last: &ExitTry) -> bool {
 pub struct Request<'a> {
     pub ctx: &'a Ctx,
     pub copy: &'a Copy,
-    pub market: Option<Market>,
     /// True after a request that had no answer. Then nothing but its answer is
     /// clear.
     pub is_repeat: bool,
@@ -69,13 +65,11 @@ impl Request<'_> {
             quantity: last.units,
         };
         let key = exit_key(&ctx.user, &copy.id, copy.attempt);
-        let mut market = self.market.clone();
         for _ in 0..MOST_CALLS {
             let token = match login.token(ctx).await {
                 Ok(token) => token,
                 Err(error) => return Ok(self.refused(without_login(error))),
             };
-            market = market_by_now(ctx, &copy.key.instrument, market).await;
             // Nothing may come between the last look and the request, not even the clock.
             let now = ctx.clock.now();
             let (is_dropped, is_all_shown) = join(self.is_dropped(), self.is_all_shown(now)).await;
@@ -84,7 +78,7 @@ impl Request<'_> {
             if is_dropped {
                 return Ok(self.refused(Refusal::not_certain()));
             }
-            if let Some(refusal) = self.last_look(last, market.as_ref()) {
+            if let Some(refusal) = self.last_look(last) {
                 return Ok(self.refused(refusal));
             }
             if order.quantity <= 0 {
@@ -139,17 +133,7 @@ impl Request<'_> {
     }
 
     /// Why it does not leave now. Nothing is waited for here.
-    fn last_look(&self, last: &ExitTry, market: Option<&Market>) -> Option<Refusal> {
-        let copy = self.copy;
-        if !is_open(
-            self.ctx,
-            &copy.follower,
-            &copy.key.instrument,
-            market,
-            Purpose::Exit,
-        ) {
-            return Some(Refusal::closed());
-        }
+    fn last_look(&self, last: &ExitTry) -> Option<Refusal> {
         // Cirrus forgets the key some time after this, and would exit again.
         let is_too_late = self.is_repeat && is_too_late(self.ctx, last);
         // It can have turned, or the connection was lost, while the token was

@@ -7,8 +7,6 @@ use tradinx_core::{units_due, Copy, ExitTry};
 use super::super::entries::count::book_of;
 use super::super::entries::feed::read_orders;
 use super::super::entries::save::find;
-use super::super::hours::Market;
-use super::super::market::market_of;
 use super::answer::{Answer, Asked};
 use super::ask::{is_too_late, Request};
 use super::count::others_counted;
@@ -47,7 +45,6 @@ impl Sending<'_> {
         last: &ExitTry,
     ) -> Result<Round, StoreError> {
         let ctx = self.ctx;
-        let market = market_of(ctx, &copy.key.instrument).await;
         let mut waits = REPEATS.iter().chain(REPEATS.last().into_iter().cycle());
         let mut refused = None;
         while !is_too_late(ctx, last) {
@@ -58,7 +55,7 @@ impl Sending<'_> {
             }
             let answer = match refused.take() {
                 Some(answer) => answer,
-                None => match self.ask_again(copy, market.clone()).await? {
+                None => match self.ask_again(copy).await? {
                     Asked::Answered(answer) => *answer,
                     Asked::NoAnswer => continue,
                 },
@@ -81,11 +78,7 @@ impl Sending<'_> {
 
     /// The first request may never have arrived, so this one can be the one that
     /// closes the position, whatever it is by now.
-    async fn ask_again(
-        &mut self,
-        copy: &Copy,
-        market: Option<Market>,
-    ) -> Result<Asked, StoreError> {
+    async fn ask_again(&mut self, copy: &Copy) -> Result<Asked, StoreError> {
         let seen = tags_like(self.ctx, copy);
         let others = others_counted(self.ctx, copy).await?;
         // A late order can have closed its units since the last time.
@@ -105,7 +98,6 @@ impl Sending<'_> {
         let request = Request {
             ctx: self.ctx,
             copy,
-            market,
             is_repeat: true,
             is_proven: must_prove,
             others: &others,

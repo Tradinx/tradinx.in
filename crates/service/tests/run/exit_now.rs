@@ -545,10 +545,6 @@ async fn it_says_why_not() {
     // The login has given the exit again.
     until_position(&house, 150).await;
 
-    house.world.time.pass(14 * HOUR);
-    in_charge(&service).await;
-    house.looked_at().await;
-    assert_eq!(ask().await, Err(ExitNowError::MarketClosed));
     let other = Seen {
         kind: AlertKind::UnknownResult,
         ..to_exit(&house).await

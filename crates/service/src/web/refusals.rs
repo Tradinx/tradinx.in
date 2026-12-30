@@ -39,7 +39,6 @@ impl From<ExitNowError> for ApiError {
             ExitNowError::GoesOn => (LATER, "noAnswerInTime"),
             ExitNowError::AccessRemoved => (REFUSED, LOGIN_NEEDED),
             ExitNowError::LoginNeeded => (REFUSED, "brokerLoginNeeded"),
-            ExitNowError::MarketClosed => (REFUSED, "marketClosed"),
             ExitNowError::NoExit | ExitNowError::NothingOpen => (REFUSED, "nothingToExit"),
             ExitNowError::NotYet(_) => (REFUSED, "notYet"),
             ExitNowError::Changed => (REFUSED, "changed"),

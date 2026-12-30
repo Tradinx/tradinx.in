@@ -113,68 +113,50 @@ pub fn trades_options(room: &Room) {
     });
 }
 
-/// 10:30 in India plus 6 hours.
-#[tokio::test]
-async fn nothing_is_sent_after_the_market_has_closed() {
-    let mut room = Room::holding("closed", &["F1"], 75).await;
+/// It is 16:30 in India, and F1 has a real account.
+async fn after_closing(name: &str) -> Room {
+    let mut room = Room::holding(name, &["F1"], 75).await;
     trades_options(&room);
+    room.desk.use_broker("F1", Some("some-broker"));
     room.desk.jump(6 * 60 * 60).await;
     room.restart();
-    let exit = room.sell("2", 75).await.remove(0);
-    assert!(room.exits().is_empty());
-    assert_eq!(exit.state, CopyState::Rejected);
-    let alert = room.alerts().await.remove(0).alert;
-    assert_eq!(alert.kind, AlertKind::ExitNeeded);
-    assert!(alert.text.contains("The market is closed."));
-    assert_eq!(room.desk.held("F1").await, 75);
+    room
 }
 
 #[tokio::test]
-async fn a_paper_account_is_exited_after_the_market_has_closed() {
-    let mut room = Room::holding("closed_paper", &["F1"], 75).await;
-    trades_options(&room);
-    room.desk.use_broker("F1", Some("paper"));
-    room.desk.jump(6 * 60 * 60).await;
-    room.restart();
+async fn an_exit_goes_out_after_the_market_has_closed() {
+    let room = after_closing("closed").await;
     let exit = room.sell("2", 75).await.remove(0);
     assert_eq!(end(&exit), (CopyState::Copied, 75, 75));
     assert_eq!(room.desk.held("F1").await, 0);
 }
 
-/// Between two tries. The repeats of a clear refusal end with the market.
 #[tokio::test]
-async fn no_try_follows_after_the_market_has_closed() {
-    let mut room = Room::holding("closing", &["F1"], 75).await;
-    trades_options(&room);
-    // 15:44:50 in India.
-    room.desk.jump(5 * 60 * 60 + 14 * 60 + 50).await;
-    room.restart();
-    room.tell().await;
-    let code = "stale_quote";
-    room.fake()
-        .script(Behaviour::RefuseTimes { code, times: 9 });
+async fn a_refusal_after_closing_is_told_with_the_reason() {
+    let room = after_closing("closed_refused").await;
+    let reason = "broker_rejected";
+    room.fake().script(Behaviour::RefuseSlice { reason });
     let exit = room.sell("2", 75).await.remove(0);
-    assert_eq!(attempts(&room.exits()), ["x0", "x1", "x2"]);
-    assert_eq!(exit.state, CopyState::Rejected);
-    let text = room.alerts().await.remove(0).alert.text;
-    assert!(text.contains("The market is closed."), "{text}");
+    assert_eq!(room.exits().len(), 1);
+    assert_eq!(end(&exit), (CopyState::Rejected, 75, 0));
+    let alert = room.alerts().await.remove(0).alert;
+    assert_eq!(alert.kind, AlertKind::ExitNeeded);
+    assert_eq!(room.desk.held("F1").await, 75);
 }
 
-/// The token is refused, and the market closes during the wait after it.
+/// It would only fill when the market opens. By then the exit is asked for again.
 #[tokio::test]
-async fn the_clock_is_read_last_before_an_exit_leaves() {
-    let mut room = Room::holding("closing_token", &["F1"], 75).await;
-    trades_options(&room);
-    // 15:44:58 in India.
-    room.desk.jump(5 * 60 * 60 + 14 * 60 + 58).await;
-    room.restart();
+async fn an_exit_that_the_broker_keeps_after_closing_is_cancelled_and_not_repeated() {
+    let room = after_closing("closed_kept").await;
     room.tell().await;
-    let code = "unauthorized";
-    room.fake()
-        .script(Behaviour::RefuseTimes { code, times: 1 });
+    room.fake().script(Behaviour::RestUnfilled);
     let exit = room.sell("2", 75).await.remove(0);
-    assert_eq!((room.exits().len(), room.position("F1")), (1, 75));
-    assert_eq!(exit.state, CopyState::Rejected);
+    assert_eq!(room.exits().len(), 1);
+    assert_eq!(end(&exit), (CopyState::Rejected, 75, 0));
+    let orders = room.desk.orders_of("F1");
+    assert!(orders.iter().all(|order| order.state.is_final()));
+    let text = room.alerts().await.remove(0).alert.text;
+    assert!(text.contains("The market is closed"), "{text}");
 }
 
 /// The first exit takes all that is held then. An entry fills meanwhile that

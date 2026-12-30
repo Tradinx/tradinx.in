@@ -79,7 +79,7 @@ const SKIP_REASONS: Record<string, string> = {
   productOff: 'You chose not to copy this order type',
   productNotSupported: 'This order type was not supported. Broker funding (MTF) still is not',
   tooLate: 'Later than your limit',
-  marketClosed: 'The market was closed. An account with real money can only trade while it is open',
+  marketClosed: 'The market was closed, so nothing was traded',
   noPrice: 'The price of the lead is not known',
   priceMoved: 'The price moved too far before the order filled',
   holdsOtherSide: 'The account showed units on the other side',

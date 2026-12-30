@@ -4,6 +4,7 @@ use tradinx::alerts::AlertKind;
 use tradinx_core::{CopyState, Side};
 use tradinx_fake_cirrus::{Behaviour, FakeInstrument};
 
+use crate::exit_now::refused;
 use crate::house::*;
 use crate::world::{DAY, HOUR, MINUTE};
 
@@ -34,7 +35,7 @@ async fn until_read(house: &House, times: usize) {
 
 /// F1 holds 75 on Friday, and the service has read that Monday is a holiday. Then it
 /// stops, and the lead sells. It is started on Monday at 10:30, when Cirrus does not
-/// give the calendar.
+/// give the calendar. The broker refuses every exit until then.
 async fn owed_on_a_holiday(name: &str) -> (House, Service) {
     let house = House::new(name, &["F1"]).await;
     on_nse(&house);
@@ -56,14 +57,22 @@ async fn owed_on_a_holiday(name: &str) -> (House, Service) {
     house.lead(Side::Sell, 75);
     house.fake().lose_calendar(true);
     house.world.time.pass(3 * DAY);
+    house.fake().script(refused());
     let service = house.start().await;
     in_charge(&service).await;
-    house.looked_at().await;
+    house
+        .pass_until("the exit was not refused", || async {
+            house.alert(AlertKind::ExitNeeded).await.is_some()
+                && house.open_copies().await.is_empty()
+        })
+        .await;
+    house.pass(MINUTE).await;
+    house.fake().clear_script();
     (house, service)
 }
 
 #[tokio::test]
-async fn an_exit_that_is_owed_waits_until_a_holiday_is_over() {
+async fn an_exit_that_failed_on_a_holiday_is_sent_again_after_it() {
     let (house, _service) = owed_on_a_holiday("holiday_owed").await;
     let sent = house.sends();
     house.looked_at().await;

@@ -6,9 +6,6 @@ use std::time::Duration;
 
 use tradinx_core::Copy;
 
-use super::super::calendar::is_open;
-use super::super::hours::Purpose;
-use super::super::market::market_now;
 use super::super::user::owed::{give, Given};
 use super::super::Ctx;
 use super::run::start_exit;
@@ -60,17 +57,6 @@ async fn others_have_ended(ctx: &Ctx, rejected: &Copy) {
 /// What is owed by then, which can be nothing. It is an exit like any other, so
 /// everything is checked anew.
 async fn give_again(ctx: &Ctx, rejected: &Copy) -> Result<(), StoreError> {
-    let instrument = &rejected.key.instrument;
-    let market = market_now(ctx, instrument);
-    if !is_open(
-        ctx,
-        &rejected.follower,
-        instrument,
-        market.as_ref(),
-        Purpose::Exit,
-    ) {
-        return Ok(());
-    }
     let (setup_id, account) = (rejected.setup_id.clone(), rejected.follower.clone());
     let owed = (setup_id, account, rejected.key.clone());
     for _ in 0..CONFLICTS {

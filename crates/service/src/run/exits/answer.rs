@@ -115,10 +115,6 @@ impl Refusal {
         Refusal { code, text, wait }
     }
 
-    pub fn closed() -> Refusal {
-        Refusal::own(CLOSED, "The market is closed.")
-    }
-
     pub fn no_access() -> Refusal {
         Refusal::own(NO_ACCESS, "Cirrus does not accept the login any more.")
     }
