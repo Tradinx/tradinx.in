@@ -112,11 +112,6 @@ async fn combining_orders_is_saved_shown_and_changed() {
         wanted["combineMs"] = value;
         wanted
     };
-    let mut forgotten = with(Value::Null);
-    forgotten.as_object_mut().unwrap().remove("combineMs");
-    let answer = site.ask("POST", "/v1/setups", Some(forgotten)).await;
-    assert_eq!(answer.status, 400);
-
     let answer = site.ask("POST", "/v1/setups", Some(with(json!(500)))).await;
     let id = answer.done()["id"].as_str().unwrap().to_string();
     let saved = site.setup(&id).await;
@@ -128,6 +123,32 @@ async fn combining_orders_is_saved_shown_and_changed() {
     let changed = site.setup(&id).await;
     assert_eq!(changed["combineMs"], Value::Null);
     assert_ne!(changed["version"], saved["version"]);
+}
+
+/// A page that was opened before orders could be combined says nothing about it.
+#[tokio::test]
+async fn an_old_page_can_save_and_leaves_combining_as_it_is() {
+    let (house, _service, site) = off("api_old_page", &["F1"]).await;
+    let (lead, follower) = linked(&house, &site).await;
+    let mut old = input("Mine", &lead, &[&follower]);
+    old.as_object_mut().unwrap().remove("combineMs");
+    let answer = site.ask("POST", "/v1/setups", Some(old.clone())).await;
+    let id = answer.done()["id"].as_str().unwrap().to_string();
+    let made = site.setup(&id).await;
+    assert_eq!(made["combineMs"], Value::Null);
+
+    let path = format!("/v1/setups/{id}");
+    let mut change = input("Mine", &lead, &[&follower]);
+    (change["combineMs"], change["version"]) = (json!(500), made["version"].clone());
+    site.ask("PUT", &path, Some(change)).await.done();
+    old["version"] = site.setup(&id).await["version"].clone();
+    old["name"] = json!("Renamed");
+    site.ask("PUT", &path, Some(old)).await.done();
+    let after = site.setup(&id).await;
+    assert_eq!(
+        (&after["name"], &after["combineMs"]),
+        (&json!("Renamed"), &json!(500))
+    );
 }
 
 #[tokio::test]

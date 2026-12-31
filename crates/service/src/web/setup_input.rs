@@ -1,7 +1,7 @@
 //! A setup as the page sends it. It is checked like a setup file.
 
 use rust_decimal::Decimal;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use tradinx_core::{AccountId, Product, Segment, Setup};
 
 use super::errors::ApiError;
@@ -16,10 +16,10 @@ pub struct SetupInput {
     pub name: String,
     pub lead: String,
     pub followers: Vec<FollowerInput>,
-    /// None: each order of the lead is copied on its own. It must be said, so that nobody
-    /// turns it off by leaving it out.
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub combine_ms: Option<u32>,
+    /// Null: each order of the lead is copied on its own. None when nothing is said: a
+    /// page from before this could be chosen is still open, and must not turn it off.
+    #[serde(default, deserialize_with = "said")]
+    pub combine_ms: Option<Option<u32>>,
     /// Which one the user has seen. Only for a change.
     #[serde(default)]
     pub version: Option<String>,
@@ -89,6 +89,10 @@ impl ProductName {
     }
 }
 
+fn said<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<u32>>, D::Error> {
+    Option::deserialize(value).map(Some)
+}
+
 impl SetupInput {
     /// True when each account in it is known, so that nobody else must be asked.
     pub fn is_known_to(&self, numbers: &Numbers) -> bool {
@@ -97,12 +101,12 @@ impl SetupInput {
         ids.all(|id| numbers.find(id).is_some())
     }
 
-    /// `others` are the other setups of the user.
+    /// `others` are the other setups of the user, and `saved` is this one before a change.
     pub fn checked(
         &self,
         (user, setup_id): (&str, &str),
         numbers: &Numbers,
-        others: &[Setup],
+        (others, saved): (&[Setup], Option<&Setup>),
     ) -> Result<(Setup, String), ApiError> {
         let name = name(&self.name)?;
         let lead = account(numbers, "lead".to_string(), &self.lead)?;
@@ -112,7 +116,9 @@ impl SetupInput {
             id: setup_id.to_string(),
             lead: lead.0,
             followers: followers.collect::<Result<_, _>>()?,
-            combine_ms: self.combine_ms,
+            combine_ms: self
+                .combine_ms
+                .unwrap_or_else(|| saved.and_then(|setup| setup.combine_ms)),
         };
         let setup = setup_file::check(user, file, others).map_err(|error| shown(numbers, error))?;
         Ok((setup, name))

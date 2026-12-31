@@ -258,7 +258,8 @@ async fn save(shared: &Shared, user: &str, id: &str, (body, is_new): (&Bytes, bo
         false => Some(seen(shared, &look, id, &input).await?),
     };
     let others = shared.desk.store.found_setups(user).await?.rows;
-    let (setup, name) = input.checked((user, id), &look.numbers, &others)?;
+    let saved = seen.as_ref().map(|saved| &saved.setup);
+    let (setup, name) = input.checked((user, id), &look.numbers, (&others, saved))?;
     let runner = &shared.desk.runner;
     let saved = match seen {
         None => runner.create(user, &setup, &name).await,
