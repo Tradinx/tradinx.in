@@ -11,9 +11,17 @@ COPY site/package.json site/package-lock.json ./
 COPY site/tools tools
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY site .
-RUN npm run build
+# Empty: the site asks the service that it comes from.
+ARG VITE_API_URL=
+ARG VITE_SITE_URL=
+RUN VITE_API_URL="$VITE_API_URL" VITE_SITE_URL="$VITE_SITE_URL" npm run build
 
-FROM debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+# For a site that another host serves.
+FROM scratch AS site-files
+COPY --from=site /site/dist /dist
+COPY --from=site /site/tools/worker.ts /worker.ts
+
+FROM debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS service
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /src/target/release/tradinx /usr/local/bin/
 COPY --from=site /site/dist /usr/local/share/tradinx/site
