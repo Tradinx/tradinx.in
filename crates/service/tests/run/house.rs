@@ -64,7 +64,10 @@ pub fn setup(id: &str, lead: &str, followers: &[&str]) -> Setup {
     let follower = |name: &&str| Follower {
         // The next start gets the lease of a killed one only a while later.
         max_delay_secs: Some(60),
-        ..Follower::with_starting_limits(account(name), Size::Multiplier(dec!(1)))
+        max_lots: Some(20),
+        daily_loss: Some(dec!(10000)),
+        max_gap_pct: Some(dec!(1)),
+        ..Follower::new(account(name), Size::Multiplier(dec!(1)))
     };
     Setup {
         id: id.into(),
@@ -72,6 +75,7 @@ pub fn setup(id: &str, lead: &str, followers: &[&str]) -> Setup {
         lead: account(lead),
         followers: followers.iter().map(follower).collect(),
         state: SetupState::Off,
+        combine_ms: None,
     }
 }
 

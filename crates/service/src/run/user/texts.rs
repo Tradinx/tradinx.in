@@ -327,6 +327,7 @@ mod tests {
             lead: account("L"),
             state: SetupState::On,
             followers: Vec::new(),
+            combine_ms: None,
         };
         let differs = LeadDiffers {
             key: PositionKey {
@@ -367,6 +368,7 @@ mod tests {
             lead: AccountId("L".into()),
             followers: Vec::new(),
             state: SetupState::On,
+            combine_ms: None,
         };
         let names = BTreeSet::from([&account]);
         let texts = [

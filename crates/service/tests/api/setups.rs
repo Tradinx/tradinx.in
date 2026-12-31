@@ -104,6 +104,33 @@ async fn every_limit_can_be_left_open_but_none_can_be_forgotten() {
 }
 
 #[tokio::test]
+async fn combining_orders_is_saved_shown_and_changed() {
+    let (house, _service, site) = off("api_combine", &["F1"]).await;
+    let (lead, follower) = linked(&house, &site).await;
+    let with = |value: Value| {
+        let mut wanted = input("Mine", &lead, &[&follower]);
+        wanted["combineMs"] = value;
+        wanted
+    };
+    let mut forgotten = with(Value::Null);
+    forgotten.as_object_mut().unwrap().remove("combineMs");
+    let answer = site.ask("POST", "/v1/setups", Some(forgotten)).await;
+    assert_eq!(answer.status, 400);
+
+    let answer = site.ask("POST", "/v1/setups", Some(with(json!(500)))).await;
+    let id = answer.done()["id"].as_str().unwrap().to_string();
+    let saved = site.setup(&id).await;
+    assert_eq!(saved["combineMs"], 500);
+    let mut change = with(Value::Null);
+    change["version"] = saved["version"].clone();
+    let path = format!("/v1/setups/{id}");
+    site.ask("PUT", &path, Some(change)).await.done();
+    let changed = site.setup(&id).await;
+    assert_eq!(changed["combineMs"], Value::Null);
+    assert_ne!(changed["version"], saved["version"]);
+}
+
+#[tokio::test]
 async fn a_mistake_names_its_field_and_saves_nothing() {
     let (house, _service, site) = off("api_mistakes", &["F1"]).await;
     let (lead, follower) = linked(&house, &site).await;
@@ -122,6 +149,8 @@ async fn a_mistake_names_its_field_and_saves_nothing() {
         ("/name", json!("a\nb"), "name"),
         ("/name", json!(null), "name"),
         ("/lead", json!("nobody"), "lead"),
+        ("/combineMs", json!(5_001), "combineMs"),
+        ("/combineMs", json!("soon"), "combineMs"),
         ("/lead", json!(used), "lead"),
         ("/lead", json!(follower), "followers[0].account"),
         ("/followers", json!([]), "followers"),

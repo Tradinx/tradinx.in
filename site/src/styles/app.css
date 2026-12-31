@@ -96,6 +96,10 @@ th,td{padding:11px 14px 11px 0;border-bottom:1px solid var(--line);vertical-alig
 .choice:has(:disabled){background:var(--wash);cursor:not-allowed}
 .size-row{display:grid;gap:12px;align-items:center;padding:14px 0;border-top:1px solid var(--line)}
 .size-row p{font-size:15px}
+.combine{display:grid;gap:10px;padding-top:18px;border-top:1px solid var(--line)}
+.combine p{margin:0;font-size:15px;color:var(--soft)}
+.combine .check{color:var(--ink);font-weight:700}
+.combine>div{max-width:260px}
 .review-list{display:grid;grid-template-columns:90px minmax(0,1fr);gap:14px}
 
 @container (max-width:639.98px){

@@ -10,7 +10,7 @@ fn acc(id: &str) -> AccountId {
 }
 
 fn follower(id: &str) -> Follower {
-    Follower::with_starting_limits(acc(id), Size::FixedLots(1))
+    Follower::new(acc(id), Size::FixedLots(1))
 }
 
 fn setup_of(id: &str, lead: &str, followers: Vec<Follower>) -> Setup {
@@ -20,6 +20,7 @@ fn setup_of(id: &str, lead: &str, followers: Vec<Follower>) -> Setup {
         lead: acc(lead),
         followers,
         state: SetupState::Off,
+        combine_ms: None,
     }
 }
 
@@ -33,11 +34,11 @@ fn with_follower(change: impl FnOnce(Follower) -> Follower) -> Setup {
 }
 
 #[test]
-fn starting_limits_match_the_design() {
-    let f = Follower::with_starting_limits(acc("F1"), Size::FixedLots(1));
+fn a_new_follower_has_no_limits() {
+    let f = Follower::new(acc("F1"), Size::FixedLots(1));
     assert_eq!(
         (f.max_lots, f.daily_loss, f.max_delay_secs, f.max_gap_pct),
-        (Some(20), Some(dec!(10000)), Some(10), Some(dec!(1)))
+        (None, None, None, None)
     );
     assert_eq!(
         f.segments,
@@ -163,7 +164,7 @@ fn no_limit_at_all_is_allowed() {
 /// Something that is gone from the store must not turn a limit off.
 #[test]
 fn a_saved_follower_must_say_that_it_has_no_limit() {
-    let follower = Follower::with_starting_limits(acc("F1"), Size::FixedLots(1));
+    let follower = Follower::new(acc("F1"), Size::FixedLots(1));
     let saved = serde_json::to_value(without_limits(follower)).unwrap();
     let read = |saved: &serde_json::Value| serde_json::from_value::<Follower>(saved.clone());
     assert_eq!(read(&saved).unwrap().max_lots, None);
@@ -247,4 +248,31 @@ fn mtf_is_the_unsupported_product() {
         products.map(Product::is_supported),
         [true, true, true, false]
     );
+}
+
+#[test]
+fn orders_are_combined_for_a_tenth_of_a_second_to_five_seconds() {
+    let check = |combine_ms| {
+        let setup = Setup {
+            combine_ms,
+            ..setup("L", 1)
+        };
+        validate(&setup, &[])
+    };
+    for right in [None, Some(100), Some(500), Some(5_000)] {
+        assert_eq!(check(right), Ok(()));
+    }
+    for wrong in [0, 99, 5_001] {
+        assert_eq!(check(Some(wrong)), Err(SetupError::BadCombineTime));
+    }
+}
+
+/// Those from before there was this choice.
+#[test]
+fn a_saved_setup_without_the_choice_combines_nothing() {
+    let mut saved = serde_json::to_value(setup("L", 1)).unwrap();
+    saved.as_object_mut().unwrap().remove("combine_ms").unwrap();
+    let read: Setup = serde_json::from_value(saved).unwrap();
+    assert_eq!(read, setup("L", 1));
+    assert_eq!(read.combine_ms, None);
 }

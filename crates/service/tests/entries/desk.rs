@@ -57,16 +57,26 @@ pub fn key(instrument: &str) -> PositionKey {
     }
 }
 
+pub fn follower(name: &str, size: Size) -> Follower {
+    Follower {
+        max_lots: Some(20),
+        daily_loss: Some(dec!(10000)),
+        max_delay_secs: Some(10),
+        max_gap_pct: Some(dec!(1)),
+        ..Follower::new(account(name), size)
+    }
+}
+
 /// `setup` with followers that copy one to one.
 pub fn setup(followers: &[&str]) -> Setup {
-    let follower =
-        |name: &&str| Follower::with_starting_limits(account(name), Size::Multiplier(dec!(1)));
+    let follower = |name: &&str| follower(name, Size::Multiplier(dec!(1)));
     Setup {
         id: "S1".into(),
         user: USER.into(),
         lead: account("L1"),
         followers: followers.iter().map(follower).collect(),
         state: SetupState::On,
+        combine_ms: None,
     }
 }
 

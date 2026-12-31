@@ -52,7 +52,13 @@ struct Case {
 
 impl Case {
     fn passing() -> Case {
-        let follower = Follower::with_starting_limits(account(), Size::FixedLots(1));
+        let follower = Follower {
+            max_lots: Some(20),
+            daily_loss: Some(dec!(10000)),
+            max_delay_secs: Some(10),
+            max_gap_pct: Some(dec!(1)),
+            ..Follower::new(account(), Size::FixedLots(1))
+        };
         Case {
             setup: Setup {
                 id: "S1".to_string(),
@@ -60,6 +66,7 @@ impl Case {
                 lead: AccountId("L".to_string()),
                 followers: vec![follower.clone()],
                 state: SetupState::On,
+                combine_ms: None,
             },
             follower,
             fill: Fill {

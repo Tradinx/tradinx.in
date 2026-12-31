@@ -16,6 +16,8 @@ export type Draft = {
   followers: FollowerDraft[]
   /** For followers that are added. */
   rules: Rules
+  /** Seconds. Null: orders of the lead are not combined. */
+  combineSecs: string | null
 }
 
 export const PREVIEW_LOTS = 2
@@ -24,15 +26,23 @@ const HIGHEST_GAP = '10'
 const WHOLE = /^\d{1,6}$/
 const MOST_DIGITS = 12
 
-export const STARTING_LIMITS: Limits = { maxLots: '20', dailyLoss: '10000', maxDelaySecs: '10', maxGapPct: '1' }
+export const STARTING_LIMITS: Limits = { maxLots: '', dailyLoss: '', maxDelaySecs: '', maxGapPct: '' }
+export const RECOMMENDED_COMBINE_SECS = '0.5'
+export const COMBINE_SECS = { shortest: '0.1', longest: '5' }
+const SECOND_MS = 1000
 export const START_SIZE: SizeDraft = { by: 'multiplier', amount: '1' }
 export const startingRules = (limits: Limits): Rules => ({ ...limits, segments: ['options', 'futures'], products: ['intraday', 'carryForward'] })
-export const emptyDraft = (limits: Limits): Draft => ({ name: null, lead: null, followers: [], rules: startingRules(limits) })
+export const emptyDraft = (limits: Limits): Draft => ({ name: null, lead: null, followers: [], rules: startingRules(limits), combineSecs: null })
 
 const isPositive = (text: string): boolean => isDecimal(text) && text.length <= MOST_DIGITS && isAbove(text, '0')
 const isWhole = (text: string): boolean => WHOLE.test(text) && Number(text) > 0
 
 export const isSizeOk = ({ by, amount }: SizeDraft): boolean => (by === 'fixedLots' ? isWhole(amount) : isPositive(amount))
+
+/** Milliseconds are the smallest part that the service knows. */
+const IN_MS = /^\d+(\.\d{1,3})?$/
+export const isCombineOk = (secs: string | null): boolean =>
+  secs === null || (IN_MS.test(secs) && !isAbove(COMBINE_SECS.shortest, secs) && !isAbove(secs, COMBINE_SECS.longest))
 
 export type RuleErrors = Partial<Record<keyof Rules, string>>
 
@@ -80,8 +90,10 @@ export const followerDraft = ({ account, size, ...row }: FollowerInput): Followe
   },
 })
 
-export const draftOf = (setup: Pick<Setup, 'name' | 'lead' | 'followers'>, rules: Rules): Draft => ({
+type Saved = Pick<Setup, 'name' | 'lead' | 'followers' | 'combineMs'>
+export const draftOf = (setup: Saved, rules: Rules): Draft => ({
   name: setup.name, lead: setup.lead, followers: setup.followers.map(followerDraft), rules,
+  combineSecs: setup.combineMs === null ? null : String(setup.combineMs / SECOND_MS),
 })
 
 export const followerInput = ({ account, size, rules }: FollowerDraft): FollowerInput => ({
@@ -93,12 +105,13 @@ export const followerInput = ({ account, size, rules }: FollowerDraft): Follower
 
 export const toInput = (draft: Draft, name: string): SetupInput => ({
   name: draft.name?.trim() || name, lead: draft.lead ?? '', followers: draft.followers.map(followerInput),
+  combineMs: draft.combineSecs === null ? null : Math.round(Number(draft.combineSecs) * SECOND_MS),
 })
 
 /** Only what a change may say, without results and states. */
 const inputOfFollower = ({ state: _state, leftOut: _leftOut, pnlToday: _pnl, open: _open, ...input }: Follower): FollowerInput => input
-export const inputOf = ({ name, lead, followers }: Pick<Setup, 'name' | 'lead' | 'followers'>): SetupInput => ({
-  name, lead: lead ?? '', followers: followers.map(inputOfFollower),
+export const inputOf = ({ name, lead, followers, combineMs }: Saved): SetupInput => ({
+  name, lead: lead ?? '', followers: followers.map(inputOfFollower), combineMs,
 })
 
 const isEqual = (a: Rules, b: Rules): boolean => {

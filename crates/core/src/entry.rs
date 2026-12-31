@@ -154,7 +154,7 @@ pub fn check_entry(
         return Err(SkipReason::LoginNeeded);
     }
     check_allowed(follower, segment, fill.key.product)?;
-    check_delay(follower, fill.at, conditions.now)?;
+    check_delay(setup, follower, fill.at, conditions.now)?;
     if conditions.unclear.contains(&fill.key.instrument) {
         return Err(SkipReason::LeadPositionUnclear);
     }
@@ -205,8 +205,9 @@ fn check_allowed(
 
 /// Whether the lead's fill is still recent enough for the follower. A fill with
 /// no known time counts as too old, unless there is no limit. Checked again just before
-/// an entry is sent.
+/// an entry is sent. The time that the user lets TradinX wait for more fills does not count.
 pub fn check_delay(
+    setup: &Setup,
     follower: &Follower,
     filled_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
@@ -215,6 +216,7 @@ pub fn check_delay(
         return Ok(());
     };
     let longest = TimeDelta::seconds(i64::from(longest));
+    let longest = longest + setup.combine_time().unwrap_or_default();
     match filled_at {
         Some(at) if now.signed_duration_since(at) <= longest => Ok(()),
         _ => Err(SkipReason::TooLate),

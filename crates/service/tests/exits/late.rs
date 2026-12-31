@@ -2,7 +2,7 @@
 
 use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
-use tradinx_core::{Copy, CopyState, Follower, FollowerState, OrderState, Setup, Side, Size};
+use tradinx_core::{Copy, CopyState, FollowerState, OrderState, Setup, Side, Size};
 use tradinx_fake_cirrus::{Behaviour, Settlement};
 
 use crate::desk::*;
@@ -60,7 +60,7 @@ async fn units_that_nothing_exits_are_an_alert_that_is_saved() {
 async fn a_late_fill_that_closes_wanted_units_is_told() {
     let size = Size::Multiplier(dec!(3));
     let setup = Setup {
-        followers: vec![Follower::with_starting_limits(account("F1"), size)],
+        followers: vec![follower("F1", size)],
         ..setup(&[])
     };
     let mut room = Room::starting("holds_less", setup, 75).await;

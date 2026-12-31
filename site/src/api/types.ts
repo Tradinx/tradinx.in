@@ -27,7 +27,8 @@ export type Kinds = { segments: Segment[]; products: Product[] }
 export type Size = { multiplier: string } | { fixedLots: number }
 
 export type FollowerInput = { account: string; size: Size } & Limits & Kinds
-export type SetupInput = { name: string; lead: string; followers: FollowerInput[] }
+/** `combineMs`: so long after a fill of the lead TradinX waits for more, and copies all of them with one order. Null: each order of the lead is copied on its own. */
+export type SetupInput = { name: string; lead: string; followers: FollowerInput[]; combineMs: number | null }
 /** `version` is that of the setup that was changed here. */
 export type SetupChange = SetupInput & { version: string }
 
@@ -73,6 +74,7 @@ export type Setup = {
   state: SetupState
   lead: string | null
   followers: Follower[]
+  combineMs: number | null
   start: Start
   notLoggedIn: string[]
   version: string

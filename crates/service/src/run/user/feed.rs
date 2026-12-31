@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use tradinx_cirrus::{FeedEvent, HoldingRow, OrderData, PositionRow};
-use tradinx_core::{AccountId, Seen};
+use tradinx_core::AccountId;
 
 use super::super::entries::{
     forget_all_positions, forget_positions, take_holdings, take_orders, take_positions,
 };
+use super::combining::Came;
 use super::rows::oldest_first;
 use super::state::UserLoop;
 use crate::store::StoreError;
@@ -135,7 +136,7 @@ impl UserLoop {
         }
         self.sweep().await?;
         for (account, orders) in &set.orders {
-            self.on_lead_rows(account, &oldest_first(orders), Seen::AfterReconnect)
+            self.on_lead_rows(account, &oldest_first(orders), Came::Book)
                 .await?;
         }
         self.ask_what_is_owed(None).await;
@@ -152,9 +153,13 @@ impl UserLoop {
         account: &AccountId,
         orders: &[OrderData],
     ) -> Result<(), StoreError> {
+        let came = match self.rows.has_news(account, orders) {
+            true => Came::Book,
+            false => Came::KnownBook,
+        };
         self.hear(account, orders);
         take_orders(&self.ctx, account, orders, true).await;
-        self.on_lead_rows(account, &oldest_first(orders), Seen::AfterReconnect)
+        self.on_lead_rows(account, &oldest_first(orders), came)
             .await
     }
 
@@ -168,6 +173,6 @@ impl UserLoop {
         self.rows.update(account, order, self.ctx.clock.now());
         let one = std::slice::from_ref(order);
         take_orders(&self.ctx, account, one, false).await;
-        self.on_lead_rows(account, one, Seen::Live).await
+        self.on_lead_rows(account, one, Came::Live).await
     }
 }

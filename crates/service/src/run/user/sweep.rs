@@ -98,8 +98,9 @@ impl UserLoop {
         let tick = tick_now(&self.ctx, &copy.key.instrument);
         if let Some(tick) = tick {
             let book = store.book(user, &copy.setup_id).await;
-            let price = book.ok().flatten();
-            let price = price.and_then(|book| saved_price(&book, &copy.lead_order_id));
+            let book = book.ok().flatten();
+            let price = book.as_ref();
+            let price = price.and_then(|book| saved_price(book, &copy.lead_order_id));
             if let Some(price) = price {
                 self.price(&copy.setup_id, &copy.lead_order_id, price, tick)
                     .await;
@@ -107,10 +108,16 @@ impl UserLoop {
             }
             let setup = store.setup(user, &copy.setup_id).await.ok().flatten();
             if let Some(setup) = setup {
-                let order = self.rows.lead_order(&setup.lead, &copy.lead_order_id);
-                let order = order.filter(|order| order.average_price.is_some());
-                let order: Vec<_> = order.into_iter().collect();
-                self.count_in(&setup, &order, Seen::Live).await?;
+                let pieces = book
+                    .iter()
+                    .flat_map(|book| book.pieces_of(&copy.lead_order_id));
+                let ids = pieces
+                    .map(|(id, _)| id)
+                    .chain([copy.lead_order_id.as_str()]);
+                let orders = ids.filter_map(|id| self.rows.lead_order(&setup.lead, id));
+                let orders = orders.filter(|order| order.average_price.is_some());
+                let orders: Vec<_> = orders.collect();
+                self.count_in(&setup, &orders, Seen::Live).await?;
             }
         }
         // The wait begins when this loop sees the entry. After a start the price

@@ -6,8 +6,8 @@ use mongodb::bson::serialize_to_vec;
 use rust_decimal_macros::dec;
 use tradinx::store::{Lease, Saved, StoreError};
 use tradinx_core::{
-    on_lead_order, Book, Conditions, LeadOrder, OrderState, Seen, Segment, Setup, SetupState, Side,
-    Step,
+    on_lead_order, on_lead_orders, Book, Conditions, LeadOrder, OrderState, Seen, Segment, Setup,
+    SetupState, Side, Step,
 };
 
 use crate::mongo::TestDb;
@@ -187,6 +187,36 @@ async fn a_new_book_replaces_the_one_that_was_read_and_goes_on_from_its_version(
         .save_step(&lease, USER, &running(), book.version, &old_step)
         .await;
     assert_eq!(late, Err(StoreError::Conflict));
+}
+
+/// Two orders of the broker were copied as one. Its list knows only the two.
+#[tokio::test]
+async fn a_new_book_never_begins_before_a_piece_that_was_counted() {
+    let (db, lease, book) = turned_on("old_pieces").await;
+    let piece = |number: u32, units| LeadOrder {
+        order_id: Some(format!("20270115-{number}")),
+        ..order(units)
+    };
+    let conditions = Conditions {
+        now: now(),
+        logged_in: [account("F")].into(),
+        day_pnl: BTreeMap::new(),
+        day_unreadable: BTreeSet::new(),
+        unclear: BTreeSet::new(),
+    };
+    let (orders, tick) = ([piece(7, 10), piece(8, 10)], dec!(0.05));
+    let live = Seen::Live;
+    let step = on_lead_orders(&book, &running(), &orders, tick, "app", live, &conditions);
+    assert_eq!(save(&db, &lease, &step).await, Saved::New(vec![]));
+    let version = Some(saved_book(&db).await.version);
+
+    let begin = |orders: &[LeadOrder]| Book::begin("S1", orders, &[(key("I1"), 20)]);
+    for old in [begin(&[piece(7, 10)]), begin(&[piece(7, 10), piece(8, 5)])] {
+        let refused = begin_again(&db, &lease, version, &old).await;
+        assert_eq!(refused, Err(StoreError::OldOrders));
+    }
+    let fresh = begin_again(&db, &lease, version, &begin(&orders)).await;
+    assert!(fresh.is_ok(), "{fresh:?}");
 }
 
 #[tokio::test]

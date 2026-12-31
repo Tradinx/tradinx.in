@@ -1,18 +1,17 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::types::{AccountId, Product, Segment};
 
 const MAX_FOLLOWERS: usize = 20;
-const STARTING_MAX_LOTS: u32 = 20;
-const STARTING_DAILY_LOSS: i64 = 10_000;
-const STARTING_MAX_DELAY_SECS: u32 = 10;
-const STARTING_MAX_GAP_PCT: i64 = 1;
 const HIGHEST_GAP_PCT: i64 = 10;
+/// `Setup::combine_ms`, in milliseconds.
+const SHORTEST_COMBINE: u32 = 100;
+const LONGEST_COMBINE: u32 = 5_000;
 
 /// How a follower's order size is worked out from the lead's.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,6 +87,12 @@ impl Setup {
         }
     }
 
+    /// How long fills of the lead are held back to be copied together.
+    pub fn combine_time(&self) -> Option<TimeDelta> {
+        let time = self.combine_ms.map(i64::from);
+        time.map(TimeDelta::milliseconds)
+    }
+
     /// True when this account still gets exits. A pause only stops entries.
     pub fn is_copying(&self, account: &AccountId) -> bool {
         self.halt_of(account) == Halt::No
@@ -95,16 +100,17 @@ impl Setup {
 }
 
 impl Follower {
-    pub fn with_starting_limits(account: AccountId, size: Size) -> Self {
+    /// It copies everything, without any limit.
+    pub fn new(account: AccountId, size: Size) -> Self {
         Follower {
             account,
             size,
             segments: BTreeSet::from([Segment::IntradayStocks, Segment::Futures, Segment::Options]),
             products: BTreeSet::from([Product::Mis, Product::Carryforward]),
-            max_lots: Some(STARTING_MAX_LOTS),
-            daily_loss: Some(Decimal::from(STARTING_DAILY_LOSS)),
-            max_delay_secs: Some(STARTING_MAX_DELAY_SECS),
-            max_gap_pct: Some(Decimal::from(STARTING_MAX_GAP_PCT)),
+            max_lots: None,
+            daily_loss: None,
+            max_delay_secs: None,
+            max_gap_pct: None,
             state: FollowerState::On,
         }
     }
@@ -118,6 +124,11 @@ pub struct Setup {
     pub lead: AccountId,
     pub followers: Vec<Follower>,
     pub state: SetupState,
+    /// So long after a fill of the lead its other fills are waited for, and the orders for
+    /// the same position and side that fill in this time are copied as one. None: each
+    /// order is copied on its own, at once.
+    #[serde(default)]
+    pub combine_ms: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -129,6 +140,7 @@ pub enum SetupError {
     LeadInUse(AccountId),
     BadSize,
     BadLimit,
+    BadCombineTime,
     ProductNotSupported(Product),
 }
 
@@ -157,6 +169,11 @@ impl fmt::Display for SetupError {
                 f,
                 "Limits must be above 0, and the price gap at most {HIGHEST_GAP_PCT} percent."
             ),
+            SetupError::BadCombineTime => write!(
+                f,
+                "The time to combine orders must be {SHORTEST_COMBINE} to {LONGEST_COMBINE} \
+                 milliseconds."
+            ),
             SetupError::ProductNotSupported(product) => {
                 write!(f, "The {product:?} product is not supported.")
             }
@@ -178,6 +195,10 @@ pub fn validate(setup: &Setup, others: &[Setup]) -> Result<(), SetupError> {
     let others: Vec<&Setup> = others.iter().filter(|other| other.id != setup.id).collect();
     check_lead(&setup.lead, &others)?;
     check_follower_accounts(setup, &others)?;
+    let is_time = |time: u32| (SHORTEST_COMBINE..=LONGEST_COMBINE).contains(&time);
+    if !setup.combine_ms.is_none_or(is_time) {
+        return Err(SetupError::BadCombineTime);
+    }
     setup.followers.iter().try_for_each(check_follower)
 }
 

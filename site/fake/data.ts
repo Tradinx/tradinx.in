@@ -89,13 +89,13 @@ export const copiesOf = (setup: string, fill: Fill, day: string): Copy[] =>
 export const copiesToday = (day: string): Copy[] => [...FILLS].reverse().flatMap((fill) => copiesOf(MAIN, fill, day))
 
 export const mainSetup = (day: string): SetupDetail => ({
-  id: MAIN, name: 'Index options', state: 'on', lead: 'zerodha', followers: FOLLOWERS, start: null, notLoggedIn: [], version: '1',
+  id: MAIN, name: 'Index options', state: 'on', lead: 'zerodha', followers: FOLLOWERS, combineMs: null, start: null, notLoggedIn: [], version: '1',
   leadPnl: '4529', leadOpen: [openUnits('zerodha', CE, 2), openUnits('zerodha', PE, 1), openUnits('zerodha', BANK, 2)],
   feed: 'connected', pricesAt: indiaTime(day, '12:52:10'), lossNotKept: [], copies: [],
 })
 
 export const practiceSetup = (): SetupDetail => ({
-  id: PRACTICE, name: 'Practice run', state: 'off', lead: 'paper2', start: null, notLoggedIn: [], version: '1',
+  id: PRACTICE, name: 'Practice run', state: 'off', lead: 'paper2', combineMs: null, start: null, notLoggedIn: [], version: '1',
   followers: [follower('paper3', { multiplier: '1' }, '0', [openUnits('paper3', PE, 1)])],
   leadPnl: null, leadOpen: null, feed: 'away', pricesAt: null, lossNotKept: [], copies: [],
 })

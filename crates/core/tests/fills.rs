@@ -124,6 +124,7 @@ fn orders_from_before_the_start_are_not_fills() {
             opened_units: 0,
             closed_units: 0,
             is_done: false,
+            counts_as: None,
         }
     );
     let (_, fill) = see_live(&book, &order("A1", Buy, 80, "103"));

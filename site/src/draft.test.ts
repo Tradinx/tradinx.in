@@ -2,12 +2,12 @@ import { expect, test } from 'vitest'
 import { ACCOUNTS, mainSetup } from '../fake/data.ts'
 import type { Account } from './api/types.ts'
 import {
-  commonRules, draftOf, errorsOf, followerDraft, inputOf, isSizeOk, previewLots, STARTING_LIMITS, startingRules, toInput, whyNotFollower, whyNotLead, withFollower,
+  commonRules, draftOf, errorsOf, followerDraft, inputOf, isCombineOk, isSizeOk, previewLots, STARTING_LIMITS, startingRules, toInput, whyNotFollower, whyNotLead, withFollower,
 } from './draft.ts'
 
 const setups = [{ id: 'main', name: 'Index options' }]
 const account = (id: string, change: Partial<Account> = {}): Account => ({ ...ACCOUNTS.find((row) => row.id === id)!, ...change })
-const rules = startingRules(STARTING_LIMITS)
+const rules = startingRules({ maxLots: '20', dailyLoss: '10000', maxDelaySecs: '10', maxGapPct: '1' })
 
 test('the preview rounds down to whole lots as the service does', () => {
   expect(previewLots({ by: 'multiplier', amount: '0.5' })).toBe(1)
@@ -23,6 +23,22 @@ test('sizes and limits must be numbers above 0', () => {
   expect(errorsOf(rules)).toEqual({})
   const bad = errorsOf({ ...rules, maxLots: '0', dailyLoss: '-5', maxDelaySecs: '1.5', maxGapPct: '10.1', segments: [], products: [] })
   expect(Object.keys(bad).sort()).toEqual(['dailyLoss', 'maxDelaySecs', 'maxGapPct', 'maxLots', 'products', 'segments'])
+})
+
+test('no limit is set until somebody types one', () => {
+  expect(Object.values(STARTING_LIMITS)).toEqual(['', '', '', ''])
+})
+
+test('orders are combined for a tenth of a second to five seconds', () => {
+  for (const right of [null, '0.1', '0.5', '0.125', '5', '5.000']) expect(isCombineOk(right)).toBe(true)
+  for (const wrong of ['', '0', '0.09', '0.1234', '5.001', '-1', '.', 'x', '1e0']) expect(isCombineOk(wrong)).toBe(false)
+})
+
+test('the time goes to the service in milliseconds and back', () => {
+  const setup = { ...mainSetup('2026-12-24'), combineMs: 290 }
+  expect(draftOf(setup, rules).combineSecs).toBe('0.29')
+  expect(toInput(draftOf(setup, rules), 'x').combineMs).toBe(290)
+  expect(inputOf(setup).combineMs).toBe(290)
 })
 
 test('an empty limit is no limit, all the way to the service and back', () => {

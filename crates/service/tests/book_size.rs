@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use mongodb::bson::serialize_to_vec;
 use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
 use tradinx_core::{
     on_copy_ended, on_copy_filled, on_lead_order, plan_exit, prune, start_day, with_expired,
     with_expiry, AccountId, Book, Conditions, Copy, CopyKind, Follower, InstrumentId, LeadOrder,
@@ -20,7 +21,10 @@ const ORDERS: usize = 100;
 fn setup(followers: usize) -> Setup {
     let follower = |i| Follower {
         max_lots: Some(100_000),
-        ..Follower::with_starting_limits(
+        daily_loss: Some(dec!(10000)),
+        max_delay_secs: Some(10),
+        max_gap_pct: Some(dec!(1)),
+        ..Follower::new(
             AccountId(format!("account-{i:020}")),
             Size::Multiplier(Decimal::ONE),
         )
@@ -31,6 +35,7 @@ fn setup(followers: usize) -> Setup {
         lead: AccountId("L".into()),
         followers: (0..followers).map(follower).collect(),
         state: SetupState::On,
+        combine_ms: None,
     }
 }
 

@@ -6,11 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use tradinx_cirrus::{AccountReadiness, AccountView, OrderData};
-use tradinx_core::{AccountId, Seen, SetupState};
+use tradinx_core::{AccountId, SetupState};
 
 use super::super::entries::take_orders;
 use super::super::login::with_login;
 use super::super::paper::{is_paper, read_accounts};
+use super::combining::Came;
 use super::rows::oldest_first;
 use super::state::{Report, UserLoop};
 use super::texts;
@@ -238,7 +239,7 @@ impl UserLoop {
         self.hear(account, orders);
         take_orders(&self.ctx, account, orders, true).await;
         self.is_back(account).await;
-        self.on_lead_rows(account, &oldest_first(orders), Seen::AfterReconnect)
+        self.on_lead_rows(account, &oldest_first(orders), Came::Book)
             .await?;
         self.sweep().await?;
         self.ask_what_is_owed(Some(account)).await;

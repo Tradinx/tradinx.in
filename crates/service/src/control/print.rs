@@ -125,6 +125,12 @@ fn setup(row: &SetupRow) -> String {
     if let Some(lead) = &row.lead {
         let _ = write!(text, "\n  lead {lead}");
     }
+    if let Some(time) = row.combine_ms {
+        let _ = write!(
+            text,
+            "\n  orders of the lead within {time} ms are copied as one"
+        );
+    }
     for follower in &row.followers {
         // Writing to a text always works.
         let _ = write!(text, "\n  follower {}", follower_text(follower));

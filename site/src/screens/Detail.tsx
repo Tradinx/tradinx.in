@@ -121,6 +121,7 @@ function Lead({ setup }: { setup: SetupDetail }) {
         <Stat label="Net P&L"><Pnl amount={setup.leadPnl} /></Stat>
         <Stat label="Open">{openSum(setup.leadOpen)}</Stat>
       </dl>
+      {setup.combineMs !== null && <p>Split orders are combined into one, after {setup.combineMs / 1000} seconds.</p>}
     </section>
   )
 }

@@ -244,7 +244,7 @@ impl<'a> Player<'a> {
         let follower = follower.expect("a copy is for one of the followers");
         let is_sent = !holds_other_side(&self.book, &copy.follower, &copy.key, copy.side)
             && is_within_maximum(&self.book, copy, follower.max_lots)
-            && check_delay(follower, job.filled_at, self.conditions.now).is_ok();
+            && check_delay(self.setup, follower, job.filled_at, self.conditions.now).is_ok();
         if !is_sent {
             self.book = on_copy_ended(&self.book, &copy.id);
             return;

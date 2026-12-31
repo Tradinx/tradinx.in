@@ -8,7 +8,7 @@ use crate::open::{Cause, News};
 
 use super::books::{check_book, next};
 use super::open::{Units, Writer};
-use super::rows::{bson_date, by_id, check_size, BookRow, CopyRow, FillRow, RowId};
+use super::rows::{bson_date, by_id, check_size, BookRow, CopyRow, FillRow, Piece, RowId};
 use super::transaction::{Failure, Work};
 use super::{limited, Lease, Store, StoreError};
 
@@ -74,6 +74,14 @@ fn filled_units(book: &Book, fill: &Fill) -> Result<i64, StoreError> {
         StoreError::Database("the book does not know the order of the fill".to_string())
     })?;
     Ok(order.1.filled_units)
+}
+
+fn pieces(book: &Book, order_id: &str) -> Vec<Piece> {
+    let pieces = book.pieces_of(order_id).map(|(id, row)| Piece {
+        order_id: id.to_string(),
+        filled_units: row.filled_units,
+    });
+    pieces.collect()
 }
 
 struct SaveStep<'a> {
@@ -187,6 +195,7 @@ impl SaveStep<'_> {
             lead: self.setup.lead.clone(),
             order_id: fill.order_id.clone(),
             filled_units,
+            pieces: pieces(&self.book, &fill.order_id),
             created_at: bson_date(now),
             write: self.write,
             fill: fill.clone(),

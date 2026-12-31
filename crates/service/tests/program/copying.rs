@@ -146,7 +146,7 @@ async fn logs_never_contain_tokens() {
     let log = service.log();
     service.stop().await;
 
-    assert!(shown.text.contains("copied 75 at 101"), "{}", shown.text);
+    assert!(shown.text.contains("copied 75 at 100"), "{}", shown.text);
     let recorded = assert_nothing_secret(&site, &log, shown);
     assert!(recorded.contains("order_update"));
 }
@@ -303,7 +303,7 @@ async fn copies_can_be_followed() {
     worked(&site, &["setup", "on", "S1"]).await;
     lead(&site, Side::Buy);
     until("the copy is not shown", || async {
-        watching.log().contains("copied 75 at 101")
+        watching.log().contains("copied 75 at 100")
     })
     .await;
     service.stop().await;

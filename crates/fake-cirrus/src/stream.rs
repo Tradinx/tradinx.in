@@ -154,6 +154,14 @@ impl World {
         self.streams.tell(&user, || Out::Message(message.clone()));
     }
 
+    /// The whole order book, as after a read that nobody here has asked for.
+    pub fn tell_book(&mut self, account: &str) {
+        let user = self.accounts[account].0.clone();
+        let rows = text(&self.order_rows(account));
+        let message = message("portfolio", account, Some("orders"), &rows);
+        self.streams.tell(&user, || Out::Message(message.clone()));
+    }
+
     /// Tells what changed since the last time.
     pub fn publish(&mut self) {
         if self.streams.is_held {

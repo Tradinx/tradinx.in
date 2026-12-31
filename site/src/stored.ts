@@ -38,7 +38,7 @@ const isFollower = (value: unknown): boolean =>
   isFields(value) && isText(value, ['account']) && isFields(value.size) && isText(value.size, ['by', 'amount']) && isRules(value.rules)
 const isTextOrNull = (value: unknown): boolean => value === null || typeof value === 'string'
 const isDraft = (value: unknown): value is Draft =>
-  isFields(value) && isTextOrNull(value.name) && isTextOrNull(value.lead) && isRules(value.rules)
+  isFields(value) && isTextOrNull(value.name) && isTextOrNull(value.lead) && isTextOrNull(value.combineSecs) && isRules(value.rules)
   && Array.isArray(value.followers) && value.followers.every(isFollower)
 
 const forGood = () => localStorage

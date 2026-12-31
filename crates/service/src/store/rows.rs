@@ -97,6 +97,13 @@ impl BookRow {
     }
 }
 
+/// An order of the broker that counts as one with others.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Piece {
+    pub order_id: String,
+    pub filled_units: i64,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct FillRow {
     #[serde(rename = "_id")]
@@ -109,6 +116,9 @@ pub(super) struct FillRow {
     pub order_id: String,
     /// All that the order had filled after this fill.
     pub filled_units: i64,
+    /// The same for each order of the broker, when several of them count as one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pieces: Vec<Piece>,
     /// When it was saved. The broker's own time can be wrong or missing.
     pub created_at: BsonDateTime,
     pub write: ObjectId,

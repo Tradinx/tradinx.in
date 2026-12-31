@@ -108,7 +108,7 @@ pub fn late_price(book: &Book, order: &LeadOrder, own_app: &str) -> Option<(Book
     Some((book.with_order(order_id, progress), price))
 }
 
-fn is_own(order: &LeadOrder, own_app: &str) -> bool {
+pub(crate) fn is_own(order: &LeadOrder, own_app: &str) -> bool {
     let has_own_tag = order
         .client_tag
         .as_deref()

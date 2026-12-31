@@ -30,6 +30,7 @@ mod accounts;
 mod begin;
 mod calendar;
 mod changing;
+mod combining;
 mod conflicts;
 mod cover;
 mod daily;

@@ -1,7 +1,7 @@
 //! A setup as the user writes it down, in JSON.
 //!
 //! Every mistake names its field. What is left out of a follower has its
-//! starting value, also when the setup exists already.
+//! starting value, which for a limit is none, also when the setup exists already.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -50,6 +50,9 @@ pub(crate) struct File {
     pub id: String,
     pub lead: String,
     pub followers: Vec<Row>,
+    /// None: each order of the lead is copied on its own.
+    #[serde(default)]
+    pub combine_ms: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +122,7 @@ pub(crate) fn check(user: &str, file: File, others: &[Setup]) -> Result<Setup, F
         lead: account("lead", &file.lead)?,
         followers: followers.collect::<Result<_, _>>()?,
         state: SetupState::Off,
+        combine_ms: file.combine_ms,
     };
     validate(&setup, others).map_err(|error| of_the_whole(&setup, &error))?;
     Ok(setup)
@@ -164,7 +168,7 @@ fn follower(row: &Row, path: &str) -> Result<Follower, FileError> {
             return Err(FileError::at(path, text));
         }
     };
-    let start = Follower::with_starting_limits(account, size);
+    let start = Follower::new(account, size);
     let segments = chosen(&row.segments, segment, &start.segments);
     let products = chosen(&row.products, product, &start.products);
     // One field at a time, so that the one that is wrong is known.
@@ -206,6 +210,7 @@ fn alone(follower: &Follower) -> Result<(), SetupError> {
         lead: AccountId(String::new()),
         followers: vec![follower.clone()],
         state: SetupState::Off,
+        combine_ms: None,
     };
     validate(&setup, &[])
 }
@@ -262,6 +267,7 @@ fn of_the_whole(setup: &Setup, error: &SetupError) -> FileError {
             place_of(account)
         }
         SetupError::LeadInUse(_) => "lead".to_string(),
+        SetupError::BadCombineTime => "combine_ms".to_string(),
         _ => "followers".to_string(),
     };
     FileError::at(field, error)

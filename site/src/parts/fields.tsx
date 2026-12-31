@@ -1,5 +1,7 @@
 import { type ReactNode, useId } from 'react'
-import { errorsOf, isSizeOk, type LimitName, type Limits, limitErrors, PREVIEW_LOTS, previewLots, type RuleErrors, type Rules, type SizeDraft } from '../draft.ts'
+import {
+  COMBINE_SECS, errorsOf, isCombineOk, isSizeOk, type LimitName, type Limits, limitErrors, PREVIEW_LOTS, previewLots, RECOMMENDED_COMBINE_SECS, type RuleErrors, type Rules, type SizeDraft,
+} from '../draft.ts'
 import { lotsText } from '../format.ts'
 import { PRODUCTS, SEGMENTS } from '../words.ts'
 
@@ -102,6 +104,30 @@ export function SizeFields({ value, onChange }: FieldsProps<SizeDraft>) {
       <NumberField label={isFixed ? 'Lots' : 'Times the lead'} value={value.amount}
         error={isSizeOk(value) ? undefined : error} onChange={(amount) => onChange({ ...value, amount })} />
     </>
+  )
+}
+
+/** Null: off. */
+export function CombineFields({ value, onChange }: FieldsProps<string | null>) {
+  const { shortest, longest } = COMBINE_SECS
+  return (
+    <fieldset className="combine">
+      <legend>Split orders</legend>
+      <p>Exchanges limit the size of one order, so a big order goes out in pieces. Normally each piece is copied with an order of its own, and more orders can mean more brokerage.</p>
+      <p>Example: you buy 3,000 in the lead and it goes out as 3 orders of 1,000. At 0.06 times the lead, this places one order of 180 instead of 3 orders of 60.</p>
+      <label className="check">
+        <input type="checkbox" checked={value !== null} onChange={(event) => onChange(event.target.checked ? RECOMMENDED_COMBINE_SECS : null)} />
+        Combine split orders into one (optional)
+      </label>
+      {value !== null && (
+        <>
+          <NumberField label="Wait for more pieces" unit="seconds" value={value} onChange={onChange}
+            error={isCombineOk(value) ? undefined : `${shortest} to ${longest} seconds`} />
+          <p><b>Recommended: {RECOMMENDED_COMBINE_SECS} seconds.</b> TradinX waits this long after the first fill, adds up what has filled, and copies it with one order. Entries and exits both go out this much later, so the price can move a little.</p>
+          <p>All orders for the same instrument and side that fill in this time count as one, also those that you placed separately.</p>
+        </>
+      )}
+    </fieldset>
   )
 }
 

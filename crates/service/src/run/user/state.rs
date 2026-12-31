@@ -21,13 +21,14 @@ use super::access_back::Removal;
 use super::accounts::Away;
 use super::begin::LeadRead;
 use super::calendar::Reading as CalendarReading;
+use super::combining::{self, until};
 use super::daily::Daily;
 use super::done::{Position, Reading};
 use super::failing::Failing;
 use super::feed::Set;
 use super::moment::{Waiting, Wanted};
 use super::rows::OrderRows;
-use super::Request;
+use super::{Action, ChangeState, Request, TurnOff};
 use crate::prices::KeptPrice;
 use crate::record::Recorder;
 use crate::store::StoreError;
@@ -107,6 +108,8 @@ pub struct UserLoop {
     pub(super) heard: BTreeSet<AccountId>,
     /// Setups for which the orders of the lead could not be saved.
     pub(super) failing: BTreeMap<String, Failing>,
+    /// Fills of the lead of each setup that wait for others.
+    pub(super) combining: BTreeMap<String, combining::Waiting>,
     /// The copies of each setup that cannot be read, as the user was told.
     pub(super) told_copies: BTreeMap<Option<String>, BTreeSet<String>>,
     /// The leads of all setups.
@@ -172,6 +175,7 @@ impl UserLoop {
             rows: OrderRows::default(),
             heard: BTreeSet::new(),
             failing: BTreeMap::new(),
+            combining: BTreeMap::new(),
             told_copies: BTreeMap::new(),
             leads: BTreeSet::new(),
             is_copying: false,
@@ -208,11 +212,13 @@ impl UserLoop {
         let every = self.ctx.timings.look_every;
         let mut pause = Box::pin(clock.pause(every));
         loop {
+            let combined_at = self.combined_at();
             tokio::select! {
                 () = self.stop.cancelled() => return Ok(()),
                 event = next(&mut self.feed) => self.on_event(event).await?,
                 Some(report) = self.reports.recv() => self.on_report(report).await?,
                 Some(request) = requests.recv() => self.on_request(request).await?,
+                () = until(&clock, combined_at) => self.count_combined().await?,
                 () = &mut pause => {
                     self.tick().await?;
                     self.has_worked().await;
@@ -264,6 +270,8 @@ impl UserLoop {
     }
 
     async fn on_request(&mut self, request: Request) -> Result<(), StoreError> {
+        let counted = self.count_all_waiting().await?;
+        let request = not_known_yet(request, &counted);
         match request {
             Request::TurnOn(request) => {
                 // The user may have logged in since the last look.
@@ -313,6 +321,30 @@ impl UserLoop {
             // Nobody listens any more when the loop has ended.
             let _ = report.send(over);
         });
+    }
+}
+
+/// When fills of the lead were counted only now, the user cannot know what is open after
+/// them. So they are asked again, and an exit goes out meanwhile.
+fn not_known_yet(request: Request, counted: &[String]) -> Request {
+    match request {
+        Request::TurnOff(request) if counted.contains(&request.setup_id) => {
+            Request::TurnOff(TurnOff {
+                user_knows: false,
+                ..request
+            })
+        }
+        Request::ChangeState(request) if counted.contains(&request.setup_id) => {
+            let action = match request.action {
+                Action::Stop { account, .. } => Action::Stop {
+                    account,
+                    user_knows: false,
+                },
+                action => action,
+            };
+            Request::ChangeState(ChangeState { action, ..request })
+        }
+        request => request,
     }
 }
 

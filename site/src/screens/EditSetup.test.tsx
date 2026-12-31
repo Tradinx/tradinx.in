@@ -13,6 +13,20 @@ test('it begins with the followers, and the lead stays the same', async () => {
   await screen.findByRole('heading', { name: 'The lead stays the same' })
 })
 
+test('combining split orders can be turned on and off later', async () => {
+  const { world, user } = openPage('/setups/main/edit', 'normal', (one) => one.set({
+    setups: one.state.setups.map((setup) => ({ ...setup, combineMs: 250 })),
+  }))
+  await press(user, 'Continue')
+  expect((await screen.findByRole<HTMLInputElement>('textbox', { name: /Wait for more pieces/ })).value).toBe('0.25')
+  await user.click(screen.getByRole('checkbox', { name: /Combine split orders into one/ }))
+  for (const _ of [1, 2]) await press(user, 'Continue')
+  await screen.findByText('Each piece is copied on its own')
+  await press(user, 'Save')
+  await screen.findByText('Saved. Changes count from the next entry.')
+  expect(saved(world)?.combineMs).toBeNull()
+})
+
 test('limits that differ stay as they are', async () => {
   const { world, user } = openPage('/setups/main/edit', 'normal', (one) => one.set({
     setups: one.state.setups.map((setup) => ({ ...setup, followers: setup.followers.map((row, i) => ({ ...row, maxLots: 5 + i })) })),

@@ -174,6 +174,11 @@ impl FakeCirrus {
         self.world().tell_order(account, row);
     }
 
+    /// Tells the whole order book of an account as it is now.
+    pub fn push_book(&self, account: &str) {
+        self.world().tell_book(account);
+    }
+
     /// The broker makes two orders out of an open one. Returns the tag of the
     /// second.
     pub fn split(&self, order_tag: &str, first_units: i64) -> String {

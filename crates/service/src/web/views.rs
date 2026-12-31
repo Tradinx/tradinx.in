@@ -104,6 +104,8 @@ pub struct SetupView {
     pub state: State,
     pub lead: Option<String>,
     pub followers: Vec<FollowerView>,
+    /// None when each order of the lead is copied on its own.
+    pub combine_ms: Option<u32>,
     /// None when none is under way and the last one worked.
     pub start: Option<Start>,
     pub not_logged_in: Vec<String>,
@@ -171,6 +173,7 @@ impl Whole<'_> {
             name: look.name_of(&setup.id).to_string(),
             state,
             lead: Some(look.numbers.id(&setup.lead)),
+            combine_ms: setup.combine_ms,
             not_logged_in: away.map(|row| look.numbers.id(&row.account)).collect(),
             followers: followers
                 .map(|row| self.follower(row, look, labels, left_out(row)))
@@ -245,6 +248,7 @@ pub fn unreadable(row: &Unreadable, place: usize, look: &Look) -> SetupView {
         id,
         state: State::Unreadable,
         lead: row.account.as_ref().map(|lead| look.numbers.id(lead)),
+        combine_ms: None,
         followers: Vec::new(),
         start: None,
         not_logged_in: Vec::new(),

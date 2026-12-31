@@ -52,6 +52,10 @@ pub struct LeadProgress {
     pub opened_units: i64,
     pub closed_units: i64,
     pub is_done: bool,
+    /// Of a piece, the order that it counts as. Everything but its fills belongs to
+    /// that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts_as: Option<String>,
 }
 
 impl LeadProgress {
@@ -64,6 +68,7 @@ impl LeadProgress {
             opened_units: 0,
             closed_units: 0,
             is_done: false,
+            counts_as: None,
         }
     }
 
@@ -87,7 +92,7 @@ impl LeadProgress {
 
     /// Joins two rows of one order. The more filled one wins, then the priced one.
     /// What was counted here as opened and closed stays.
-    fn merged(&self, other: LeadProgress) -> LeadProgress {
+    pub(crate) fn merged(&self, other: LeadProgress) -> LeadProgress {
         let is_done = self.is_done || other.is_done;
         let is_other_ahead =
             (other.filled_units, other.priced_units) > (self.filled_units, self.priced_units);
@@ -96,12 +101,13 @@ impl LeadProgress {
             opened_units: self.opened_units,
             closed_units: self.closed_units,
             is_done,
+            counts_as: self.counts_as.clone(),
             ..kept
         }
     }
 
     /// An order as it stood before copying started.
-    fn before_start(order: &LeadOrder, net: i64) -> Self {
+    pub(crate) fn before_start(order: &LeadOrder, net: i64) -> Self {
         let filled_units = order.filled_units.max(0);
         let (value, priced_units) = match order.known_average() {
             Some(average) => (Decimal::from(filled_units) * average, filled_units),
@@ -334,7 +340,7 @@ impl Book {
                     Some(saved) => saved.merged(row),
                     None => row,
                 };
-                let book = book.with_order(id, progress);
+                let book = book.with_order(id, progress).with_whole_seen(order);
                 match order.filled_units > 0 {
                     true => book.with_trade(&order.key.instrument, id),
                     false => book,

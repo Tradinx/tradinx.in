@@ -1,4 +1,5 @@
 use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
 use tradinx_core::{
     AccountId, Book, Copy, CopyKind, CopyState, Exiting, Follower, Halt, Held, InDoubt,
     InstrumentId, PositionKey, Product, SetupState, Share, Side, Size,
@@ -52,7 +53,14 @@ fn copying() -> Setup {
         user: "U1".into(),
         lead: AccountId("L".into()),
         state: SetupState::On,
-        followers: vec![Follower::with_starting_limits(account(), size)],
+        followers: vec![Follower {
+            max_lots: Some(20),
+            daily_loss: Some(dec!(10000)),
+            max_delay_secs: Some(10),
+            max_gap_pct: Some(dec!(1)),
+            ..Follower::new(account(), size)
+        }],
+        combine_ms: None,
     }
 }
 

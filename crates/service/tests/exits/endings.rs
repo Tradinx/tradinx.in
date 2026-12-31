@@ -5,7 +5,7 @@ use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
 use tradinx::run::exits::run_copies;
 use tradinx_core::{
-    Book, CopyState, Follower, FollowerState, LeadOrder, Setup, SetupState, Side, Size, SkipReason,
+    Book, CopyState, FollowerState, LeadOrder, Setup, SetupState, Side, Size, SkipReason,
 };
 use tradinx_fake_cirrus::{Behaviour, FakeInstrument, Gate};
 
@@ -17,7 +17,7 @@ use crate::world::USER;
 pub fn a_third() -> Setup {
     let size = Size::Multiplier(dec!(0.34));
     Setup {
-        followers: vec![Follower::with_starting_limits(account("F1"), size)],
+        followers: vec![follower("F1", size)],
         ..setup(&[])
     }
 }

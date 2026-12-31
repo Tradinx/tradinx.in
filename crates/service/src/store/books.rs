@@ -11,7 +11,7 @@ use crate::alerts::Alert;
 use crate::india;
 
 use super::open::{Units, Writer};
-use super::rows::{bson_date, by_id, check_size, BookRow, RowId};
+use super::rows::{bson_date, by_id, check_size, BookRow, Piece, RowId};
 use super::transaction::{Failure, Work};
 use super::{limited, Found, Lease, Store, StoreError};
 
@@ -171,16 +171,16 @@ impl Store {
         let since = doc! { "$gte": bson_date(india::midnight(now)) };
         let filter = doc! { "user": work.user, "lead": &work.setup.lead.0, "created_at": since };
         let fills = self.fills().clone_with_type::<CountedFill>();
-        let fields = doc! { "order_id": 1, "filled_units": 1 };
+        let fields = doc! { "order_id": 1, "filled_units": 1, "pieces": 1 };
         let find = fills.find(filter).projection(fields);
         let mut cursor = find.session(&mut *session).await?;
         while let Some(fill) = cursor.next(session).await {
             let fill = fill?;
-            let is_too_old = match known.get(fill.order_id.as_str()) {
-                Some(units) => *units < fill.filled_units,
-                None => fill.order_id.starts_with(&today),
+            let is_too_old = |order: &Piece| match known.get(order.order_id.as_str()) {
+                Some(units) => *units < order.filled_units,
+                None => order.order_id.starts_with(&today),
             };
-            if is_too_old {
+            if fill.orders().iter().any(is_too_old) {
                 return Err(StoreError::OldOrders.into());
             }
         }
@@ -193,6 +193,21 @@ impl Store {
 struct CountedFill {
     order_id: String,
     filled_units: i64,
+    #[serde(default)]
+    pieces: Vec<Piece>,
+}
+
+impl CountedFill {
+    /// As the broker lists them.
+    fn orders(self) -> Vec<Piece> {
+        if !self.pieces.is_empty() {
+            return self.pieces;
+        }
+        vec![Piece {
+            order_id: self.order_id,
+            filled_units: self.filled_units,
+        }]
+    }
 }
 
 /// The version after this one.

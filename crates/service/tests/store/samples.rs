@@ -31,14 +31,20 @@ pub fn key(instrument: &str) -> PositionKey {
 }
 
 pub fn setup(id: &str, lead: &str, followers: &[&str]) -> Setup {
-    let follower =
-        |name: &&str| Follower::with_starting_limits(account(name), Size::Multiplier(dec!(1.50)));
+    let follower = |name: &&str| Follower {
+        max_lots: Some(20),
+        daily_loss: Some(dec!(10000)),
+        max_delay_secs: Some(10),
+        max_gap_pct: Some(dec!(1)),
+        ..Follower::new(account(name), Size::Multiplier(dec!(1.50)))
+    };
     Setup {
         id: id.to_string(),
         user: USER.to_string(),
         lead: account(lead),
         followers: followers.iter().map(follower).collect(),
         state: SetupState::Off,
+        combine_ms: None,
     }
 }
 
@@ -139,6 +145,7 @@ pub fn full_book(setup_id: &str) -> Book {
         opened_units: 72,
         closed_units: 3,
         is_done: true,
+        counts_as: Some("20270115-1-all".to_string()),
     };
     let layer = |order_id: &str, units| Layer {
         key: key("I1"),
@@ -315,6 +322,7 @@ pub fn with_order(book: &Book, filled_units: i64) -> Book {
         opened_units: filled_units,
         closed_units: 0,
         is_done: false,
+        counts_as: Some("20270115-1-all".to_string()),
     };
     Book {
         lead_orders: vec![(ORDER.to_string(), progress)],

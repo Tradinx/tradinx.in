@@ -6,11 +6,13 @@ use std::time::Duration;
 use chrono::NaiveDate;
 use tradinx_cirrus::OrderData;
 use tradinx_core::{
-    before_late, on_lead_order, AccountId, Book, Conditions, LeadOrder, Seen, Setup, SetupState,
+    before_late, on_lead_orders, together, AccountId, Book, Conditions, LeadOrder, Seen, Setup,
+    SetupState,
 };
 
 use super::super::market::{tick_now, until_answered};
 use super::super::orders::lead_order;
+use super::combining::Came;
 use super::conflicts::Conflicts;
 use super::daily::with_stops;
 use super::state::{Report, UserLoop};
@@ -51,7 +53,7 @@ impl UserLoop {
         &mut self,
         account: &AccountId,
         rows: &[OrderData],
-        seen: Seen,
+        came: Came,
     ) -> Result<(), StoreError> {
         if !self.leads.contains(account) {
             return Ok(());
@@ -66,7 +68,7 @@ impl UserLoop {
         }
         for setup in setups.rows {
             if setup.lead == *account {
-                self.count_in(&setup, &orders, seen).await?;
+                self.count_or_wait(&setup, &orders, came).await?;
             }
         }
         Ok(())
@@ -82,30 +84,33 @@ impl UserLoop {
         }
     }
 
-    /// Never passes over an order: with the first that cannot be saved it ends.
+    /// Never passes over an order: with the first that cannot be saved it ends. Those that
+    /// count as one are counted together.
     pub(super) async fn copy_orders(
         &mut self,
         setup_id: &str,
         orders: &[LeadOrder],
         seen: Seen,
     ) -> Result<(), StoreError> {
-        let (mut orders, mut waits) = (orders.iter().peekable(), Waits::default());
+        let (mut left, mut waits) = (orders.iter().collect::<Vec<_>>(), Waits::default());
         let (mut view, mut outages, mut conflicts) = (None, 0, Conflicts::default());
-        while let Some(order) = orders.peek() {
+        while !left.is_empty() {
             let result = match view.take() {
-                Some(view) => self.copy_order(view, order, seen).await,
+                Some(view) => self.copy_next(view, &left, seen).await,
                 None => match self.view(setup_id).await {
-                    Ok(Some(view)) => self.copy_order(view, order, seen).await,
+                    Ok(Some(view)) => self.copy_next(view, &left, seen).await,
                     // It was deleted meanwhile, or does not copy.
                     Ok(None) => return Ok(()),
                     Err(error) => Err(error),
                 },
             };
             match result {
-                Ok(unchanged) => {
+                Ok((counted, unchanged)) => {
                     view = unchanged;
                     (waits, outages, conflicts) = (Waits::default(), 0, Conflicts::default());
-                    orders.next();
+                    let rest = left.into_iter().enumerate();
+                    let rest = rest.filter(|(at, _)| !counted.contains(at));
+                    left = rest.map(|(_, order)| order).collect();
                 }
                 Err(StoreError::Conflict | StoreError::NotFound) if conflicts.can_go_on() => {
                     conflicts.wait().await;
@@ -132,13 +137,33 @@ impl UserLoop {
         Ok(both.filter(|(setup, book)| setup.state != SetupState::Off || holds_copied(book)))
     }
 
-    /// Gives the view back when this order changed nothing.
-    async fn copy_order(
+    /// Counts the first of these orders, with those that count as one with it. Gives the
+    /// places of all that were counted, and the view when they changed nothing.
+    async fn copy_next(
         &mut self,
         view: (Setup, Book),
-        order: &LeadOrder,
+        orders: &[&LeadOrder],
+        seen: Seen,
+    ) -> Result<(Vec<usize>, Option<(Setup, Book)>), StoreError> {
+        let (setup, book) = &view;
+        let within = setup.combine_time();
+        let places = together(book, orders, within, &self.ctx.own_app, seen);
+        let meant: Vec<&LeadOrder> = places.iter().map(|at| orders[*at]).collect();
+        let unchanged = self.copy_orders_as_one(view, &meant, seen).await?;
+        Ok((places, unchanged))
+    }
+
+    /// Gives the view back when these orders changed nothing. They are as `together` gives
+    /// them.
+    async fn copy_orders_as_one(
+        &mut self,
+        view: (Setup, Book),
+        orders: &[&LeadOrder],
         seen: Seen,
     ) -> Result<Option<(Setup, Book)>, StoreError> {
+        let Some(order) = orders.first() else {
+            return Ok(Some(view));
+        };
         let (setup, saved) = &view;
         let today = self.today();
         let days = &self.days_of(today).await?;
@@ -148,16 +173,17 @@ impl UserLoop {
         let tick = self.tick_of(order);
         // An exit needs no price, so nothing waits for the tick. The order is
         // given again when it is known, and then its entries get their limit.
-        let given = LeadOrder {
+        let given = orders.iter().map(|order| LeadOrder {
             average_price: order.average_price.filter(|_| tick.is_some()),
-            ..order.clone()
-        };
+            ..(*order).clone()
+        });
+        let given: Vec<LeadOrder> = given.collect();
         let (tick, conditions) = (
             tick.unwrap_or_default(),
             self.conditions(setup, book, (today, days)),
         );
         let own_app = &self.ctx.own_app;
-        let step = on_lead_order(book, as_today, &given, tick, own_app, seen, &conditions);
+        let step = on_lead_orders(book, as_today, &given, tick, own_app, seen, &conditions);
         if step.book == *saved && step.copies.is_empty() {
             return Ok(Some(view));
         }
@@ -171,7 +197,7 @@ impl UserLoop {
 
     /// Asks for it when it is not known, also for an order that has not filled
     /// yet.
-    fn tick_of(&mut self, order: &LeadOrder) -> Option<rust_decimal::Decimal> {
+    pub(super) fn tick_of(&mut self, order: &LeadOrder) -> Option<rust_decimal::Decimal> {
         let instrument = &order.key.instrument;
         let tick = tick_now(&self.ctx, instrument);
         if tick.is_none() && self.ticks_asked.insert(instrument.clone()) {

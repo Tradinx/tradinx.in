@@ -16,6 +16,10 @@ pub struct SetupInput {
     pub name: String,
     pub lead: String,
     pub followers: Vec<FollowerInput>,
+    /// None: each order of the lead is copied on its own. It must be said, so that nobody
+    /// turns it off by leaving it out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub combine_ms: Option<u32>,
     /// Which one the user has seen. Only for a change.
     #[serde(default)]
     pub version: Option<String>,
@@ -108,6 +112,7 @@ impl SetupInput {
             id: setup_id.to_string(),
             lead: lead.0,
             followers: followers.collect::<Result<_, _>>()?,
+            combine_ms: self.combine_ms,
         };
         let setup = setup_file::check(user, file, others).map_err(|error| shown(numbers, error))?;
         Ok((setup, name))
@@ -181,6 +186,7 @@ fn shown(numbers: &Numbers, error: FileError) -> ApiError {
             "daily_loss" => "dailyLoss",
             "max_delay_secs" => "maxDelaySecs",
             "max_gap_pct" => "maxGapPct",
+            "combine_ms" => "combineMs",
             other => other,
         };
         format!("{place}{name}")

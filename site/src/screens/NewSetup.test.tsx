@@ -40,9 +40,9 @@ test('from the lead to a setup that is turning on', async () => {
   expect(asked(world, 'POST')).toEqual(['POST /setups', 'POST /setups/s3/on'])
   expect(world.requests.find((row) => row.path === '/setups/s3/on')?.body).toEqual({ leaveOpen: false })
   expect(world.requests.find((row) => row.path === '/setups' && row.method === 'POST')?.body).toMatchObject({
-    name: 'Morning', lead: 'kotak',
+    name: 'Morning', lead: 'kotak', combineMs: null,
     followers: [
-      { account: 'dhan2', size: { multiplier: '0.5' }, maxLots: 20, dailyLoss: '10000', maxDelaySecs: 10, maxGapPct: '1' },
+      { account: 'dhan2', size: { multiplier: '0.5' }, maxLots: null, dailyLoss: null, maxDelaySecs: null, maxGapPct: null },
       { account: 'paper4', size: { multiplier: '1' }, segments: ['options', 'futures'], products: ['intraday', 'carryForward'] },
     ],
   })
@@ -137,10 +137,31 @@ test('a setup can go without any limit', async () => {
   await toSizes(user)
   await press(user, 'Continue')
   await screen.findByText('All limits are optional.')
-  for (const field of screen.getAllByRole('textbox', { name: /optional/ })) await user.clear(field)
+  const fields = screen.getAllByRole<HTMLInputElement>('textbox', { name: /optional/ })
+  expect(fields.map((field) => field.value)).toEqual(['', '', '', ''])
   await press(user, 'Continue')
   await screen.findByText('No limits')
 })
+
+test('split orders can be combined, with a time that is recommended', async () => {
+  const { world, user } = openPage('/new-setup')
+  await toSizes(user)
+  expect(screen.queryByRole('textbox', { name: /Wait for more pieces/ })).toBeNull()
+  await choose(user, 'checkbox', /Combine split orders into one/)
+  const time = screen.getByRole<HTMLInputElement>('textbox', { name: /Wait for more pieces/ })
+  expect(time.value).toBe('0.5')
+  await user.clear(time)
+  expect(await isDisabled('Continue')).toBe(true)
+  await user.type(time, '9')
+  await screen.findByText('0.1 to 5 seconds')
+  await user.clear(time)
+  await user.type(time, '1.2')
+  for (const _ of [1, 2]) await press(user, 'Continue')
+  await screen.findByText('Combined into one, after 1.2 seconds')
+  await press(user, 'Turn on copying')
+  await screen.findByText('Split orders are combined into one, after 1.2 seconds.')
+  expect(world.requests.find((row) => row.path === '/setups' && row.method === 'POST')?.body).toMatchObject({ combineMs: 1200 })
+}, 15_000)
 
 test('practice trades that become real ones are named', async () => {
   const { user } = openPage('/new-setup')

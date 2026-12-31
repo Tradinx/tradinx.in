@@ -19,7 +19,11 @@ fn setup(states: &[FollowerState]) -> Setup {
     let account = |number| AccountId(format!("F{number}"));
     let followers = states.iter().enumerate().map(|(number, state)| Follower {
         state: state.clone(),
-        ..Follower::with_starting_limits(account(number), Size::FixedLots(1))
+        max_lots: Some(20),
+        daily_loss: Some(dec!(10000)),
+        max_delay_secs: Some(10),
+        max_gap_pct: Some(dec!(1)),
+        ..Follower::new(account(number), Size::FixedLots(1))
     });
     Setup {
         id: "S1".into(),
@@ -27,6 +31,7 @@ fn setup(states: &[FollowerState]) -> Setup {
         lead: AccountId("L1".into()),
         followers: followers.collect(),
         state: SetupState::On,
+        combine_ms: None,
     }
 }
 

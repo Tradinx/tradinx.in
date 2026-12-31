@@ -66,7 +66,10 @@ pub fn times(multiplier: Decimal) -> Size {
 pub fn follower(name: &str, size: Size) -> Follower {
     Follower {
         max_lots: Some(1_000),
-        ..Follower::with_starting_limits(account(name), size)
+        daily_loss: Some(dec!(10000)),
+        max_delay_secs: Some(10),
+        max_gap_pct: Some(dec!(1)),
+        ..Follower::new(account(name), size)
     }
 }
 
@@ -77,6 +80,7 @@ pub fn setup(followers: &[Follower]) -> Setup {
         lead: account("L"),
         followers: followers.to_vec(),
         state: SetupState::On,
+        combine_ms: None,
     }
 }
 

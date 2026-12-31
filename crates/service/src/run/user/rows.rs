@@ -38,6 +38,22 @@ impl OrderRows {
         }
     }
 
+    /// Whether these tell more of a fill than is known already.
+    pub fn has_news(&self, account: &AccountId, orders: &[OrderData]) -> bool {
+        let book = self.0.get(account);
+        let told = |row: &OrderData| {
+            let is_priced = row.average_price.is_some_and(|price| !price.is_zero());
+            (row.filled_qty, row.state.is_final(), is_priced)
+        };
+        orders.iter().filter(|row| row.filled_qty > 0).any(|row| {
+            let known = book.and_then(|book| book.rows.get(&row.order_tag));
+            let (units, is_final, is_priced) = told(row);
+            known.map(told).is_none_or(|known| {
+                units > known.0 || is_final && !known.1 || is_priced && !known.2
+            })
+        })
+    }
+
     pub fn update(&mut self, account: &AccountId, row: &OrderData, now: DateTime<Utc>) {
         let book = self.0.get(account);
         let known = book.and_then(|book| book.rows.get(&row.order_tag)).cloned();

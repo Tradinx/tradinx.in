@@ -12,6 +12,7 @@ mod breaking;
 mod browser;
 mod changing;
 mod closes;
+mod combining;
 mod conflicts;
 mod converted;
 mod copying;

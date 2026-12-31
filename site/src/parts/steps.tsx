@@ -3,13 +3,13 @@
 import type { ReactNode } from 'react'
 import type { Account, Setup } from '../api/types.ts'
 import {
-  areRulesOk, commonRules, type Draft, type FollowerDraft, isSizeOk, LONGEST_NAME, type Rules, whyNotFollower, whyNotLead, withFollower,
+  areRulesOk, commonRules, type Draft, type FollowerDraft, isCombineOk, isSizeOk, LONGEST_NAME, type Rules, whyNotFollower, whyNotLead, withFollower,
 } from '../draft.ts'
 import { lotsText, wholeRupees } from '../format.ts'
 import { useShared } from '../shared.ts'
 import { PRODUCTS, SEGMENTS } from '../words.ts'
 import { AccountLabel, Tag } from './basics.tsx'
-import { RuleFields, SizeFields, SizePreview } from './fields.tsx'
+import { CombineFields, RuleFields, SizeFields, SizePreview } from './fields.tsx'
 
 export type StepProps = {
   draft: Draft
@@ -96,6 +96,7 @@ export function SizeStep({ draft, setDraft }: StepProps) {
     <>
       <p>Sizes are whole lots, rounded down. Less than one lot is skipped.</p>
       {draft.followers.map((row) => <SizeRow key={row.account} follower={row} onChange={change} />)}
+      <CombineFields value={draft.combineSecs} onChange={(combineSecs) => setDraft({ ...draft, combineSecs })} />
     </>
   )
 }
@@ -144,6 +145,7 @@ export function ReviewStep({ draft, setDraft, accounts, suggestedName }: StepPro
         <dt>Followers</dt>
         <dd>{draft.followers.map((row) => <div key={row.account}><AccountLabel id={row.account} />, {sizeWords(row)}</div>)}</dd>
         <dt>Copies</dt><dd>{common ? kindWords(common) : 'Different for each account'}</dd>
+        <dt>Split orders</dt><dd>{combineWords(draft.combineSecs)}</dd>
         <dt>Limits</dt><dd>{common ? limitWords(common) : 'Different for each account'}</dd>
       </dl>
       <MoneyNotice draft={draft} accounts={accounts} />
@@ -153,6 +155,7 @@ export function ReviewStep({ draft, setDraft, accounts, suggestedName }: StepPro
 }
 
 const sizeWords = ({ size }: FollowerDraft): string => (size.by === 'fixedLots' ? `${lotsText(size.amount)} each time` : `${size.amount}x the lead`)
+const combineWords = (secs: string | null): string => (secs === null ? 'Each piece is copied on its own' : `Combined into one, after ${secs} seconds`)
 const names = <T,>(all: [T, string][], chosen: T[]): string => all.filter(([item]) => chosen.includes(item)).map(([, text]) => text).join(', ')
 const kindWords = (rules: Rules): string => `${names(SEGMENTS, rules.segments)}. ${names(PRODUCTS, rules.products)}.`
 const limitWords = (rules: Rules): string =>
@@ -187,7 +190,7 @@ export function isStepDone(step: number, { draft, accounts, setups, own }: Omit<
   const done = [
     () => own !== null || (lead !== undefined && whyNotLead(lead, setups) === null),
     () => draft.followers.length > 0 && draft.followers.every((row) => canFollow(row.account)),
-    () => draft.followers.every((row) => isSizeOk(row.size)),
+    () => draft.followers.every((row) => isSizeOk(row.size)) && isCombineOk(draft.combineSecs),
     () => draft.followers.every((row) => areRulesOk(row.rules)),
     () => draft.name === null || draft.name.trim().length > 0,
   ]

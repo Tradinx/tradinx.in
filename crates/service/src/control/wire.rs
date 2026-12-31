@@ -159,6 +159,9 @@ pub struct SetupRow {
     /// None when it cannot be read.
     pub lead: Option<String>,
     pub followers: Vec<FollowerRow>,
+    /// None when each order of the lead is copied on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combine_ms: Option<u32>,
     pub left_open: LeftOpen,
 }
 

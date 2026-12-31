@@ -126,6 +126,7 @@ A setup says which account is copied and into which ones. Make a file `setup.jso
 {
   "id": "first",
   "lead": "LEAD-ID",
+  "combine_ms": 500,
   "followers": [
     {
       "account": "FOLLOWER-ID",
@@ -139,19 +140,22 @@ A setup says which account is copied and into which ones. Make a file `setup.jso
 
 - `id` is a name that you choose. Use letters, digits, `-` and `_`.
 - `multiplier` is the size. With 1 the follower trades as many lots as the lead, with 0.5 half as many, with 2 twice as many. In its place you can write `"fixed_lots": 1`. Then each entry has that many lots, whatever the lead does.
+- `combine_ms` is optional. Leave it out to copy each order of the lead on its own.
+
+  Exchanges limit the size of one order, so a big order goes out in pieces. When you buy 3,000 and it goes out as 3 orders of 1,000, a follower with the multiplier 0.06 gets 3 orders of 60, and more orders can mean more brokerage. With `combine_ms` TradinX waits this many milliseconds after the first fill, adds up what has filled, and places one order of 180. 500 is a good value; 100 to 5000 are allowed. Entries and exits both go out this much later. This wait does not count for `max_delay_secs`. All orders for the same instrument and side that fill in this time count as one, also those that you placed separately. So `fixed_lots` are then sent once for all of them.
 
 Everything else about a follower can be left out. Then it has these values:
 
 | Field | Meaning | Left out |
 |---|---|---|
-| `max_lots` | More lots are never open from copying | 20 |
-| `daily_loss` | After this loss in rupees on one day there are no new entries. What is open stays open, and exits are still copied | 10000 |
-| `max_delay_secs` | An entry that is later than this is not copied | 10 |
-| `max_gap_pct` | An entry is not copied when the price moved further than this, in percent | 1 |
+| `max_lots` | More lots are never open from copying | no limit |
+| `daily_loss` | After this loss in rupees on one day there are no new entries. What is open stays open, and exits are still copied | no limit |
+| `max_delay_secs` | An entry that is later than this is not copied | no limit |
+| `max_gap_pct` | An entry is not copied when the price moved further than this, in percent | no limit |
 | `segments` | A list of `"intraday_stocks"`, `"futures"`, `"options"` | all three |
 | `products` | A list of `"mis"` and `"carryforward"`. For a stock, the second one is a delivery: shares that are kept overnight | both |
 
-The four limits `max_lots`, `daily_loss`, `max_delay_secs` and `max_gap_pct` are optional. Write `null` for one that you do not want, for example `"max_lots": null`. Without `max_gap_pct`, entries go out at the market price.
+The four limits `max_lots`, `daily_loss`, `max_delay_secs` and `max_gap_pct` are optional: leave out the ones that you do not want. Without `max_gap_pct`, entries go out at the market price.
 
 Give the file to TradinX:
 

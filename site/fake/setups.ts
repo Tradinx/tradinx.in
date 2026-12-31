@@ -34,7 +34,7 @@ const withUse = (state: State, setups: SetupDetail[]): Partial<State> => ({
 const newFollower = (input: FollowerInput): Follower => ({ ...follower(input.account, input.size, null, []), ...input })
 
 const newSetup = (id: string, input: SetupInput): SetupDetail => ({
-  id, name: input.name, state: 'off', lead: input.lead, followers: input.followers.map(newFollower), start: null, notLoggedIn: [], version: '1',
+  id, name: input.name, state: 'off', lead: input.lead, followers: input.followers.map(newFollower), combineMs: input.combineMs, start: null, notLoggedIn: [], version: '1',
   leadPnl: null, leadOpen: null, feed: 'away', pricesAt: null, lossNotKept: [], copies: [],
 })
 
@@ -55,7 +55,7 @@ export function saveSetup({ state }: Context, id: string | null, body: unknown):
   const lost = openOf(old).filter((row) => !ids.includes(row.account))
   if (lost.length > 0) return holdsCopied(lost)
   const followers = input.followers.map((row) => ({ ...(old.followers.find((one) => one.account === row.account) ?? newFollower(row)), ...row }))
-  const next = { ...old, name: input.name, followers, version: String(Number(old.version) + 1) }
+  const next = { ...old, name: input.name, followers, combineMs: input.combineMs, version: String(Number(old.version) + 1) }
   return { answer: answer(200, setupAnswer(next)), change: withUse(state, state.setups.map((row) => (row.id === id ? next : row))) }
 }
 

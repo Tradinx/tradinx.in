@@ -60,10 +60,21 @@ fn null_means_no_limit() {
 }
 
 #[test]
+fn a_file_says_how_long_orders_are_combined() {
+    let of = |value| {
+        let setup = read("user-a", &with("/combine_ms", value), &[]);
+        setup.unwrap().combine_ms
+    };
+    assert_eq!(of(Some(json!(500))), Some(500));
+    assert_eq!(of(Some(Value::Null)), None);
+    assert_eq!(of(None), None);
+}
+
+#[test]
 fn a_file_becomes_a_setup_that_is_off() {
     let setup = read("user-a", &file().to_string(), &[]).unwrap();
 
-    let first = Follower::with_starting_limits(account("F1"), Size::Multiplier(dec!(0.5)));
+    let first = Follower::new(account("F1"), Size::Multiplier(dec!(0.5)));
     let second = Follower {
         account: account("F2"),
         size: Size::FixedLots(2),
@@ -81,6 +92,7 @@ fn a_file_becomes_a_setup_that_is_off() {
         lead: account("L1"),
         followers: vec![first, second],
         state: SetupState::Off,
+        combine_ms: None,
     };
     assert_eq!(setup, expected);
 }
@@ -165,6 +177,8 @@ fn the_wrong_field_is_named() {
         ),
         ("/followers/1/max_lot", json!(3), "followers[1].max_lot"),
         ("/state", json!("On"), "state"),
+        ("/combine_ms", json!(99), "combine_ms"),
+        ("/combine_ms", json!("soon"), "combine_ms"),
     ];
     for (path, value, field) in cases {
         let error = refusal(&with(path, Some(value.clone())));
@@ -202,11 +216,9 @@ fn an_account_of_another_setup_is_named() {
         id: "other".into(),
         user: "user-a".into(),
         lead: account(lead),
-        followers: vec![Follower::with_starting_limits(
-            account(follower),
-            Size::FixedLots(1),
-        )],
+        followers: vec![Follower::new(account(follower), Size::FixedLots(1))],
         state: SetupState::Off,
+        combine_ms: None,
     };
     let cases = [
         (other("L1", "F9"), "lead"),

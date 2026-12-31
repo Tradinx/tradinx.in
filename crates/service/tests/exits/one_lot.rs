@@ -6,7 +6,7 @@
 
 use rust_decimal_macros::dec;
 use tradinx::alerts::AlertKind;
-use tradinx_core::{Copy, CopyState, Follower, Setup, Side, Size, SkipReason};
+use tradinx_core::{Copy, CopyState, Setup, Side, Size, SkipReason};
 use tradinx_fake_cirrus::Behaviour;
 
 use crate::desk::*;
@@ -128,7 +128,7 @@ async fn a_lot_that_failed_goes_with_the_next_sell_and_no_other_lot() {
 fn half() -> Setup {
     let size = Size::Multiplier(dec!(0.5));
     Setup {
-        followers: vec![Follower::with_starting_limits(account("F1"), size)],
+        followers: vec![follower("F1", size)],
         ..setup(&[])
     }
 }

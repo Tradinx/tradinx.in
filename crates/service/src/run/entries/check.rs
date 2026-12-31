@@ -108,7 +108,7 @@ impl Checked {
             // Whoever sends it has waited for the one that was on its way then.
             Cover::Enough | Cover::OnItsWay => {}
         }
-        check_delay(follower, filled_at, at)
+        check_delay(setup, follower, filled_at, at)
     }
 
     /// Whether it is a sold option, and a bought one that belongs to it has not

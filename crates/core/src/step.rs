@@ -13,6 +13,7 @@ use crate::exit::Share;
 use crate::exposure::{exposure, is_leaving};
 use crate::fills::{late_price, see, Fill, Seen};
 use crate::held::{close_unheld_shares, closing_side, owes_an_exit, units_against, with_missed};
+use crate::pieces::as_one;
 use crate::setup::{Follower, Setup};
 use crate::types::{AccountId, Segment, Side};
 
@@ -43,6 +44,29 @@ pub fn on_lead_order(
     seen: Seen,
     conditions: &Conditions,
 ) -> Step {
+    let orders = std::slice::from_ref(order);
+    on_lead_orders(book, setup, orders, tick, own_app, seen, conditions)
+}
+
+/// The same for orders that count as one, as `together` gives them. An update of one of
+/// them that comes later is given alone.
+pub fn on_lead_orders(
+    book: &Book,
+    setup: &Setup,
+    orders: &[LeadOrder],
+    tick: Decimal,
+    own_app: &str,
+    seen: Seen,
+    conditions: &Conditions,
+) -> Step {
+    let Some((book, order)) = &as_one(book, orders) else {
+        return Step {
+            book: book.clone(),
+            fill: None,
+            copies: Vec::new(),
+            late_price: None,
+        };
+    };
     let (after, fill) = see(book, &setup.lead, order, own_app, seen, conditions.now);
     let (after, price) = match &fill {
         Some(fill) => (after, fill.price),

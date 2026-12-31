@@ -218,7 +218,7 @@ pub fn input(name: &str, lead: &str, followers: &[&str]) -> Value {
             "products": ["intraday", "carryForward"],
         })
     });
-    json!({ "name": name, "lead": lead, "followers": followers.collect::<Vec<_>>() })
+    json!({ "name": name, "lead": lead, "combineMs": null, "followers": followers.collect::<Vec<_>>() })
 }
 
 /// Puts this value into the row of a setup, past the service.

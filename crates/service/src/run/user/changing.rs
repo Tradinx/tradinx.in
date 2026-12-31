@@ -283,9 +283,7 @@ fn accounts(setup: &Setup) -> Vec<&AccountId> {
 /// The wanted setup with the states that are saved. What is new is off, with
 /// followers that copy as soon as it is on.
 fn like(saved: Option<&Setup>, wanted: &Setup) -> Setup {
-    let fresh = |row: &Follower| {
-        Follower::with_starting_limits(row.account.clone(), row.size.clone()).state
-    };
+    let fresh = |row: &Follower| Follower::new(row.account.clone(), row.size.clone()).state;
     let followers = wanted.followers.iter().map(|row| {
         let mut before = saved.iter().flat_map(|setup| &setup.followers);
         let before = before.find(|old| old.account == row.account);

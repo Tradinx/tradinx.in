@@ -89,6 +89,7 @@ pub fn setup(
         },
         lead: Some(setup.lead.0.clone()),
         followers: setup.followers.iter().map(row).collect(),
+        combine_ms: setup.combine_ms,
         left_open,
     }
 }
@@ -99,6 +100,7 @@ pub fn unreadable(row: &Unreadable) -> SetupRow {
         state: ShownState::Unreadable,
         lead: row.account.as_ref().map(|account| account.0.clone()),
         followers: Vec::new(),
+        combine_ms: None,
         left_open: LeftOpen::unknown(),
     }
 }
