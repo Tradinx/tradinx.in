@@ -54,9 +54,13 @@ async fn goes_on_well(house: &House, held: i64) {
     house.until_held("F1", 0).await;
 }
 
-async fn refuse_saves(house: &House) -> tokio::sync::MutexGuard<'static, i64> {
+async fn refuse_saves(house: &House, turn: &mut tokio::sync::MutexGuard<'static, i64>) {
     let refuse = doc! { "errorCode": 91, "closeConnection": false };
-    house.world.db.fail("alwaysOn", "update", refuse).await
+    house
+        .world
+        .db
+        .fail_now(turn, "alwaysOn", "update", refuse)
+        .await;
 }
 
 mod an_entry {
@@ -137,11 +141,13 @@ mod an_entry {
     #[tokio::test]
     async fn after_the_answer_before_it_is_saved() {
         let (house, service) = House::on("entry_answered", &["F1"]).await;
+        // Now, since the held answer does not wait for the turns of other tests.
+        let mut turn = house.world.db.turn_to_fail().await;
         let gate = Gate::new();
         house.fake().script(Behaviour::HoldAnswer(gate.clone()));
         house.lead(Side::Buy, 75);
         gate.reached().await;
-        let turn = refuse_saves(&house).await;
+        refuse_saves(&house, &mut turn).await;
         gate.open();
         house.world.db.until_failed(&turn).await;
         service.kill();
@@ -269,11 +275,13 @@ mod an_exit {
     #[tokio::test]
     async fn after_the_answer_before_it_is_saved() {
         let (house, service) = with_own_units("exit_answered", 75).await;
+        // Now, since the held answer does not wait for the turns of other tests.
+        let mut turn = house.world.db.turn_to_fail().await;
         let gate = Gate::new();
         house.fake().script(Behaviour::HoldAnswer(gate.clone()));
         house.lead(Side::Sell, 75);
         gate.reached().await;
-        let turn = refuse_saves(&house).await;
+        refuse_saves(&house, &mut turn).await;
         gate.open();
         house.world.db.until_failed(&turn).await;
         service.kill();
